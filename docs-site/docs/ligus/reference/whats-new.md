@@ -4,6 +4,36 @@ Changes in each release, newest first, with links to where each is documented.
 Full release notes are on the
 [GitHub releases page](https://github.com/langstroth-ai/ligus/releases).
 
+## 0.6.0
+
+### Added
+
+- **Linux sandbox on a Mac, and agy on a Mac.** **Settings → Sandbox → Run
+  agents in a Linux sandbox on this Mac** runs an agent's turns in a
+  per-turn Linux VM (macOS 13 or later, Apple silicon): no network device of
+  its own (egress only through the turn's proxy), only the turn's folders
+  (read-only ones enforced by the Mac), and the same bubblewrap, Landlock and
+  seccomp sandbox as a Linux host inside it. A turn starts in about 0.2
+  seconds; nothing runs between turns. agy runs there on a Mac, so its
+  helper server works (it signs in once inside the sandbox: **Sign in to
+  agy**); other agents can opt in one at a time (**On this Mac, runs in**).
+  The guest image (about 140 MB) is downloaded when you turn it on, checked
+  against a signed manifest pinned to your Ligus version. On the command
+  line: `ligus sandbox vm enable`, `signin agy`, `run-in`, `status`,
+  `doctor`. See [Linux sandbox on a Mac](../../operate/ops/mac-linux-sandbox.md).
+
+### Changed
+
+- **Setup won't place agy where it can't run.** Google Antigravity (`agy`)
+  runs only on a Linux host with the bubblewrap sandbox, or a Mac with its
+  Linux sandbox on. Add an agent, Runs on…, `ligus setup agent` and lt now
+  dim a Mac without it or a Landlock-only Linux host for an agy agent, with
+  the reason, and refuse it with the fix: turn on that Mac's Linux sandbox,
+  place it on a Linux host with bubblewrap, or pick another harness. An agy agent
+  already placed on such a host shows one quiet line with **Move it…**, and
+  `ligus doctor --sandbox` on a Landlock-only host says how to get
+  bubblewrap. See [Where agy can run](../addons/byo-agents.md#where-agy-runs).
+
 ## 0.5.0
 
 One person on all your devices: link a device with a short code, and one

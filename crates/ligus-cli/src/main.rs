@@ -74,6 +74,7 @@ mod rules_cmd;
 mod rules_cmd_tests;
 mod repos;
 mod repos_cmd;
+mod sandbox_cmd;
 mod scratch_cmd;
 mod secret_arg;
 mod secrets_cmd;
@@ -1849,7 +1850,7 @@ fn cmd_agents_set(cfg: &Config, rest: &[String]) -> Result<()> {
     } else if on {
         println!("@{name} may now run local servers (ligus doctor --sandbox says what that means here). Share with `ligus sync`.");
         if ligus_runtime::executor::sandbox_status().kind == ligus_runtime::executor::ExecutorKind::Seatbelt {
-            println!("note: not available on macOS yet: the Mac's sandbox can't keep a listener loopback-only, so it has no effect here.");
+            println!("note: the Mac sandbox can't keep a listener loopback-only, so it has no effect there; agents in this Mac's Linux sandbox (ligus sandbox vm) can run local servers.");
         }
     } else {
         println!("@{name} may no longer run local servers. Share with `ligus sync`.");
@@ -1978,6 +1979,21 @@ fn cmd_register_worker(cfg: &Config, label: Option<String>) -> Result<String> {
     let label = label.or_else(|| env_opt("HOSTNAME")).unwrap_or_else(|| "worker".into());
     svc.ensure_host(uuid_of_room(&cfg.room), crate::with_gateways(WorkspaceHost::new(id.clone(), HostKind::Worker, label)))?;
     Ok(id)
+}
+
+/// An agent's id from its id or its name in this workspace.
+fn resolve_agent_id(cfg: &Config, name: &str) -> Result<String> {
+    if let Ok(id) = uuid::Uuid::parse_str(name.trim()) {
+        return Ok(id.to_string());
+    }
+    let svc = open_service(cfg)?;
+    let ws = uuid_of_room(&cfg.room);
+    let agents = svc.load_in(ws, workspace_config_session_id(ws))?.map(|s| s.workspace_agents).unwrap_or_default();
+    agents
+        .iter()
+        .find(|a| a.name == name.trim_start_matches('@'))
+        .map(|a| a.id.to_string())
+        .ok_or_else(|| problem::not_found(format!("no agent '{name}' in this workspace (ligus agents lists them)")))
 }
 
 fn cmd_set_agent_host(cfg: &Config, agent_name: &str, host_id: &str, dry_run: bool) -> Result<()> {
@@ -2803,6 +2819,10 @@ fn run() -> Result<()> {
     // Inside the Linux agent sandbox this process is only the pre-exec helper.
     #[cfg(target_os = "linux")]
     ligus_runtime::executor::linux::maybe_run_helper();
+    // PID 1 of a Mac's Linux sandbox VM (`__ligus-vm-guest`): run the turn
+    // the Mac sends over vsock, then power off. Never returns there.
+    #[cfg(target_os = "linux")]
+    ligus_runtime::vm::guest::maybe_run();
     // `ligus mcp-bridge`: inside an agent's sandbox, pipe its MCP stdio to
     // the turn's Ligus MCP socket (Track D). No config, no data dir.
     ligus_runtime::ligus_mcp::bridge::maybe_run_bridge();
@@ -2942,6 +2962,7 @@ fn run() -> Result<()> {
             }
             Ok(())
         }
+        "sandbox" => sandbox_cmd::cmd(rest, &|name| resolve_agent_id(&cfg, name)),
         "gateway" => gateway_cmd::cmd(&cfg.data_dir, (!cfg.room.is_empty()).then(|| uuid_of_room(&cfg.room)), rest),
         "secrets" => secrets_cmd::cmd(&cfg.data_dir, uuid_of_room(&cfg.room), rest),
         "gateway-check" => {

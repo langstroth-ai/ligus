@@ -70,6 +70,7 @@ mod notices;
 mod chat_models;
 mod dispatch_outcome;
 mod local_tables_ui;
+mod linux_sandbox_ui;
 /// In-app live test support (see `tests/app_live.rs`); not in release builds.
 #[cfg(feature = "e2e")]
 #[doc(hidden)]
@@ -2840,6 +2841,7 @@ fn agent_dto(a: &WorkspaceAgent) -> WorkspaceAgentDto {
         available: true,
         unavailable_reason: None,
         can_manage_access: false,
+        placement_note: None,
     }
 }
 
@@ -2858,7 +2860,34 @@ fn agent_dto_for(svc: &ChatService, workspace_id: Uuid, a: &WorkspaceAgent) -> W
         d.unavailable_reason = why;
     }
     d.can_manage_access = svc.may_manage_agent(workspace_id, a);
+    d.placement_note = placement_note(svc, workspace_id, a);
     d
+}
+
+/// One calm line for an agent placed where its harness can't run (agy on a
+/// Mac or a Landlock-only Linux host), with the fix. An agent on its
+/// owner's devices is judged on this device when it is this person's.
+fn placement_note(svc: &ChatService, workspace_id: Uuid, a: &WorkspaceAgent) -> Option<String> {
+    use ligus_core::host_fit::{can_host_runtime, HostFit};
+    let (os, tier) = if a.host_id.is_empty() {
+        let links = svc.device_links(workspace_id).unwrap_or_default();
+        let me = svc.author().id.clone();
+        let mine = !a.owner_actor_id.is_empty() && (a.owner_actor_id == me || links.person(&a.owner_actor_id) == links.person(&me));
+        if !mine {
+            return None;
+        }
+        ligus_runtime::host_offers::platform()
+    } else {
+        svc.host_platform(&a.host_id)
+    };
+    // Cheap first: a host that runs every harness needs no runtime lookup.
+    if !can_host_runtime(ligus_core::ModelProviderKind::Antigravity, &os, &tier).is_unsupported() {
+        return None;
+    }
+    match can_host_runtime(svc.agent_harness(workspace_id, a)?, &os, &tier) {
+        HostFit::Unsupported { reason, suggestion } => Some(format!("{reason}. {suggestion}")),
+        _ => None,
+    }
 }
 
 fn provider_name(kind: ModelProviderKind) -> &'static str {
@@ -9925,6 +9954,20 @@ async fn run_prepared_turn_inner(
         let _ = svc.post_system_note(session_id, workspace_id, format!("A {:?} turn was not run: {reason}", responder.runtime.provider));
         return Err(reason);
     }
+    // On a Mac: the Linux sandbox VM for agy (required) and for agents set to
+    // run there, else this device's sandbox (with a quiet note on fallback).
+    let (turn_executor, vm_note) = match ligus_runtime::vm::executor_for(responder.runtime.provider, responder.agent_id.map(|a| a.to_string()).as_deref()) {
+        Ok(x) => x,
+        Err(reason) => {
+            let mut svc = state.service.lock().unwrap();
+            let _ = svc.post_system_note(session_id, workspace_id, format!("A {:?} turn was not run: {reason}", responder.runtime.provider));
+            return Err(reason);
+        }
+    };
+    if let Some(note) = vm_note {
+        let mut svc = state.service.lock().unwrap();
+        let _ = svc.post_system_note(session_id, workspace_id, note);
+    }
     // The children this turn spawns before its stream (the shell probe, the
     // MCP tool listing, the API tool loop's MCP calls) run under the turn's
     // own policy, as the stream's do: never the out-of-turn baseline.
@@ -10024,7 +10067,7 @@ async fn run_prepared_turn_inner(
         envelope: envelope.clone(),
         shell_allowed,
         policy: sandbox_policy,
-        executor: ligus_runtime::executor::default_executor(),
+        executor: turn_executor,
         tools: ligus_runtime::turn_engine::ToolOptions {
             builtin: builtin_on,
             write_in_place: builtin_write_in_place,
@@ -17032,6 +17075,7 @@ pub fn run() {
             #[cfg(feature = "p2p")]
             let p2p = (ensure_p2p_secret(&state), state.data_dir.clone(), state.db_path.clone());
             app.manage(state);
+            app.manage(linux_sandbox_ui::SigninSlot::default());
             // langstroth-auth: keep a signed-in session's relay token fresh.
             ligus_auth_ui::start(&app.state::<AppState>());
             // B3: governance asks for a passkey through the system browser.
@@ -17192,6 +17236,14 @@ pub fn run() {
             guards::get_dearth_state,
             guards::get_egress_presets,
             guards::get_sandbox_policy,
+            linux_sandbox_ui::linux_sandbox_status,
+            linux_sandbox_ui::linux_sandbox_enable,
+            linux_sandbox_ui::linux_sandbox_disable,
+            linux_sandbox_ui::linux_sandbox_set_run_in,
+            linux_sandbox_ui::linux_sandbox_set_resources,
+            linux_sandbox_ui::linux_sandbox_signin_start,
+            linux_sandbox_ui::linux_sandbox_signin_input,
+            linux_sandbox_ui::linux_sandbox_signin_cancel,
             guards::set_sandbox_grants,
             guards::set_sandbox_grants_here,
             guards::ack_sandbox_grants,

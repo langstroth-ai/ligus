@@ -329,7 +329,9 @@ pub fn refusal_for(workspace_id: Uuid, runtimes: &[WorkspaceRuntime], agent: &Wo
         return Some(AgentRefusal { agent_id: agent.id, kind: RefusalKind::SourceNotOffered, why: format!("it doesn't have '{shown}'") });
     }
     match agent_workspace_runtime(workspace_id, runtimes, agent) {
-        Ok(_) => None,
+        // A harness that can't run on this host at all (agy without
+        // bubblewrap) is refused before any claim, with the reason.
+        Ok(_) => ligus_runtime::host_offers::platform_refusal(agent.id, runtime_for(runtimes, agent).map(|r| r.provider)),
         Err(_) => Some(AgentRefusal { agent_id: agent.id, kind: RefusalKind::NoKey, why: format!("it has no key for '{shown}'") }),
     }
 }
@@ -815,6 +817,19 @@ async fn run_turn(
         sink.changed();
         return Err(anyhow!("refused: no agent sandbox on this host"));
     }
+    // On a Mac: the Linux sandbox VM for agy (required) and for agents set
+    // to run there (`ligus sandbox vm run-in`), else this host's sandbox.
+    let (turn_executor, vm_note) = match ligus_runtime::vm::executor_for(rt.provider, Some(&agent.id.to_string())) {
+        Ok(x) => x,
+        Err(reason) => {
+            let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
+            sink.changed();
+            return Err(anyhow!("refused: the Linux sandbox isn't available for this agent"));
+        }
+    };
+    if let Some(note) = vm_note {
+        let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} {note}", agent.name));
+    }
     // Without the shell the CLI runs without its shell tool; one that can't
     // drop it is refused.
     if let Err(reason) = ligus_runtime::author_gate::gate_shell(rt.provider, &mut rt.args, shell_allowed) {
@@ -893,7 +908,7 @@ async fn run_turn(
         envelope,
         shell_allowed,
         policy,
-        executor: ligus_runtime::executor::default_executor(),
+        executor: turn_executor,
         tools: ToolOptions {
             builtin: tool_settings.builtin_tools,
             // No in-place fallback on a headless host.
