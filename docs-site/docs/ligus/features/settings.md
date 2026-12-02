@@ -335,6 +335,23 @@ stall. A copy running from a temporary location (App Translocation) or
 still carrying the download quarantine flag can't keep the grant: move
 Ligus to `/Applications`, or install it with Homebrew.
 
+## Sandbox
+
+What agent turns may read and write on this device, and the workspace's
+signed grants (see [The OS sandbox around agent
+processes](../concepts/security.md#os-sandbox)). At its foot, one row:
+
+- **Run my agents without the sandbox on this device**: off by default. The
+  switch opens a sheet with what that means on this device, **Until I quit
+  Ligus** or **Keep it off** (with a second tick, and a reminder in the Inbox
+  every 7 days), and **Also in shared workspaces** when you have one. **Turn
+  the sandbox off** asks Touch ID or your login password on a Mac, your
+  passkey elsewhere. It covers only your own agents in turns only you start.
+  In a shared workspace, the Owner's **Members may run their own agents
+  without the sandbox in this workspace** sits in the same sheet (a passkey
+  to change). See [Running your own agents without the
+  sandbox](../concepts/security.md#unsandboxed).
+
 ## Flow
 
 Per-device settings for [Flow](flow.md):

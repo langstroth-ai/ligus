@@ -99,6 +99,7 @@
     "sandbox.envelope": "ligus/concepts/security/#os-sandbox",
     "sandbox.grants": "ligus/concepts/security/#sandbox-grants",
     "sandbox.local-servers": "ligus/concepts/security/#local-servers",
+    "sandbox.off-switch": "ligus/concepts/security/#unsandboxed",
     "schedules": "ligus/features/scheduling/#create-a-schedule",
     "security.passkeys": "ligus/concepts/security/#passkeys",
     "security.recovery-key": "ligus/concepts/security/#recovery-key",
