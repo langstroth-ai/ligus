@@ -1,7 +1,9 @@
+import { waitsForHost } from "@/lib/sessionState";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { StatusBar, StatusBarItem } from "@/components/kit";
 import { GrowthSuggestions } from "@/components/guards/GrowthSuggestions";
-import { UpdateStatusItem } from "@/components/UpdateBanner";
+import { UpdateStatusItem, useAppUpdate } from "@/components/UpdateBanner";
 import { useErrorLog } from "@/components/Toast";
 import { IconAlertTriangle, IconLock, IconShield, IconStateNeedsYou, IconStateQueued, IconStateWorking } from "@/lib/icons";
 import { listQueuedWork, syncStatus } from "@/lib/ipc";
@@ -14,6 +16,23 @@ export function workingCount(live: ReadonlyMap<string, { live: boolean }>): numb
   let n = 0;
   for (const l of live.values()) if (l.live) n += 1;
   return n;
+}
+
+/// Whether anything in the status bar is worth showing it for: sync that
+/// isn't plainly fine, an unseen error, an update, queued work, Guarded mode,
+/// a tip not yet dismissed, or the needs-you count while the sidebar is hidden.
+export function statusBarRoutineBreak(s: {
+  syncColor: string | null | undefined;
+  syncLabel: string;
+  errors: number;
+  update: boolean;
+  queued: number;
+  guarded: boolean;
+  inbox: boolean;
+  tip?: boolean;
+}): boolean {
+  const syncFine = s.syncColor === "success" || s.syncLabel === "Local only";
+  return !syncFine || s.errors > 0 || s.update || s.queued > 0 || s.guarded || s.inbox || Boolean(s.tip);
 }
 
 /// The quiet strip at the foot of the canvas: state that doesn't need you
@@ -48,12 +67,22 @@ export function AppStatusBar({
   const pill = deriveSyncPill(sync.data);
   const tone = pill.color === "success" ? "success" : pill.color ?? "neutral";
   const working = workingCount(live);
-  const queuedN = queued.data?.length ?? 0;
+  // Only work waiting for an offline host counts as queued (an online host
+  // that hasn't answered isn't waiting on anything).
+  const queuedN = (queued.data ?? []).filter(waitsForHost).length;
   const encrypted = Boolean(sync.data?.encrypted) && sync.data?.connectionState === "live";
+  const update = useAppUpdate();
+  const [tip, setTip] = useState(false);
+  const showInbox = Boolean(onOpenInbox) && inboxCount > 0;
+  // The bar steps aside while everything is routine (syncing fine or local
+  // only, nothing queued, no error, no update): agents at work already show
+  // on their chats' rows. It comes back for anything worth a glance.
+  const routine =
+    !statusBarRoutineBreak({ syncColor: pill.color, syncLabel: pill.label, errors: errors.unseen, update: Boolean(update.info), queued: queuedN, guarded: dearthAside, inbox: showInbox, tip });
 
   return (
     <StatusBar
-      hidden={hidden}
+      hidden={hidden || routine}
       start={
         <>
           <StatusBarItem
@@ -88,7 +117,7 @@ export function AppStatusBar({
               Guarded mode
             </StatusBarItem>
           )}
-          <GrowthSuggestions onOpen={(kind) => onOpenSettings(kind === "agent" ? "models" : "team-sync")} />
+          <GrowthSuggestions onOpen={(kind) => onOpenSettings(kind === "agent" ? "models" : "team-sync")} onShown={setTip} />
         </>
       }
       end={
@@ -98,8 +127,8 @@ export function AppStatusBar({
               {errors.unseen === 1 ? "1 error" : `${errors.unseen} errors`}
             </StatusBarItem>
           )}
-          <UpdateStatusItem />
-          {onOpenInbox && inboxCount > 0 && (
+          <UpdateStatusItem u={update} />
+          {showInbox && (
             <StatusBarItem icon={<IconStateNeedsYou size={11} />} onClick={onOpenInbox} describe="Open the Inbox">
               {needsYouLabel(inboxCount)}
             </StatusBarItem>

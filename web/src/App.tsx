@@ -11,6 +11,7 @@ import {
   listWorkspaces,
   getChat,
   listChats,
+  listChannels,
   getContextTelemetry,
   listRuntimes,
   maybeRespond,
@@ -35,6 +36,8 @@ import {
 import { setShownWorkspace } from "@/lib/shownWorkspace";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatView, runtimePickerLabel } from "@/components/ChatView";
+import { ChatContextCard } from "@/components/ChatContextCard";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { ChatRunsOn } from "@/components/ChatRepoChip";
 import { editorStore } from "@/state/editorStore";
 import { liveTurns } from "@/state/liveTurns";
@@ -57,7 +60,7 @@ import { LockdownBar } from "@/components/guards/LockdownBar";
 import { AppStatusBar } from "@/components/AppStatusBar";
 import { blockingBanner } from "@/lib/banners";
 import { DialogHost, promptDialog } from "@/components/Dialog";
-import { IconPencil, IconHexagon, IconStateNeedsYou } from "@/lib/icons";
+import { IconPencil, IconStateNeedsYou, IconMessage, IconDiffFile, IconCode, IconPanelLeft, IconPanelRight, IconGauge } from "@/lib/icons";
 import { CanvasLoading, EmptyCanvas } from "@/components/EmptyCanvas";
 import { CommandPalette } from "@/components/CommandPalette";
 import { ShortcutsSheet } from "@/components/ShortcutsSheet";
@@ -68,7 +71,6 @@ import { useDockBadge, useNeedsYou } from "@/state/useNeedsYou";
 import { needsYouCount, needsYouLabel } from "@/lib/needsYou";
 import { keyLabel, matchShortcut, shortcutKey } from "@/lib/shortcuts";
 import { AdmitBoxModal } from "@/components/AdmitBoxModal";
-import { WorkspaceRail } from "@/components/WorkspaceRail";
 import { FriendsView } from "@/components/FriendsView";
 import { AddWorkspaceModal } from "@/components/AddWorkspaceModal";
 import { BindWorkspacePrompt } from "@/components/BindWorkspacePrompt";
@@ -935,6 +937,29 @@ export function App() {
   }
   const showSidebar = sidebarVisible && !focusMode;
   const showRail = showUtilityPane && !focusMode;
+  // The chat's context card sits beside the transcript when no pane is open
+  // and the window is wide enough for both; otherwise the header keeps its
+  // context pill.
+  const wideEnough = useMediaQuery("(min-width: 1180px)");
+  // The open chat's channel, for the header's breadcrumb (same keys as the
+  // sidebar's queries, so they're shared).
+  const crumbChats = useQuery({ queryKey: ["chats", activeWorkspaceId], queryFn: listChats });
+  const crumbChannels = useQuery({ queryKey: ["channels", activeWorkspaceId], queryFn: listChannels });
+  const activeChannelName = useMemo(() => {
+    const ch = (crumbChats.data ?? []).find((c) => c.id === selectedId)?.channelId;
+    return ch ? (crumbChannels.data ?? []).find((x) => x.id === ch)?.name?.toLowerCase() : undefined;
+  }, [crumbChats.data, crumbChannels.data, selectedId]);
+  const showContextCard = mode === "chat" && !showRail && !focusMode && wideEnough && !!selectedId;
+  const contextPct = contextTelemetry.data
+    ? Math.min(
+        100,
+        Math.round(
+          ((contextTelemetry.data.systemPromptTokens + contextTelemetry.data.keptTokens) /
+            Math.max(1, contextTelemetry.data.contextWindowTokens)) *
+            100,
+        ),
+      )
+    : null;
 
   function startMenuResize(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -1057,13 +1082,13 @@ export function App() {
   const tourSteps: TourStep[] = [
     {
       title: "Welcome to Ligus",
-      body: "A 30-second tour of the workspace. Skip anytime — you can reopen this from the ⓘ button in the left rail, or ⌘K → “Take the tour.”",
+      body: "A 30-second tour of the workspace. Skip anytime — you can reopen it from ⌘K → “Take the tour.”",
     },
     {
       anchor: "workspaces",
       placement: "right",
       title: "Your workspaces",
-      body: "Each workspace is a project — and, once you connect a relay, a team. Switch between them here, or use + to create or join one.",
+      body: "Each workspace is a project — and, once you connect a relay, a team. Click the workspace's name to switch, or to create or join another.",
       before: () => setView("workspace"),
     },
     {
@@ -1112,7 +1137,7 @@ export function App() {
       anchor: "help",
       placement: "right",
       title: "You’re all set",
-      body: "That’s the tour. Reopen it anytime from this ⓘ button, or press ⌘K and search “tour.” Happy building.",
+      body: "That’s the tour. Reopen it anytime: press ⌘K and search “tour.” Happy building.",
       before: () => setShowUtilityPane(tourSnapshot.current?.utility ?? false),
     },
   ];
@@ -1232,17 +1257,6 @@ export function App() {
             window.setTimeout(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus(), 0),
         }}
       />
-      {!focusMode && (
-      <WorkspaceRail
-        onJoinRoom={() => setAddWsOpen(true)}
-        onOpenFriends={() => setView("friends")}
-        sidebarVisible={sidebarVisible}
-        onToggleSidebar={() => setSidebarVisible((v) => !v)}
-        onOpenSettings={() => openSettings()}
-        onOpenHelp={() => startTour()}
-        settingsActive={settingsOpen}
-      />
-      )}
       <AddWorkspaceModal open={addWsOpen} onClose={() => setAddWsOpen(false)} />
       {showSidebar && (
       <Sidebar
@@ -1257,6 +1271,11 @@ export function App() {
         displayName={settings.data?.displayName ?? "You"}
         utilityPane={utilityPane}
         onAdmitBox={activeWorkspace?.kind === "room" ? () => setAdmitBoxOpen(true) : undefined}
+        workspaceIcon={activeWorkspace?.iconUrl ?? null}
+        workspaceIsLocal={activeWorkspace?.kind === "local"}
+        onJoinWorkspace={() => setAddWsOpen(true)}
+        onOpenPeople={() => setView("friends")}
+        paneOpen={showRail}
         onSelect={(id) => {
           rememberChat(id);
           setSelectedId(id);
@@ -1404,8 +1423,10 @@ export function App() {
           <>
             <ChatHeaderBar
               title={activeChat.data?.title ?? "New Chat"}
+              channelCrumb={activeChannelName}
+              onShowSidebar={!showSidebar && !focusMode ? () => setSidebarVisible(true) : undefined}
               runsOn={
-                selectedId ? (
+                selectedId && !showContextCard ? (
                   <ChatRunsOn
                     sessionId={selectedId}
                     runtime={currentRuntime ? runtimePickerLabel(currentRuntime) : null}
@@ -1413,19 +1434,7 @@ export function App() {
                   />
                 ) : undefined
               }
-              contextPct={
-                contextTelemetry.data
-                  ? Math.min(
-                      100,
-                      Math.round(
-                        ((contextTelemetry.data.systemPromptTokens +
-                          contextTelemetry.data.keptTokens) /
-                          Math.max(1, contextTelemetry.data.contextWindowTokens)) *
-                          100,
-                      ),
-                    )
-                  : null
-              }
+              contextPct={showContextCard ? null : contextPct}
               onOpenContext={() => openUtilityPane("context")}
               workspaceCrumb={showSidebar ? undefined : workspaceLabel}
               focus={focusMode ? { needsYou: needsYouCount(needsYou), onExit: () => setFocusMode(false), onOpenInbox: () => { setFocusMode(false); setView("inbox"); } } : undefined}
@@ -1464,6 +1473,7 @@ export function App() {
                 {mode === "chat" && (
                   <ChatView
                     sessionId={selectedId}
+                    hideRepoChip={showContextCard}
                     runtimes={runtimeItems}
                     currentRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                     onOpenTools={() => openUtilityPane("tools")}
@@ -1502,6 +1512,17 @@ export function App() {
                 </PaneErrorBoundary>
               </div>
 
+              {showContextCard && selectedId && (
+                <PaneErrorBoundary label="This panel">
+                  <ChatContextCard
+                    sessionId={selectedId}
+                    contextPct={contextPct}
+                    onOpenDiff={() => setMode("diff")}
+                    onOpenContext={() => openUtilityPane("context")}
+                  />
+                </PaneErrorBoundary>
+              )}
+
               {showRail && (
                 <>
                   <PaneResizeHandle
@@ -1517,10 +1538,10 @@ export function App() {
                       activeRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                       onChangePane={setUtilityPane}
                       onClose={() => setShowUtilityPane(false)}
-                      // The pane's own icon rail duplicates the sidebar's
-                      // Workspace list (F10) — only show it when the sidebar is
-                      // hidden, so panes stay reachable without doubling nav.
-                      showPaneRail={!sidebarVisible}
+                      // The sidebar keeps only Review and Agents & tools, so
+                      // the panel's own icon rail is how the other panes
+                      // (context, skills, vaults…) are reached.
+                      showPaneRail
                     />
                   </PaneErrorBoundary>
                 </>
@@ -1585,12 +1606,11 @@ function PaneResizeHandle({
       role="separator"
       aria-orientation="vertical"
       aria-label={ariaLabel}
-      className="relative w-1.5 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[color:var(--ligus-overlay)] active:bg-[color:var(--ligus-overlay)]"
-      style={{ touchAction: "none" }}
+      // No width and no line of its own: it sits on the neighbouring pane's
+      // border, with a grab area either side (styles.css .col-grip).
+      className="col-grip"
       onPointerDown={onPointerDown}
-    >
-      <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[color:var(--ligus-line)]" />
-    </div>
+    />
   );
 }
 
@@ -1605,16 +1625,16 @@ function CanvasModeTabs({
   mode: CanvasMode;
   onChangeMode: (m: CanvasMode) => void;
 }) {
-  const tabs: { id: CanvasMode; label: string }[] = [
-    { id: "chat", label: "Chat" },
-    { id: "diff", label: "Diff" },
-    { id: "code", label: "Code" },
+  const tabs: { id: CanvasMode; label: string; icon: ReactNode }[] = [
+    { id: "chat", label: "Chat", icon: <IconMessage size={15} /> },
+    { id: "diff", label: "Diff", icon: <IconDiffFile size={15} /> },
+    { id: "code", label: "Code", icon: <IconCode size={15} /> },
   ];
   return (
     <div
       data-tour="canvas-tabs"
-      className="flex shrink-0 items-center gap-0.5 rounded-xl border p-0.5"
-      style={{ borderColor: "var(--ligus-line)", background: "var(--ligus-mist)" }}
+      className="flex shrink-0 items-center gap-0.5 rounded-lg p-0.5"
+      style={{ background: "var(--ligus-mist)" }}
       role="tablist"
       aria-label="Canvas mode"
     >
@@ -1622,17 +1642,18 @@ function CanvasModeTabs({
         <button
           key={t.id}
           role="tab"
-          data-tip={CANVAS_TAB_HINT[t.id]}
+          data-tip={`${t.label}: ${CANVAS_TAB_HINT[t.id]}`}
+          aria-label={t.label}
           aria-selected={mode === t.id}
           onClick={() => onChangeMode(t.id)}
-          className="rounded-lg px-3 py-1 text-sm font-medium transition-colors hover:text-ink"
+          className="grid h-7 w-8 place-items-center rounded-md transition-colors hover:text-ink"
           style={{
             background: mode === t.id ? "var(--ligus-panel)" : "transparent",
             color: mode === t.id ? "var(--ligus-ink)" : "var(--ligus-ink-soft)",
             boxShadow: mode === t.id ? "var(--ligus-shadow-1)" : undefined,
           }}
         >
-          {t.label}
+          {t.icon}
         </button>
       ))}
     </div>
@@ -1669,6 +1690,13 @@ function FocusControls({ needsYou, onExit, onOpenInbox }: { needsYou: number; on
   );
 }
 
+/// A chat named like its channel ("general" in #general) is the channel's own
+/// chat: its breadcrumb is just "#general", not "#general / general".
+export function sameAsChannel(title: string, channel: string): boolean {
+  const norm = (s: string) => s.trim().replace(/^#/, "").toLowerCase();
+  return norm(title) === norm(channel);
+}
+
 /// Single compact chat header: title + rename, where the chat runs, the
 /// Chat/Diff mode tabs, and the Tools toggle. Sync state lives in the status
 /// bar at the foot of the canvas.
@@ -1683,8 +1711,14 @@ function ChatHeaderBar({
   contextPct,
   onOpenContext,
   workspaceCrumb,
+  channelCrumb,
+  onShowSidebar,
   focus,
 }: {
+  /// The chat's channel, for the "#general / title" breadcrumb.
+  channelCrumb?: string;
+  /// The sidebar is hidden: a way back.
+  onShowSidebar?: () => void;
   title: string;
   /// One quiet line under the title: where the chat runs.
   runsOn?: ReactNode;
@@ -1704,31 +1738,42 @@ function ChatHeaderBar({
   focus?: { needsYou: number; onExit: () => void; onOpenInbox: () => void };
 }) {
   return (
-    <div
-      className="flex items-center gap-3 border-b px-4 py-2"
-      style={{ borderColor: "var(--ligus-line)" }}
-    >
-      <div className="flex min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 items-center gap-1.5">
+    <div className="flex h-[52px] shrink-0 items-center gap-2 px-4">
+      {onShowSidebar && (
+        <button
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-ink-soft transition-colors hover:bg-[color:var(--ligus-hover)] hover:text-ink"
+          data-tip="Show sidebar (⌘B)"
+          aria-label="Show sidebar"
+          onClick={onShowSidebar}
+        >
+          <IconPanelLeft size={15} />
+        </button>
+      )}
+      <div className="group/title flex min-w-0 flex-1 items-center gap-2 text-[14px]">
         {workspaceCrumb && (
           <>
-            <span className="shrink-0 truncate text-base font-semibold tracking-tight text-ink-soft">
-              {workspaceCrumb}
-            </span>
-            <span className="shrink-0 text-ink-soft" aria-hidden>/</span>
+            <span className="shrink-0 truncate text-ink-soft">{workspaceCrumb}</span>
+            <span className="shrink-0 text-ink-faint" aria-hidden>/</span>
           </>
         )}
-        <h1 className="ligus-title truncate">{title}</h1>
+        {channelCrumb && !sameAsChannel(title, channelCrumb) && (
+          <>
+            <span className="shrink-0 truncate text-ink-soft">#{channelCrumb}</span>
+            <span className="shrink-0 text-ink-faint" aria-hidden>/</span>
+          </>
+        )}
+        <h1 className="ligus-title chat-crumb-title min-w-0 truncate" onDoubleClick={onRename}>
+          {channelCrumb && sameAsChannel(title, channelCrumb) ? `#${channelCrumb}` : title}
+        </h1>
         <button
-          className="shrink-0 rounded-md p-1 text-ink-faint transition-colors hover:bg-[color:var(--ligus-hover)] hover:text-ink"
+          className="shrink-0 rounded-md p-1 text-ink-faint opacity-0 transition hover:bg-[color:var(--ligus-hover)] hover:text-ink focus:opacity-100 group-hover/title:opacity-100"
           data-tip="Rename chat"
           aria-label="Rename chat"
           onClick={onRename}
         >
-          <IconPencil size={13} />
+          <IconPencil size={12} />
         </button>
-      </div>
-      {runsOn}
+        {runsOn && <span className="ml-1 min-w-0 truncate">{runsOn}</span>}
       </div>
 
       {focus && <FocusControls {...focus} />}
@@ -1738,15 +1783,11 @@ function ChatHeaderBar({
           onClick={onOpenContext}
           data-tip={`${contextPct}% of the model's context window in use — open the Context pane`}
           aria-label="Context usage"
-          className="flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors hover:border-[color:var(--ligus-accent-cool)]"
-          style={{
-            borderColor: "var(--ligus-line)",
-            background: "var(--ligus-mist)",
-            color: contextPct >= 80 ? "var(--ligus-warn-ink)" : "var(--ligus-ink)",
-          }}
+          className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors hover:bg-[color:var(--ligus-hover)]"
+          style={{ color: contextPct >= 80 ? "var(--ligus-warn-ink)" : "var(--ligus-ink-soft)" }}
         >
-          <IconHexagon size={11} />
-          {contextPct}% context
+          <IconGauge size={12} />
+          {contextPct}%
         </button>
       )}
 
@@ -1755,18 +1796,15 @@ function ChatHeaderBar({
       <button
         onClick={onToggleTools}
         aria-pressed={utilityPaneVisible}
-        className="shrink-0 rounded-xl border px-3 py-1 text-sm font-medium transition-colors"
+        data-tip={utilityPaneVisible ? "Close the side panel" : "Open the side panel: agents, tools, review, context…"}
+        aria-label="Side panel"
+        className="grid h-7 w-8 shrink-0 place-items-center rounded-md transition-colors hover:bg-[color:var(--ligus-hover)]"
         style={{
-          borderColor: utilityPaneVisible
-            ? "color-mix(in srgb, var(--ligus-accent-cool) 40%, transparent)"
-            : "var(--ligus-line)",
-          background: utilityPaneVisible
-            ? "color-mix(in srgb, var(--ligus-accent-cool) 18%, transparent)"
-            : "var(--ligus-mist)",
-          color: "var(--ligus-ink)",
+          color: utilityPaneVisible ? "var(--ligus-ink)" : "var(--ligus-ink-soft)",
+          background: utilityPaneVisible ? "var(--ligus-mist)" : undefined,
         }}
       >
-        Tools
+        <IconPanelRight size={15} />
       </button>
     </div>
   );

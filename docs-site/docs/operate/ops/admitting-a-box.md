@@ -261,8 +261,8 @@ account) shows a different fingerprint.
 
 On the desktop, open the workspace menu (the workspace name at the top of the
 sidebar) and choose **Admit a box… → From the box's join request**. The same
-entry is in the command palette (⌘K, "Admit a box") and on the right-click
-menu of the workspace in the rail. Paste the request, choose **Check**,
+entry is in the command palette (⌘K, "Admit a box") and on the **⋯** menu
+of each team workspace in that same workspace menu. Paste the request, choose **Check**,
 compare the fingerprint with the one the box printed, then choose **Admit this
 box** and confirm with your passkey. You need to be an Admin.
 

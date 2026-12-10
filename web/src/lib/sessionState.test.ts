@@ -49,6 +49,7 @@ describe("sessionStates", () => {
     hostId: "h",
     hostLabel: "serve-box",
     hostStatus: "offline",
+    refusal: "",
   });
   const attention = (sessionId: string, over: Partial<ChatAttention> = {}): ChatAttention => ({
     sessionId,

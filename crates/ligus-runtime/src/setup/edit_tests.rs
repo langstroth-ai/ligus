@@ -144,6 +144,18 @@ fn rules4_an_agent_naming_a_runtime_is_pinned_to_its_source_with_one_passkey() {
     assert_eq!(form.confirmations, 0);
 }
 
+/// An agent older desktops saved with a runtime kept on one device
+/// ("local:<harness>/<model>") reads as that CLI and model, so Runs on…
+/// moves it with a portable run spec instead of failing.
+#[test]
+fn rules4_a_device_local_runtime_reads_as_its_cli() {
+    let mut f = world(4);
+    f.agents.push(agent("scout", "local:claude-code/sonnet", ""));
+    let o = run_(&mut f, &[("agent", "scout"), ("runs-on", "build-1")]);
+    assert_eq!(o.exit, exit::OK, "{:?}", ids(&o));
+    assert_eq!(f.writes, ["change_agent scout runtime=- run=claudeCode/claude-code/sonnet host=build-1-id"]);
+}
+
 #[test]
 fn rules4_moves_follow_the_gates() {
     // Your own agent to your own worker: Contributor, one passkey.

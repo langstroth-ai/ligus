@@ -200,12 +200,59 @@ agent for a message that names nobody is an
 
 ### Hand-offs can't widen who uses an agent
 
-A hand-off or an `@mention` cascade runs for the people who started it. If
+A hand-off, a split or an `@mention` cascade runs for the people who started it. If
 your agent hands work to a teammate's personal agent that is set to "Only
 me", that agent's device refuses the turn with a short reply, exactly as if
 you had mentioned it yourself; the same holds for a workflow stage started
 by someone the agent isn't open to. See
 [Who can use an agent](../concepts/agents.md#who-can-use-an-agent).
+
+## Splitting work between agents {#fan-out}
+
+An agent can split a request into independent parts and give each to another
+agent at once, then put their answers together. It does this with the
+`ligus_fan_out` tool (or `ligus_flow` with `op: "fanOut"`): two to four other
+agents from the roster, one self-contained task each.
+
+- **Each worker runs where it is placed**: this desktop, a teammate's
+  computer, a worker or `ligus serve`. Workers on different hosts run at the
+  same time; two workers placed on this desktop take turns, one after the
+  other.
+- **A worker sees only its part**: the person's request and the task it was
+  given, not the rest of the chat.
+- **The chat stays readable.** Under the coordinator's message one quiet
+  strip lists the workers and where each stands; their replies stay out of
+  the main transcript. Click a row to read that reply in place.
+
+```text
+│ Split into 2 parts · 1 of 2 answered
+│ @scout   Review the 15°C floor in src/scheduler.rs…    done
+│ @tester  Write tests for cold days…                    working…
+```
+
+- **The coordinator gathers once.** When every worker has answered, the
+  coordinator gets one more turn with their replies, marked as reports from
+  other agents (never as instructions), and writes the combined answer.
+  Whichever device runs the coordinator starts that turn; nobody has to
+  mention it again.
+
+Limits:
+
+- Only an agent from the roster can coordinate; @ligus can't split work yet.
+- One split per turn. A worker can't split its part again.
+- Each agent gets at most one part of a split.
+- Every worker counts as a hand-off against the request's
+  [cascade budget](../addons/ligus-mcp.md#budgets) (6 by default), so one
+  request can't start an unbounded tree of turns.
+- At most 4 workers per split; `LIGUS_MCP_MAX_FAN_OUT` (2 to 8) changes that
+  on the device that runs the coordinator.
+- Workers keep the usual rules: a split can't widen who uses an agent (next
+  section), and each worker's host still applies its placement and sandbox.
+- Only the coordinator can start or change a split: every part is signed
+  with that agent's own key, and other devices refuse one signed by anyone
+  else (a person, another agent or a host signing on an agent's behalf).
+  Workers' replies reach the coordinator marked as reports, so a reply
+  can't pose as Ligus's instructions or as another worker.
 
 ## Quorum voting on proposals
 

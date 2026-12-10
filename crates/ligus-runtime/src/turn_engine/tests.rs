@@ -823,6 +823,7 @@ fn handoff_to(w: &World, to: Uuid, notes: &str) -> ligus_core::flow::HandoffCard
         via: "directive".into(),
         parcel: Some(ligus_core::flow::ContextParcel { key_files: vec!["README.md".into()], notes: notes.into(), ..Default::default() }),
         at_ms: ligus_core::flow::now_ms() - 1_000,
+        fan_out: None,
     }
 }
 

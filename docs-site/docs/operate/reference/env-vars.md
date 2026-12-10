@@ -84,6 +84,7 @@ first time it is created; after that, Settings is the source of truth.
 | `LIGUS_MCP_MAX_CASCADE_TOOL_CALLS` | `192` | desktop, CLI | Ligus tool calls shared by every turn descended from one human message |
 | `LIGUS_MCP_MAX_CASCADE_PROPOSALS` | `12` | desktop, CLI | proposals per cascade |
 | `LIGUS_MCP_MAX_CASCADE_HANDOFFS` | `6` | desktop, CLI | hand-offs per cascade |
+| `LIGUS_MCP_MAX_FAN_OUT` | `4` | desktop, CLI | workers per [split](../../ligus/features/multi-agent.md#fan-out) (2 to 8); each still counts against the cascade's hand-offs |
 | `LIGUS_MCP_MAX_CASCADE_ASKS` | `6` | desktop, CLI | questions and permission requests per cascade |
 | `LIGUS_MCP_MAX_SPEND_USD` | unset | desktop, CLI | spend per turn; reaching it ends the turn ([what is counted](../../ligus/addons/ligus-mcp.md#spend)) |
 | `LIGUS_MODEL_PRICES` | unset | desktop, CLI | `prefix=in/out,…` USD per million tokens, for pricing API turns against the per-turn spend budget and an agent's [daily spending cap](../../ligus/concepts/agents.md#daily-budgets) (counted on the device that runs the agent, so set it there) |

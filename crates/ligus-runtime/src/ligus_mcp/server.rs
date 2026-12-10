@@ -45,6 +45,13 @@ pub struct Budgets {
     pub cascade: CascadeBudgets,
 }
 
+/// Workers one fan-out may start on this host: `LIGUS_MCP_MAX_FAN_OUT`
+/// (default 4, never above [`ligus_core::flow::fan_out::MAX_WORKERS`]).
+pub fn max_fan_out() -> usize {
+    use ligus_core::flow::fan_out::{DEFAULT_MAX_WORKERS, MAX_WORKERS};
+    ligus_core::names::var("LIGUS_MCP_MAX_FAN_OUT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_MAX_WORKERS).clamp(2, MAX_WORKERS)
+}
+
 impl Default for Budgets {
     fn default() -> Self {
         Self { max_tool_calls: 64, max_proposals: 8, max_handoffs: 2, max_asks: 3, max_read_messages: 500, max_forge_calls: 16, max_memory_proposals: 4, max_spend_usd: None, cascade: CascadeBudgets::default() }
@@ -493,6 +500,11 @@ impl LigusMcp {
         if st.spend.exhausted() {
             return Err(exhausted("maxSpendUsd"));
         }
+        // One fan-out per turn; its workers are charged to the cascade's
+        // hand-offs by the tool itself, once it knows how many.
+        if tool == "ligus_fan_out" && c.calls.get(tool).copied().unwrap_or(0) >= 1 {
+            return Err(exhausted("maxFanOuts"));
+        }
         if tool == "ligus_memory_propose" {
             if c.memory_proposals >= b.max_memory_proposals {
                 return Err(exhausted("maxMemoryProposals"));
@@ -738,6 +750,64 @@ impl LigusMcp {
                         (ToolResult::ok(json!({"ok": true, "handoffId": h.card.id.to_string(), "receiverStarted": started})), None)
                     }
                     Err(e) => (denied_or_err(e), None),
+                }
+            }
+            "ligus_fan_out" => {
+                let tasks: Vec<effects::FanOutTask> = args
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|t| effects::FanOutTask {
+                                to: t.get("to").and_then(Value::as_str).unwrap_or("").to_string(),
+                                task: t.get("task").and_then(Value::as_str).unwrap_or("").to_string(),
+                                key_files: t
+                                    .get("keyFiles")
+                                    .and_then(Value::as_array)
+                                    .map(|f| f.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                                    .unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let deep = self.svc(|svc| svc.load_in(ctx.workspace_id, ctx.session_id).ok().flatten().is_some_and(|sess| sess.cascade_depth() >= ligus_core::MAX_CASCADE_DEPTH));
+                if deep {
+                    return (denied_or_err("the hand-off chain is too deep; let a person take it from here".into()), None);
+                }
+                // Every worker is a hand-off the cascade pays for.
+                {
+                    let cb = &st.spec.budgets.cascade;
+                    let cc = st.cascade.lock().unwrap_or_else(|e| e.into_inner());
+                    if cc.handoffs + tasks.len() as u32 > cb.max_handoffs {
+                        return (
+                            ToolResult::err(Outcome::Budget, json!({"error": "budget_exhausted", "budget": "cascadeHandoffs", "message": format!("this request has {} hand-offs left", cb.max_handoffs.saturating_sub(cc.handoffs))})),
+                            None,
+                        );
+                    }
+                }
+                match self.svc(|svc| effects::fan_out(svc, &ctx, &tasks, max_fan_out())) {
+                    Ok(cards) => {
+                        st.cascade.lock().unwrap_or_else(|e| e.into_inner()).handoffs += cards.len() as u32;
+                        log(&mut |l| {
+                            for (c, _) in &cards {
+                                l.handoffs_to.insert(c.to_name.to_lowercase());
+                            }
+                        });
+                        let mut workers = Vec::new();
+                        for (card, agent) in &cards {
+                            self.host.start_turn(ctx.session_id, *agent, st.spec.message_id);
+                            workers.push(json!({"to": card.to_name, "handoffId": card.id.to_string()}));
+                        }
+                        let group = cards.first().and_then(|(c, _)| c.fan_out.as_ref()).map(|f| f.group.to_string()).unwrap_or_default();
+                        (ToolResult::ok(json!({"ok": true, "fanOutId": group, "workers": workers, "next": "End your turn now; you get another turn with every worker's reply."})), None)
+                    }
+                    Err(e) => {
+                        // A refused fan-out started nothing: the turn may try again.
+                        if let Some(n) = st.counters.lock().unwrap_or_else(|e| e.into_inner()).calls.get_mut("ligus_fan_out") {
+                            *n = n.saturating_sub(1);
+                        }
+                        (denied_or_err(e), None)
+                    }
                 }
             }
             "ligus_mark" => {

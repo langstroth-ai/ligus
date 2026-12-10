@@ -95,14 +95,6 @@ const reviewWithVotes = async (p) => {
   await r.getByRole("button", { name: "Reject" }).first().scrollIntoViewIfNeeded();
 };
 
-const onboardingStep = (n) => async (p) => {
-  await p.getByRole("button", { name: "Yes, start here" }).click();
-  await p.waitForTimeout(600);
-  for (let i = 1; i < n; i++) {
-    await p.getByRole("button", { name: "Next", exact: true }).click();
-    await p.waitForTimeout(600);
-  }
-};
 const settingsDialog = [260, 110, 1180, 790];
 
 // view: [navigate, extra query, shots {file name: crop [x0, y0, x1, y1] in
@@ -264,10 +256,8 @@ const VIEWS = {
     "",
     { "help-tip-pane": [940, 0, 1440, 420] },
   ],
-  // The first run (Ligus 0.5): the first question, then You and Secure.
-  "onboarding-first": [async () => {}, "&scenario=onboarding", { "onboarding-first": [476, 310, 964, 590] }],
-  "onboarding-identity": [onboardingStep(1), "&scenario=onboarding", { "onboarding-identity": [476, 122, 964, 779] }],
-  "onboarding-secure": [onboardingStep(2), "&scenario=onboarding", { "onboarding-secure": [476, 298, 964, 602] }],
+  // The first run: one screen (You, Agents, Code folder, Security, Phone, Start).
+  "onboarding-first": [async () => {}, "&scenario=onboarding", { "onboarding-first": [360, 40, 1080, 776] }],
   // The guided setup flows (Ligus 0.3.0 and later).
   "setup-palette": [async (p) => palette(p, "set up"), "", { "setup-palette": [464, 108, 976, 574] }],
   "setup-agent": [

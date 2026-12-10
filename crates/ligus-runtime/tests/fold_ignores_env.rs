@@ -56,6 +56,7 @@ const FOLD_ENV_DENYLIST: &[(&str, &str, &str)] = &[
     ("k", "LIGUS_MCP_MAX_PROPOSALS", "per-turn Ligus tool budget (device-local host policy)"),
     ("k", "LIGUS_MCP_MAX_HANDOFFS", "per-turn Ligus tool budget (device-local host policy)"),
     ("k", "LIGUS_MCP_MAX_ASKS", "per-turn Ligus tool budget (device-local host policy)"),
+    ("\"LIGUS_MCP_MAX_FAN_OUT\"", "LIGUS_MCP_MAX_FAN_OUT", "workers one fan-out may start on this host (device-local tool limit; which fan-outs count is the fold's, bounded by MAX_WORKERS)"),
     ("k", "LIGUS_MCP_MAX_READ_MESSAGES", "per-turn Ligus tool budget (device-local host policy)"),
     ("\"LIGUS_MCP_MAX_SPEND_USD\"", "LIGUS_MCP_MAX_SPEND_USD", "per-turn Ligus spend budget (device-local host policy)"),
     ("\"LIGUS_SECRET_BACKEND\"", "LIGUS_SECRET_BACKEND", "which OS secret store keeps this device's secrets (B2)"),

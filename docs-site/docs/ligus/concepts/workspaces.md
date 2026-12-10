@@ -87,10 +87,15 @@ signed this envelope have permission to do that?"
 
 ## Multiple workspaces
 
-You can have many workspaces. The **workspace rail** on the far left
-switches between them — the local "My workspace" and any team rooms
-you've joined; the ＋ at the bottom creates a new team room or joins one
-by invite code. The chat list is scoped to whichever workspace is active.
+You can have many workspaces. Click the workspace name at the top of the
+sidebar to switch between them: the menu lists your local workspace
+(shown as **Personal**) and any team rooms you've joined, and **Create or
+join a workspace…** creates a new team room or joins one by invite code.
+Each workspace's **⋯** (or a right-click on its row) has **Set icon…**,
+and for a team room also **Share short code**, **Copy invite**, **Admit a
+box…** and **Leave workspace**. The same menu lists the project folders
+on this device, with **Add project folder…** and **Workspace settings…**.
+The chat list is scoped to whichever workspace is active.
 
 Each team room carries **only its own workspace**. Ligus pushes a room only
 the events of the workspace that room belongs to, and ignores events of

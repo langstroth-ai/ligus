@@ -27,8 +27,8 @@ new computer types it.
 1. **On your desktop**, open **Settings → Profile → My devices → Add a
     computer**. It shows **Link a device** with a 6-character code such as
     `K7Q-4MX`. (`ligus devices link` shows one in a terminal too.)
-2. **On the new computer**, type it: in a second desktop's first run (**I
-    already use Ligus on another device**), in `lt` (**Add to my devices**),
+2. **On the new computer**, type it: in a second desktop's first run (**Already
+    use Ligus on another device? Link this one instead.**), in `lt` (**Add to my devices**),
     or in a terminal:
 
     ```sh
@@ -124,9 +124,9 @@ path below.
 
 ### From a second desktop {#desktop}
 
-A second desktop app links itself in its first run. Answer **Is this your
-first device with Ligus?** with **I already use Ligus on another device**. It
-asks no name and makes no workspace.
+A second desktop app links itself in its first run. At the bottom of the
+first screen, choose **Already use Ligus on another device? Link this one
+instead.** It asks no name and makes no workspace.
 
 1. **On your first desktop**, open **Settings → Profile → My devices → Add a
     computer**. It shows a short code (`K7Q-4MX`); the approval address is

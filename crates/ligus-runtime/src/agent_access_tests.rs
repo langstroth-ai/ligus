@@ -304,6 +304,7 @@ fn handoff_card(to: Uuid, message_id: Uuid, task: &str) -> ligus_core::flow::Han
         via: "tool".into(),
         parcel: None,
         at_ms: ligus_core::flow::now_ms(),
+        fan_out: None,
     }
 }
 

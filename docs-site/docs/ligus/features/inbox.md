@@ -96,14 +96,19 @@ you, such as adding the repository of a folder you linked to the workspace
 
 - Unread messages and mentions keep their dot in the sidebar
   ([mentions](mentions-and-notifications.md#sidebar-highlights)).
-- A chat's live state (Working, Queued, Done) is on its row in the sidebar.
+- A chat's live state (Working, Queued, Done) is the dot on its row in the
+  sidebar; hover it for the word. A queued chat also shows how long it has
+  waited.
 - The Inbox covers the workspace on screen, plus invites and device
   requests, which reach this device whatever workspace is open.
 
 ## The status bar and the one banner
 
 State that doesn't need you sits in a quiet strip at the foot of the window,
-never at the top:
+never at the top. While everything is routine (sync live or local only,
+nothing queued, no error, update or tip) the strip steps aside; agents at
+work show on their chats' rows in the sidebar. It comes back when any of
+these needs a glance:
 
 - **Sync**: Live · room *name* (a lock when it's end-to-end encrypted),
   Offline, Local only, Sync error, a limited sync, or "Set a passphrase to

@@ -16,7 +16,8 @@ in one of three ways:
 - **API and local models** that run Ligus's tool loop (Anthropic, and
   OpenAI-compatible endpoints with "Supports tools") get the same tools
   folded into four (`ligus_propose`, `ligus_flow`, `ligus_read`,
-  `ligus_ask`), called in-process. The code-host reads fold into
+  `ligus_ask`), called in-process; a split is `ligus_flow` with
+  `op: fanOut`. The code-host reads fold into
   `ligus_read` as `what: forge.prs | forge.pr | forge.issues | forge.issue |
   forge.ci | forge.file`.
 - **aider, pi, Hermes**, and any runtime without tool use, keep the
@@ -39,6 +40,7 @@ changes workspace settings.
 | `ligus_open_alternatives` | `question`, `body?`, `taskClass?`, `agentQuorum?`, `options[2..6]` | A [proposal set](../features/proposal-sets.md). `agentQuorum` can only raise the default |
 | `ligus_assess` | `setId`, `alternative`, `score 0-100`, `rationale` | A scout's assessment |
 | `ligus_handoff` | `to`, `keyFiles?`, `decisions?`, `ruledOut?`, `notes?` | A hand-off with hand-off notes. **The receiving agent's turn starts right away**, on whatever host runs it. A hand-off to a person notifies them |
+| `ligus_fan_out` | `tasks[2..4]`, each `to`, `task ≤ 2000`, `keyFiles?` | [Split the work](../features/multi-agent.md#fan-out): each agent gets one part and **starts right away**, wherever it runs. You get one more turn with every worker's reply. Once per turn; refused from a worker and for @ligus |
 | `ligus_mark` / `ligus_unmark` | `kind: claim\|lock\|review`, `path`, `lines?`, `note?` / `id?\|path?\|kind?` | [Working notes](../features/working-notes.md): `claim` is Working on, `lock` is Don't touch, `review` is Please review (an agent clears only its own) |
 | `ligus_react` | `messageId?`, `emoji` | A reaction |
 | `ligus_list_chats` | `channel?`, `limit ≤ 50` | The workspace's chats |

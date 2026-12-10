@@ -122,6 +122,38 @@ pub struct ChatMessageDto {
     /// sender's own devices. None when the turn runs or was answered.
     #[serde(default)]
     pub route: Option<TurnRouteDto>,
+    /// A fan-out worker's reply: the id of the coordinator's message it
+    /// answers, so the transcript shows it in that message's thread.
+    #[serde(default)]
+    pub thread_of: Option<String>,
+    /// On a coordinator's message that fanned out: its workers.
+    #[serde(default)]
+    pub fan_out: Option<FanOutDto>,
+}
+
+/// The workers a coordinator's message started (`ligus_fan_out`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct FanOutDto {
+    pub workers: Vec<FanOutWorkerDto>,
+    /// Workers the fan-out started (some may not have synced here yet).
+    pub expected: u32,
+}
+
+/// One worker of a fan-out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct FanOutWorkerDto {
+    pub agent_name: String,
+    /// The coordinator's instruction to it.
+    pub task: String,
+    /// "working" | "done" | "failed"
+    pub status: String,
+    /// Its reply, once it has answered.
+    #[serde(default)]
+    pub reply_id: Option<String>,
 }
 
 /// How a reply ended (workspace model v3, 8.1), as its author reported it.
@@ -1006,6 +1038,11 @@ pub struct QueuedWorkDto {
     /// "online" (host heartbeating) | "offline" (bound to a stale host) |
     /// "device" (owner-device, no worker host) | "unknown" (host not found).
     pub host_status: String,
+    /// Why the agent's host won't run it, in the host's own words (from its
+    /// status beat), or empty. An online host that refuses an agent never
+    /// answers its mentions, so the reader must see why.
+    #[serde(default)]
+    pub refusal: String,
 }
 
 /// A registered workspace host, for the "run on worker" reassignment menu.

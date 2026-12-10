@@ -81,8 +81,7 @@ export function useAppUpdate() {
 
 /// "Update available" in the status bar: one quiet item that opens the
 /// release details with Download, Later and Skip. Nothing when up to date.
-export function UpdateStatusItem() {
-  const u = useAppUpdate();
+export function UpdateStatusItem({ u }: { u: ReturnType<typeof useAppUpdate> }) {
   const [open, setOpen] = useState(false);
   if (!u.info) return null;
   const installing = u.pct !== null;

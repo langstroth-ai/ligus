@@ -20,7 +20,7 @@ import { AdmitBoxModal } from "@/components/AdmitBoxModal";
 import { MenuPanel, type MenuItemSpec } from "@/components/Menu";
 import { toast, errMsg } from "@/components/Toast";
 import { confirmDialog } from "@/components/Dialog";
-import { IconPlus, IconUsers, IconPanelLeft, IconGear, IconInfo } from "@/lib/icons";
+import { IconPlus, IconUsers, IconPanelLeft, IconGear, IconInfo, IconCheck, IconEllipsis } from "@/lib/icons";
 
 /// Discord-style rail of workspace "servers": Personal (local) pinned at top,
 /// then each joined team room, then a ＋ to create/join one. Click selects
@@ -33,7 +33,13 @@ export function WorkspaceRail({
   onOpenSettings,
   onOpenHelp,
   settingsActive,
+  variant = "rail",
+  onPicked,
 }: {
+  /// "list": the same workspaces as rows, for the sidebar's workspace menu.
+  variant?: "rail" | "list";
+  /// A list row was chosen (the menu closes).
+  onPicked?: () => void;
   onJoinRoom: () => void;
   onOpenFriends?: () => void;
   /// Focus mode: collapse/restore the sidebar (also ⌘B).
@@ -211,6 +217,86 @@ export function WorkspaceRail({
     }
   }
 
+  const shared = (
+    <>
+      {menu && (
+        <MenuPanel
+          label={`${menu.ws.name} actions`}
+          placement={{ at: { x: menu.x + 4, y: menu.y } }}
+          onClose={() => setMenu(null)}
+          items={workspaceMenuItems(menu.ws)}
+        />
+      )}
+      {admitting && <AdmitBoxModal workspaceId={admitting.id} workspaceName={admitting.name} onClose={() => setAdmitting(null)} />}
+      <input
+        ref={fileInput}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
+        className="hidden"
+        onChange={(e) => void onIconFile(e)}
+      />
+    </>
+  );
+
+  if (variant === "list") {
+    return (
+      <div role="group" aria-label="Workspaces">
+        {(workspaces.data ?? []).map((w) => {
+          const local = w.kind === "local";
+          const hasMention = !w.active && unreadWorkspaces.has(w.id);
+          return (
+            <div key={w.id} className="group/ws flex items-center rounded-lg hover:bg-[color:var(--ligus-hover)]">
+              <button
+                onClick={() => {
+                  void select(w.id);
+                  onPicked?.();
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenu({ ws: w, x: e.clientX, y: e.clientY });
+                }}
+                aria-current={w.active ? "true" : undefined}
+                className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-left text-[13px]"
+              >
+                <WorkspaceBadge name={w.name} iconUrl={w.iconUrl} local={local} active={w.active} size={20} />
+                <span className="min-w-0 flex-1 truncate" style={{ fontWeight: w.active ? 600 : 400 }}>
+                  {local ? "Personal" : w.name}
+                </span>
+                {hasMention && (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: "var(--ligus-accent-cool)" }} aria-label="unread mention" />
+                )}
+                {w.active && <IconCheck size={13} />}
+              </button>
+              <button
+                aria-label={`${w.name} options`}
+                data-tip="Options"
+                className="mr-1 grid h-6 w-6 place-items-center rounded-md opacity-0 group-hover/ws:opacity-100 focus:opacity-100 hover:bg-[color:var(--ligus-hover)]"
+                onClick={(e) => {
+                  const r = e.currentTarget.getBoundingClientRect();
+                  setMenu({ ws: w, x: r.right, y: r.top });
+                }}
+              >
+                <IconEllipsis size={14} />
+              </button>
+            </div>
+          );
+        })}
+        <button
+          onClick={() => {
+            onJoinRoom();
+            onPicked?.();
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] hover:bg-[color:var(--ligus-hover)]"
+          style={{ color: "var(--ligus-ink-soft)" }}
+        >
+          <span className="grid h-5 w-5 place-items-center"><IconPlus size={14} /></span>
+          Create or join a workspace…
+        </button>
+        {shared}
+      </div>
+    );
+  }
+
   return (
     <div
       data-tour="workspaces"
@@ -353,25 +439,29 @@ export function WorkspaceRail({
         </button>
       )}
 
-      {menu && (
-        <MenuPanel
-          label={`${menu.ws.name} actions`}
-          placement={{ at: { x: menu.x + 4, y: menu.y } }}
-          onClose={() => setMenu(null)}
-          items={workspaceMenuItems(menu.ws)}
-        />
-      )}
-
-      {admitting && <AdmitBoxModal workspaceId={admitting.id} workspaceName={admitting.name} onClose={() => setAdmitting(null)} />}
-
-      <input
-        ref={fileInput}
-        type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-        className="hidden"
-        onChange={(e) => void onIconFile(e)}
-      />
+      {shared}
     </div>
+  );
+}
+
+/// A workspace's square: its icon, the brand mark for Personal, else initials.
+export function WorkspaceBadge({ name, iconUrl, local, active = true, size = 26 }: { name: string; iconUrl?: string | null; local?: boolean; active?: boolean; size?: number }) {
+  return (
+    <span
+      aria-hidden
+      className="grid shrink-0 place-items-center overflow-hidden font-semibold"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: Math.round(size * 0.27),
+        fontSize: Math.round(size * 0.44),
+        background: active ? "var(--ligus-accent-fill)" : "var(--ligus-panel)",
+        color: active ? "var(--ligus-on-accent)" : "var(--ligus-ink)",
+        border: active ? "none" : "1px solid var(--ligus-line)",
+      }}
+    >
+      {iconUrl ? <img src={iconUrl} alt="" className="h-full w-full object-cover" /> : local ? <LigusBrandMark size={Math.round(size * 0.6)} /> : roomInitials(name)}
+    </span>
   );
 }
 

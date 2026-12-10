@@ -308,8 +308,12 @@ function AccessCard({ sessionId, ask }: { sessionId: string; ask: AskDto }) {
 }
 
 export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskDto; origin?: string }) {
-  if (ask.kind === "access") return <AccessCard sessionId={sessionId} ask={ask} />;
-  return <QuestionCard sessionId={sessionId} ask={ask} origin={origin} />;
+  // The anchor the chat's context card scrolls to ("@scout is waiting on you").
+  return (
+    <div data-ask-id={ask.askId}>
+      {ask.kind === "access" ? <AccessCard sessionId={sessionId} ask={ask} /> : <QuestionCard sessionId={sessionId} ask={ask} origin={origin} />}
+    </div>
+  );
 }
 
 function QuestionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskDto; origin?: string }) {

@@ -326,7 +326,15 @@ pub fn refusal_for(workspace_id: Uuid, runtimes: &[WorkspaceRuntime], agent: &Wo
         id
     };
     if runtime_for(runtimes, agent).is_none() {
-        return Some(AgentRefusal { agent_id: agent.id, kind: RefusalKind::SourceNotOffered, why: format!("it doesn't have '{shown}'") });
+        // A runtime set up on one device only ("local:…") can't resolve on
+        // another host, even one that offers the same tool: say that, so the
+        // owner picks one this host offers instead of installing the tool.
+        let why = if agent.runtime_id.starts_with("local:") {
+            format!("its runtime '{shown}' exists only on the device that set it up; choose one this host offers")
+        } else {
+            format!("it doesn't have '{shown}'")
+        };
+        return Some(AgentRefusal { agent_id: agent.id, kind: RefusalKind::SourceNotOffered, why });
     }
     match agent_workspace_runtime(workspace_id, runtimes, agent) {
         // A harness that can't run on this host at all (agy without
@@ -1175,6 +1183,16 @@ credential = { kind = "none" }
         let r = refusal_for(test_ws(), &[hosted], &agent("team")).expect("refused");
         assert_eq!(r.kind, ligus_core::outcome::RefusalKind::NoKey);
         assert!(!r.why.contains("TEAM_KEY"), "the reason names the runtime, not the secret: {}", r.why);
+    }
+
+    /// An agent saved with another device's local runtime ("local:…") is
+    /// refused with a reason that says so, not "it doesn't have" a tool the
+    /// host may well offer.
+    #[test]
+    fn a_device_local_runtime_is_refused_with_its_reason() {
+        let r = refusal_for(test_ws(), &[], &agent("local:antigravity/gemini-4-neon-medium")).expect("refused");
+        assert_eq!(r.kind, ligus_core::outcome::RefusalKind::SourceNotOffered);
+        assert!(r.why.contains("exists only on the device that set it up"), "{}", r.why);
     }
 
     /// Rules 4: a pool agent runs on every worker offering its source (the

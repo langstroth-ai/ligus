@@ -2,7 +2,8 @@
 
 Ligus has no user directory, no friend requests and no lookup by username.
 You reach people through workspaces you share with them, or by handing them a
-link. Open **People** from the button on the left workspace rail.
+link. Open **People** from the People icon in the row at the bottom of the
+sidebar.
 
 ## In your workspaces
 
@@ -131,7 +132,7 @@ codes and co-member invites by link. Nothing else changes.
 |---|---|---|
 | Reach by | a shared workspace | a link you hand over |
 | Scope | 1:1 DMs, and inviting co-members | a whole shared workspace and roster |
-| Set up in | **People** (left rail) | the **People** pane (right rail) or the ＋ button |
+| Set up in | **People** (bottom of the sidebar) | the **People** pane (side panel) or **Create or join a workspace…** in the workspace menu |
 
 See also: [Identity & devices](../concepts/identity.md),
 [Invites & joining](invites.md).

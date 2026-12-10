@@ -44,9 +44,10 @@ pub fn tier_allows(event: &SessionEvent, agent_id: Uuid, host_device: Uuid, fold
         | SessionEvent::ProposalSetAlternativeAdded { .. }
         | SessionEvent::ScoutAssessmentPosted { .. } => true,
         SessionEvent::FlowRecorded { record } => match record {
+            // A fan-out only as its own coordinator.
+            FlowRecord::Handoff(c) => c.fan_out.is_none() || c.from == me,
             FlowRecord::Mark(_)
             | FlowRecord::MarkCleared { .. }
-            | FlowRecord::Handoff(_)
             | FlowRecord::Recruit(_)
             | FlowRecord::RouteDecision(_) => true,
             FlowRecord::AgentProfile(p) => p.agent_id == agent_id,
@@ -103,9 +104,10 @@ pub fn runtime_tier_allows(event: &SessionEvent) -> Result<(), String> {
             proposal.status == ProposalStatus::Open && proposal.approvals.is_empty()
         }
         SessionEvent::FlowRecorded { record } => match record {
+            // The primary runtime has no agent identity to coordinate as.
+            FlowRecord::Handoff(c) => c.fan_out.is_none(),
             FlowRecord::Mark(_)
             | FlowRecord::MarkCleared { .. }
-            | FlowRecord::Handoff(_)
             | FlowRecord::Recruit(_)
             | FlowRecord::RouteDecision(_)
             | FlowRecord::HumanAsk(_)

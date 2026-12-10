@@ -2355,7 +2355,8 @@ impl ChatService {
         // The host and the placement move together; an agent whose host was
         // gone is placed again.
         slot.place(host_id);
-        let agent = slot.clone();
+        let mut agent = slot.clone();
+        self.portable_for_move(workspace_id, &mut agent)?;
         self.ensure_own_host_record(workspace_id, host_id)?;
         self.refuse_unoffered_placement(workspace_id, &agent)?;
         let agent = self.agent_for_write(workspace_id, &agent);
@@ -4022,6 +4023,14 @@ pub fn pending_turns(session: &ChatSession) -> Vec<PendingMention> {
             out.retain(|p| p.agent_id != agent_id);
             out.push(PendingMention { session_id: session.id, message_id: trigger, agent_id, agent_name: agent.name.clone() });
         }
+    }
+    // A coordinator whose fan-out has finished gathers the results, once.
+    for j in ligus_core::flow::fan_out::pending_joins(session) {
+        let Some(agent) = session.workspace_agents.iter().find(|a| a.id == j.coordinator) else { continue };
+        if out.iter().any(|p| p.agent_id == j.coordinator) {
+            continue;
+        }
+        out.push(PendingMention { session_id: session.id, message_id: j.trigger, agent_id: j.coordinator, agent_name: agent.name.clone() });
     }
     out
 }
