@@ -37,7 +37,7 @@ Skip this if you already have one. The simplest place is the home server
 itself, in Docker:
 
 ```sh
-docker build -t langstroth-relay https://github.com/langstroth-ai/langstroth-relay.git#v0.5.0
+docker build -t langstroth-relay https://github.com/langstroth-ai/langstroth-relay.git#v0.6.0
 docker run -d --name langstroth-relay --restart unless-stopped \
   -p 127.0.0.1:8443:8443 -v langstroth-relay:/data \
   -e LANGSTROTH_RELAY_DATA_DIR=/data \

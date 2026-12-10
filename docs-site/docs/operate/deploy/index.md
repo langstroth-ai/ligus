@@ -96,7 +96,7 @@ gate who may connect with tokens. Guide:
 
 !!! warning "Preview"
     The relay pieces are published to `ghcr.io/langstroth-ai`: the
-    `langstroth-relay` chart and image 0.5.0
+    `langstroth-relay` chart and image 0.6.0
     (`oci://ghcr.io/langstroth-ai/charts/langstroth-relay`) and the
     optional `langstroth-auth` chart 0.1.4 with its 0.5.0 image. The
     `ligus` chart and image are not published: install the chart from
