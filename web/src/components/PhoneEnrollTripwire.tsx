@@ -38,7 +38,15 @@ export function PhoneEnrollTripwire() {
   }
 
   return (
-    <Modal onClose={() => phoneAlerts.close()} panelClassName="w-[440px] max-w-full rounded-2xl border p-5 space-y-3">
+    // Above Settings (where the phone is added) and every other modal, like
+    // the passkey sheet: a security alert never opens hidden.
+    <Modal
+      onClose={() => phoneAlerts.close()}
+      overlayClassName="z-[995] flex items-center justify-center p-4"
+      overlayStyle={{ background: "color-mix(in srgb, var(--ligus-ink) 45%, transparent)" }}
+      panelClassName="w-[440px] max-w-full rounded-2xl border p-5 space-y-3 shadow-2xl"
+      panelStyle={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)", color: "var(--ligus-ink)" }}
+    >
       <div role="alertdialog" aria-label="Another phone answered this code" className="space-y-3" data-testid="phone-tripwire">
         <h2 className="ligus-title">Another phone answered this code</h2>
         <p className="text-sm">
