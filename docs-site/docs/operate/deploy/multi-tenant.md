@@ -4,7 +4,7 @@
     This page describes a design for one self-hosted deployment serving
     several unrelated organisations (tenants). The relay implements the
     relay side of layer 2 (below) as **tenancy** (since v0.3.0, unchanged
-    through v0.5.0), off by default; the SSO and
+    through v0.6.0), off by default; the SSO and
     SCIM coupling to the Ligus roster (layer 3) is a design. Tenancy is
     logical isolation inside one relay process, not separate infrastructure,
     and the relay operator still sees every tenant's metadata. The

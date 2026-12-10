@@ -8,10 +8,10 @@ team; every device in a workspace points at the same relay URL and room.
 
 It lives in its own repository,
 **[github.com/langstroth-ai/langstroth-relay](https://github.com/langstroth-ai/langstroth-relay)** (MIT).
-This page covers relay **v0.5.0**, the version Ligus 0.5 pairs with: the
+This page covers relay **v0.6.0**, the version Ligus 0.6 and later pair with: the
 binary `langstroth-relay` and settings named `LANGSTROTH_RELAY_*`. Relay
 0.4 added approval mailboxes, attachment renewal and built-in backups; 0.5
-added short link codes. Each release's notes are in the relay repository's
+added short link codes; 0.6 added Android push through FCM. Each release's notes are in the relay repository's
 [CHANGELOG](https://github.com/langstroth-ai/langstroth-relay/blob/main/CHANGELOG.md).
 
 ## What the relay holds
@@ -42,7 +42,7 @@ GitHub logins that use the directory, and tunnel timing. See the
 
 ```sh
 git clone https://github.com/langstroth-ai/langstroth-relay.git && cd langstroth-relay
-git checkout v0.5.0
+git checkout v0.6.0
 go build -o langstroth-relay ./cmd/langstroth-relay       # Go 1.27+ (see go.mod)
 ./langstroth-relay                                   # listens on 0.0.0.0:8443
 curl -s localhost:8443/v1/health                # → ok
@@ -53,7 +53,7 @@ curl -s localhost:8443/v1/health                # → ok
 Build the image from the repository:
 
 ```sh
-docker build -t langstroth-relay https://github.com/langstroth-ai/langstroth-relay.git#v0.5.0
+docker build -t langstroth-relay https://github.com/langstroth-ai/langstroth-relay.git#v0.6.0
 docker run -d --name langstroth-relay --restart unless-stopped \
   -p 8443:8443 -v langstroth-data:/data -e LANGSTROTH_RELAY_DATA_DIR=/data langstroth-relay
 curl -s localhost:8443/v1/health                # → ok
@@ -75,7 +75,7 @@ docker volume create langstroth-data
 docker run --rm -v langstroth-data:/data alpine chown 65532:65532 /data
 docker run -d --name langstroth-relay --restart unless-stopped \
   -p 8443:8443 -v langstroth-data:/data -e LANGSTROTH_RELAY_DATA_DIR=/data \
-  ghcr.io/langstroth-ai/langstroth-relay:0.5.0
+  ghcr.io/langstroth-ai/langstroth-relay:0.6.0
 ```
 
 ### Docker Compose, or a container platform
@@ -121,7 +121,7 @@ curl -s localhost:8443/v1/health                # → ok
 
 ### Kubernetes
 
-Relay v0.5.0 ships Helm charts for the relay (chart 0.5.0) and langstroth-auth (chart 0.1.4)
+Relay v0.6.0 ships Helm charts for the relay (chart 0.6.0) and langstroth-auth (chart 0.1.5)
 (`deploy/helm/langstroth-relay`, `deploy/helm/langstroth-auth`, and the
 `langstroth-postgres` library); releases publish them at
 `oci://ghcr.io/langstroth-ai/charts/<name>`. `database.mode` picks the

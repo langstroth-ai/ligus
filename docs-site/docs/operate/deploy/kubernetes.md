@@ -5,8 +5,8 @@
 
     | Piece | Published? | Reference |
     |---|---|---|
-    | `langstroth-relay` chart | yes, 0.5.0 | `oci://ghcr.io/langstroth-ai/charts/langstroth-relay --version 0.5.0` |
-    | `langstroth-relay` image | yes, 0.5.0 (amd64, arm64) | `ghcr.io/langstroth-ai/langstroth-relay:0.5.0` |
+    | `langstroth-relay` chart | yes, 0.6.0 | `oci://ghcr.io/langstroth-ai/charts/langstroth-relay --version 0.6.0` |
+    | `langstroth-relay` image | yes, 0.6.0 (amd64, arm64) | `ghcr.io/langstroth-ai/langstroth-relay:0.6.0` |
     | `langstroth-auth` chart | yes, 0.1.4 | `oci://ghcr.io/langstroth-ai/charts/langstroth-auth --version 0.1.4` |
     | `langstroth-auth` image | yes, 0.5.0 | `ghcr.io/langstroth-ai/langstroth-auth:0.5.0` |
     | `ligus` chart | no | [`deploy/helm/ligus`](https://github.com/langstroth-ai/ligus/tree/main/deploy/helm/ligus) in this repository (chart 0.7.0) |
@@ -223,7 +223,7 @@ kubectl -n langstroth-relay create secret generic relay-env \
 kubectl -n langstroth-relay create secret generic relay-metrics --from-literal=token=$(openssl rand -hex 24)
 kubectl -n langstroth-relay create secret tls relay-tls --cert=relay.crt --key=relay.key   # or cert-manager
 helm install langstroth-relay oci://ghcr.io/langstroth-ai/charts/langstroth-relay \
-  --version 0.5.0 -n langstroth-relay \
+  --version 0.6.0 -n langstroth-relay \
   --set database.mode=external --set database.external.existingSecret=relay-db \
   --set 'database.external.cidrs[0]=<database address>/32' \
   --set config.existingSecret=relay-env \
