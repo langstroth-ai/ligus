@@ -50,7 +50,14 @@ export function PresenceSheet() {
     presenceUseRecovery(words, prompt.digestShort).catch((e) => setError(String(e)));
   };
   return (
-    <Modal onClose={cancel} panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3">
+    // Above every other modal (Settings and its confirm dialogs, z-[990]):
+    // a passkey is asked for from inside them, and the sheet that says what
+    // it confirms must never open hidden behind the screen that asked.
+    <Modal
+      onClose={cancel}
+      overlayClassName="z-[995] flex items-center justify-center p-4"
+      panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3"
+    >
       <div role="dialog" aria-label="Confirm with passkey" className="space-y-3">
         <h2 className="ligus-title">{prompt.op === "create" ? "Create a passkey" : "Confirm with passkey"}</h2>
         <p className="text-sm">{prompt.summary}</p>
