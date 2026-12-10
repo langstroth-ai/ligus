@@ -56,7 +56,9 @@ export function PresenceSheet() {
     <Modal
       onClose={cancel}
       overlayClassName="z-[995] flex items-center justify-center p-4"
-      panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3"
+      overlayStyle={{ background: "color-mix(in srgb, var(--ligus-ink) 45%, transparent)" }}
+      panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3 shadow-2xl"
+      panelStyle={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)", color: "var(--ligus-ink)" }}
     >
       <div role="dialog" aria-label="Confirm with passkey" className="space-y-3">
         <h2 className="ligus-title">{prompt.op === "create" ? "Create a passkey" : "Confirm with passkey"}</h2>
