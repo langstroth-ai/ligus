@@ -15,4 +15,10 @@ hostId: string, hostLabel: string,
  * "online" (host heartbeating) | "offline" (bound to a stale host) |
  * "device" (owner-device, no worker host) | "unknown" (host not found).
  */
-hostStatus: string, };
+hostStatus: string, 
+/**
+ * Why the agent's host won't run it, in the host's own words (from its
+ * status beat), or empty. An online host that refuses an agent never
+ * answers its mentions, so the reader must see why.
+ */
+refusal: string, };

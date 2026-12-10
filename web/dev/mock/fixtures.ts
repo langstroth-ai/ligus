@@ -95,6 +95,8 @@ const msg = (o: Partial<Record<string, unknown>> & { id: string; role: string; a
   responderName: o.responderName ?? null,
   runtimeId: o.runtimeId ?? null,
   runtimeLabel: o.runtimeLabel ?? null,
+  threadOf: o.threadOf ?? null,
+  fanOut: o.fanOut ?? null,
 });
 
 const messages = [
@@ -142,9 +144,26 @@ const messages = [
     runtimeId: "rt-codex",
     runtimeLabel: "gpt-5-codex",
     mins: 12,
-    body: "Added a temperature floor and filed the change for review. Handing the test pass to @scout.",
+    body: "Added a temperature floor and filed the change for review. Splitting the checks: @scout reviews the floor, @tester writes the cold-day tests.",
     toolCalls: [{ id: "tc3", name: "apply_patch", inputJson: '{"files":["src/scheduler.rs"]}', serverId: null }],
     toolResults: [{ callId: "tc3", content: "error: patch did not apply cleanly at src/scheduler.rs:41", isError: true }],
+    fanOut: {
+      expected: 2,
+      workers: [
+        { agentName: "scout", task: "Review the 15°C floor in src/scheduler.rs: is the comparison inclusive, and is the forecast in °C?", status: "done", replyId: "m4a" },
+        { agentName: "tester", task: "Write tests for cold days: 14°C skipped, 15°C allowed, a cold week falls back to the window end", status: "working", replyId: null },
+      ],
+    },
+  }),
+  msg({
+    id: "m4a",
+    role: "agent",
+    author: "scout",
+    runtimeId: "rt-claude",
+    runtimeLabel: "opus",
+    mins: 10,
+    threadOf: "m4",
+    body: "The floor is inclusive (`>= 15.0`), which matches the request. The forecast feed is already in °C. One nit: name the constant `MIN_INSPECTION_TEMP_C`.",
   }),
   msg({
     id: "m5",

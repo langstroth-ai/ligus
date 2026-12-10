@@ -25,8 +25,12 @@ vertical icon strip you click to switch contents. Nine panes:
 
 </div>
 
-Switching panes preserves the visible width. Click the `×` in the
-pane header to close the rail entirely. Each pane's header has a small `?`
+Open it with the panel icon at the right of the chat header, or **⌘J**.
+**Review** and **Agents & tools** also open from their icons in the row at
+the bottom of the sidebar; the other panes are on the rail's own icon
+strip, which is always shown. Switching panes preserves the visible width.
+Click the `×` in the pane header (or the panel icon again) to close the
+rail entirely. Each pane's header has a small `?`
 beside its title: hover it for what the pane is for, with **Learn more →**
 to its section in these docs, or click it to open that section.
 
@@ -35,8 +39,7 @@ to its section in these docs, or click it to open that section.
 - <span id="agents-and-tools"></span>**Agents & tools**: workspace agents (add/edit/remove), the active runtime,
   and MCP servers — open it when a run is in flight (it shows each
   agent's planning → working → awaiting-review state) or when an MCP
-  server is misbehaving and you want to disable a tool. The wrench
-  glyph in the chat header also opens this pane. An agent's **⋯** menu
+  server is misbehaving and you want to disable a tool. An agent's **⋯** menu
   has **Change model…** and **Runs on…** (see
   [Changing an agent's model or where it runs](workspace-rules.md#change)).
   An agent whose runtime keeps a model server's address on the workspace

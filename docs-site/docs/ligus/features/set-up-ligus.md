@@ -78,7 +78,7 @@ devices on the desktop).
 
     **Settings > Set up Ligus** (the first item under **You**). Also: the
     quiet **Set up Ligus** link on the empty Home, **⌘K** > **Set up Ligus**,
-    and **See what's left to set up** at the end of the first run. Each row's
+    and **Set up after Start** on the first run's Phone row. Each row's
     button opens the place that does it (Profile, Passkeys & keys, My devices,
     Add a phone, the Add a box or Add an agent setup). Clean up opens in place.
 

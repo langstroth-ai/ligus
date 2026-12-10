@@ -16,7 +16,10 @@ use serde_json::{json, Value};
 /// Release note (0.6): `ligus_request_access` (an agent asks for one
 /// narrow grant on an access card) and `ligus_permission` (Claude Code's
 /// permission prompt, answered from the turn's grants) joined the set.
-pub const TOOLS: [(&str, &str); 32] = [
+/// Release note (0.8): `ligus_fan_out` joined the set (a coordinator gives
+/// parts to several agents at once and gathers their replies), and
+/// `ligus_flow` gained op `fanOut`.
+pub const TOOLS: [(&str, &str); 33] = [
     ("ligus_propose_diff", include_str!("schema/ligus_propose_diff.json")),
     ("ligus_propose_decision", include_str!("schema/ligus_propose_decision.json")),
     ("ligus_propose_command", include_str!("schema/ligus_propose_command.json")),
@@ -24,6 +27,7 @@ pub const TOOLS: [(&str, &str); 32] = [
     ("ligus_open_alternatives", include_str!("schema/ligus_open_alternatives.json")),
     ("ligus_assess", include_str!("schema/ligus_assess.json")),
     ("ligus_handoff", include_str!("schema/ligus_handoff.json")),
+    ("ligus_fan_out", include_str!("schema/ligus_fan_out.json")),
     ("ligus_mark", include_str!("schema/ligus_mark.json")),
     ("ligus_unmark", include_str!("schema/ligus_unmark.json")),
     ("ligus_react", include_str!("schema/ligus_react.json")),
@@ -111,6 +115,7 @@ pub fn unfold(name: &str, input: &Value) -> Result<(String, Value), String> {
         },
         "ligus_flow" => match field("op").as_str() {
             "handoff" => "ligus_handoff",
+            "fanOut" => "ligus_fan_out",
             "mark" => "ligus_mark",
             "unmark" => "ligus_unmark",
             "react" => "ligus_react",
@@ -181,12 +186,12 @@ mod tests {
         }
         let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(digest, GOLDEN, "a frozen Ligus tool schema changed");
-        assert_eq!(TOOLS.len(), 32);
+        assert_eq!(TOOLS.len(), 33);
         assert_eq!(FOLDED.len(), 4, "the folded set fits the reserved MCP slots");
         assert!(FOLDED.len() <= crate::agent_tools::MCP_RESERVED_SLOTS);
     }
 
-    const GOLDEN: &str = "6907667f867fea14d987e6f894425824520348eb897bd4e1ff9c41193305f9b2";
+    const GOLDEN: &str = "baee9766826c9ab33eaf0129616feb5bbd0ecb793daf60239400d2bdfb368f3c";
 
     #[test]
     fn folded_calls_unfold_to_the_full_tools() {

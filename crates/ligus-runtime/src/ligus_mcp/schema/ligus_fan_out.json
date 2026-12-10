@@ -1,0 +1,48 @@
+{
+  "description": "Split the work: give each of 2 to 4 other agents one part, all at once. Each runs in a thread under your reply, wherever that agent runs, seeing only the person's request and its task. When every one has answered you get another turn with their replies to gather into one answer. Use it for independent parts; use ligus_handoff to pass the whole task on. Workers can't start workers.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "tasks": {
+        "description": "One task per agent (each agent at most once)",
+        "items": {
+          "additionalProperties": false,
+          "properties": {
+            "keyFiles": {
+              "description": "Files this part involves",
+              "items": {
+                "maxLength": 400,
+                "type": "string"
+              },
+              "maxItems": 12,
+              "type": "array"
+            },
+            "task": {
+              "description": "What this agent should do, self-contained",
+              "maxLength": 2000,
+              "type": "string"
+            },
+            "to": {
+              "description": "Agent name",
+              "maxLength": 80,
+              "type": "string"
+            }
+          },
+          "required": [
+            "to",
+            "task"
+          ],
+          "type": "object"
+        },
+        "maxItems": 8,
+        "minItems": 2,
+        "type": "array"
+      }
+    },
+    "required": [
+      "tasks"
+    ],
+    "type": "object"
+  },
+  "name": "ligus_fan_out"
+}

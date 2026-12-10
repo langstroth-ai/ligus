@@ -1,3 +1,4 @@
+import { argPreview, summarizeWork } from "@/lib/workSummary";
 import { TaskStatePanel } from "@/components/TaskStatePanel";
 import { DecisionCard } from "@/components/DecisionCard";
 import { placeTurnAsks } from "@/lib/askPlacement";
@@ -12,6 +13,7 @@ import {
   getAppSettings,
   getChat,
   listAgents,
+  listWorkspaceHosts,
   listMembers,
   onChatStream,
   onChatActivity,
@@ -100,7 +102,9 @@ import { liveTurns } from "@/state/liveTurns";
 import { Modal, Popover, PopoverItem, candidateKey, ErrorState, isModalOpen } from "@/components/ui";
 import { escStopsTurn } from "@/lib/shortcuts";
 import { Markdown } from "@/components/Markdown";
-import { Kbd } from "@/components/Tooltip";
+import { WorkerStrip } from "@/components/work/WorkerStrip";
+import { threadedIds } from "@/lib/threads";
+import { addressed, readSendTo, routeMentionFor, writeSendTo } from "@/lib/sendTo";
 import { agentMentionCandidates, detectMention, filterMentions, mentionSelectable, type MentionCandidate } from "@/lib/mentions";
 import { editorStore } from "@/state/editorStore";
 import { applyStreamDelta, handleTerminal } from "@/lib/streams";
@@ -154,6 +158,7 @@ export function ChatView({
   currentRuntimeId,
   onOpenTools,
   embedded = false,
+  hideRepoChip = false,
   pendingInsert,
   onConsumePendingInsert,
 }: {
@@ -162,6 +167,8 @@ export function ChatView({
   currentRuntimeId: string;
   onOpenTools?: () => void;
   embedded?: boolean;
+  /// The chat's repository chip is shown elsewhere (the context card).
+  hideRepoChip?: boolean;
   /// A one-shot snippet the editor asked to drop into the composer ("Send
   /// selection to chat"). Appended to the draft, then cleared via the callback.
   pendingInsert?: string | null;
@@ -223,14 +230,12 @@ export function ChatView({
   // Pending composer attachments (saved to disk; referenced by path on send).
   const [attachments, setAttachments] = useState<{ name: string; path: string; image: boolean }[]>([]);
   // Composer emoji: the picker-panel toggle + the inline `:shortcode` menu.
-  const [showEmoji, setShowEmoji] = useState(false);
   // @file picker: a fuzzy-searchable list of workspace files (loaded on open),
   // replacing the blind "type the exact path" prompt.
   const [filePicker, setFilePicker] = useState<{ files: string[]; query: string } | null>(null);
   const [emojiIndex, setEmojiIndex] = useState<EmojiEntry[]>([]);
   const [emojiSc, setEmojiSc] = useState<{ start: number; query: string } | null>(null);
   const [emojiScActive, setEmojiScActive] = useState(0);
-  const emojiPanelRef = useRef<HTMLDivElement>(null);
   // Composer route pill: the "default recipient when no @mention" popover.
   const [routeOpen, setRouteOpen] = useState(false);
   // The popover's second step: the runtime whose models are shown (null =
@@ -597,37 +602,6 @@ export function ChatView({
     () => (emojiSc ? searchEmoji(emojiIndex, emojiSc.query) : []),
     [emojiSc, emojiIndex],
   );
-  // Close the picker panel on outside click / Escape.
-  useEffect(() => {
-    if (!showEmoji) return;
-    const onDown = (ev: MouseEvent) => {
-      if (!emojiPanelRef.current?.contains(ev.target as Node)) setShowEmoji(false);
-    };
-    const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") setShowEmoji(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [showEmoji]);
-  // Insert an emoji at the caret (from the picker panel).
-  function insertEmoji(emoji: string) {
-    const ta = taRef.current;
-    const start = ta?.selectionStart ?? input.length;
-    const end = ta?.selectionEnd ?? input.length;
-    const next = input.slice(0, start) + emoji + input.slice(end);
-    setInput(next);
-    requestAnimationFrame(() => {
-      if (!ta) return;
-      ta.focus();
-      const pos = start + emoji.length;
-      ta.setSelectionRange(pos, pos);
-      autoGrow();
-    });
-  }
   // Replace the active `:shortcode` with the chosen emoji.
   function acceptEmojiShortcode(emoji: string) {
     if (!emojiSc) return;
@@ -656,6 +630,21 @@ export function ChatView({
     queryFn: () => listAgents(sessionId),
     enabled: Boolean(sessionId),
   });
+  const workspaceHosts = useQuery({ queryKey: ["workspace-hosts"], queryFn: listWorkspaceHosts, staleTime: 30_000 });
+  // The route menu's "Send to" choice for this chat (this device only).
+  const [sendTo, setSendToState] = useState<string | null>(() => readSendTo(sessionId));
+  useEffect(() => setSendToState(readSendTo(sessionId)), [sessionId]);
+  const setSendTo = (handle: string | null) => {
+    writeSendTo(sessionId, handle);
+    setSendToState(handle);
+  };
+  const sendableAgents = (agentList.data ?? []).filter((a) => a.available && a.name.toLowerCase() !== PRIMARY_HANDLE);
+  const canSendTo = (handle: string) => sendableAgents.some((a) => a.name.toLowerCase() === handle.toLowerCase());
+  const agentWhere = (hostId: string) => {
+    if (!hostId) return "this device";
+    const h = (workspaceHosts.data ?? []).find((x) => x.id === hostId);
+    return h?.label ? `on ${h.label}` : "on a worker";
+  };
   // Author (handle) → roster agent, so a turn can tell a personal agent (owner
   // device) from a workspace-owned "shared" one (empty ownerActorId), and pick
   // up the agent's stored avatar tint as its turn accent.
@@ -700,6 +689,20 @@ export function ChatView({
 
   // @file: pull a workspace file's contents into the composer as a fenced block,
   // so it rides into the model's context with the message.
+  // "@" then "Workspace file…": drop the typed "@query" and open the picker.
+  function pickFileFromMention() {
+    const ta = taRef.current;
+    if (mention) {
+      const caret = ta?.selectionStart ?? input.length;
+      setInput(`${input.slice(0, mention.start)}${input.slice(caret)}`);
+    }
+    setMention(null);
+    void addFileRef();
+  }
+  // The @ menu lists the agents that match, plus a way to add a file while
+  // nothing follows the @ yet or some agent still matches.
+  const mentionMenuOpen = Boolean(mention && (mentionMatches.length > 0 || mention.query === ""));
+
   async function addFileRef() {
     // Open the fuzzy picker. Fall back to a plain prompt if the file list can't
     // be loaded (no git / no root), so referencing a file still works.
@@ -982,7 +985,7 @@ export function ChatView({
         return;
       }
     }
-    const body = [text, markers].filter(Boolean).join("\n\n");
+    const body = [addressed(text, sendTo, canSendTo), markers].filter(Boolean).join("\n\n");
     if (busy) {
       // A turn is in flight (#101): queue this as the next turn instead of blocking
       // the composer or racing a concurrent turn. The queue holds one message;
@@ -1026,7 +1029,7 @@ export function ChatView({
   const escRef = useRef({ busy, menuOpen: false, stop: () => {} });
   escRef.current = {
     busy,
-    menuOpen: Boolean(mention || slash || emojiSc || showEmoji || routeOpen || filePicker),
+    menuOpen: Boolean(mention || slash || emojiSc || routeOpen || filePicker),
     stop: () => void handleStop(),
   };
   useEffect(() => {
@@ -1085,6 +1088,10 @@ export function ChatView({
   }, [busy, queued]);
 
   const messages: ChatMessageDto[] = chat.data?.messages ?? [];
+  // Fan-out workers' replies live in their coordinator's thread (a strip
+  // under its message), not in the main transcript.
+  const threaded = useMemo(() => threadedIds(messages), [messages]);
+  const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   // Feed the stall watchdog's refs from the authoritative transcript.
   streamsSizeRef.current = streams.size;
   anyStreamingRef.current = messages.some((m) => m.isStreaming);
@@ -1145,7 +1152,7 @@ export function ChatView({
 
   // The composer's resolved route (mockup §7.5): the first @mention in the draft
   // routes the turn; with none, it falls back to @primary (the chat's runtime).
-  const routeMention = input.match(/@([\w-]+)/)?.[1]?.toLowerCase();
+  const routeMention = routeMentionFor(input, sendTo, canSendTo);
   // "@ligus" and "@primary" both resolve to the default agent (no roster lookup).
   const routeIsPrimary =
     routeMention === "primary" || routeMention === PRIMARY_HANDLE;
@@ -1154,10 +1161,13 @@ export function ChatView({
       ? mentionCands.find((c) => c.handle.toLowerCase() === routeMention)
       : undefined;
   const routeHandle = routeHit?.handle ?? "primary";
+  const routeAgent = routeHit ? sendableAgents.find((a) => a.name.toLowerCase() === routeHit.handle.toLowerCase()) : undefined;
   const routeVia = routeHit
     ? routeHit.handle === "all"
       ? "broadcast"
-      : routeHit.kind
+      : routeAgent
+        ? agentWhere(routeAgent.hostId)
+        : routeHit.kind
     : runtimeVia;
   // Streaming/pending turns are authored by the resolved recipient: the
   // @mentioned agent, else the default agent ("Ligus" / @ligus) — matching the
@@ -1239,14 +1249,11 @@ export function ChatView({
     .find((m) => m.role === "assistant" || m.role === "agent")?.id;
 
   return (
-    <div className={`flex h-full min-w-0 flex-col ${embedded ? "" : "p-4"}`}>
-      <div
-        className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-3xl border"
-        style={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)" }}
-      >
+    <div className={`flex h-full min-w-0 flex-col ${embedded ? "" : "chat-col"}`}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
         <div className="relative flex min-h-0 flex-1 flex-col">
-        {!embedded && <ChatRepoChip sessionId={sessionId} />}
-        <div ref={scrollRef} onScroll={onScroll} className="flex flex-1 flex-col overflow-y-auto px-1 py-2">
+        {!embedded && !hideRepoChip && <ChatRepoChip sessionId={sessionId} />}
+        <div ref={scrollRef} onScroll={onScroll} className="chat-scroll flex flex-1 flex-col overflow-y-auto px-1 py-2">
           {chat.isLoading && messages.length === 0 && <SkeletonBubbles count={3} />}
           {chat.isError && messages.length === 0 && (
             <div className="max-w-md">
@@ -1302,7 +1309,7 @@ export function ChatView({
                 style={{ borderColor: "var(--ligus-line)" }}
               >
                 <span><code>/</code> for commands</span>
-                <span><code>@file</code> button to add a file</span>
+                <span><code>@</code> for agents and files</span>
                 <button onClick={onOpenTools} className="underline underline-offset-2 hover:opacity-100">
                   Configure agents &amp; tools
                 </button>
@@ -1322,7 +1329,7 @@ export function ChatView({
             // renders the turn twice, and the swap is seamless (no anchor jump).
             // …and while its live activity strip stands (tool calls can arrive
             // before the first text token, so a turn is "live" via activity too).
-            .filter((m) => !streams.has(m.id) && !activity.has(m.id))
+            .filter((m) => !streams.has(m.id) && !activity.has(m.id) && !threaded.has(m.id))
             .map((m, idx, arr) => {
               // Day separator when the calendar day changes from the prior turn.
               const showDay =
@@ -1407,14 +1414,18 @@ export function ChatView({
                       Picked automatically · you didn't name anyone
                     </div>
                   )}
-                  {handoffIndex.get(m.id)?.map((card) => <HandoffLine key={card.id} card={card} />)}
+                  {m.fanOut ? (
+                    <WorkerStrip fanOut={m.fanOut} replies={messageById} />
+                  ) : (
+                    handoffIndex.get(m.id)?.map((card) => <HandoffLine key={card.id} card={card} />)
+                  )}
                   {noteIndex.get(m.id)?.map((n) => <NoteChatLine key={n.id} mark={n} />)}
                   {turnAsks.after.map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />)}
                 </Fragment>
               );
             })}
           {optimisticUser && <Bubble role="user" author={selfName} body={optimisticUser} avatarUrl={selfAvatarUrl} />}
-          {[...new Set([...streams.keys(), ...activity.keys()])].map((id) => {
+          {[...new Set([...streams.keys(), ...activity.keys()])].filter((id) => !threaded.has(id)).map((id) => {
             const act = activity.get(id);
             return (
               <Bubble
@@ -1553,11 +1564,12 @@ export function ChatView({
             if (!hint) return null;
             const isNew = hint === "new";
             return (
+              <div className="chat-jump">
               <button
                 onClick={scrollToBottom}
                 data-tip={isNew ? "Jump to new messages" : "Jump to the latest"}
                 aria-label={isNew ? "Jump to new messages" : "Jump to the latest"}
-                className={`absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full shadow-lg transition-transform hover:scale-105 ${
+                className={`flex items-center gap-1.5 rounded-full shadow-lg transition-transform hover:scale-105 ${
                   isNew ? "px-3.5 py-1.5 text-xs font-semibold" : "p-2"
                 }`}
                 style={
@@ -1573,6 +1585,7 @@ export function ChatView({
                 <span aria-hidden><IconArrowDown size={13} /></span>
                 {isNew && "New messages"}
               </button>
+              </div>
             );
           })()}
         </div>
@@ -1580,7 +1593,7 @@ export function ChatView({
         {/* The Claude-Code routing note lives in the route-pill popover (below),
             where routing is chosen — a standalone banner here just duplicated it
             and shoved the composer down mid-session (F9). */}
-        <div className="border-t px-4 py-3.5" style={{ borderColor: "var(--ligus-line)" }}>
+        <div className="px-4 py-3.5">
           {/* Composer — a turn-shaped card; the "next turn" in the transcript
               (spec §7.5). Card lights its accent border on focus / while sending;
               the route pill resolves the recipient, and the @ / popovers stay. */}
@@ -1674,7 +1687,7 @@ export function ChatView({
                     ))}
                   </Popover>
                 )}
-                {mention && mentionMatches.length > 0 && (
+                {mentionMenuOpen && (
                   <Popover anchorRef={taRef} backdrop={false} minWidth={280} onDismiss={() => setMention(null)}>
                     {mentionMatches.map((c, i) => (
                       <PopoverItem
@@ -1699,6 +1712,13 @@ export function ChatView({
                         onSelect={() => acceptMention(c)}
                       />
                     ))}
+                    <PopoverItem
+                      glyph={<IconFile size={13} />}
+                      label={<span className="font-medium">Workspace file…</span>}
+                      active={mentionActive === mentionMatches.length}
+                      onHover={() => setMentionActive(mentionMatches.length)}
+                      onSelect={pickFileFromMention}
+                    />
                   </Popover>
                 )}
                 {emojiSc && emojiMatches.length > 0 && (
@@ -1810,13 +1830,12 @@ export function ChatView({
                     )
                       return;
                     if (
-                      mention &&
-                      mentionMatches.length > 0 &&
+                      mentionMenuOpen &&
                       candidateKey(e, {
-                        count: mentionMatches.length,
+                        count: mentionMatches.length + 1,
                         active: mentionActive,
                         setActive: setMentionActive,
-                        onAccept: (i) => acceptMention(mentionMatches[i]),
+                        onAccept: (i) => (i === mentionMatches.length ? pickFileFromMention() : acceptMention(mentionMatches[i])),
                         onDismiss: () => setMention(null),
                       })
                     )
@@ -1827,7 +1846,7 @@ export function ChatView({
                     }
                   }}
                   rows={1}
-                  placeholder="Message the room"
+                  placeholder="Message the room. @ agents or files, / commands"
                   // Accessible name (the placeholder is not a reliable one) + signal
                   // the state of the @-mention / slash / emoji suggestion menus to
                   // assistive tech so a screen-reader user knows a popup is open.
@@ -1841,6 +1860,19 @@ export function ChatView({
                 {/* Route pill — the resolved recipient (spec §7.5). Shows the
                     draft's first @mention, else @primary + the chat runtime. The
                     popover switches which runtime is primary. */}
+                <label className="ib" data-tip="Attach files" aria-label="Attach files">
+                  <IconPaperclip size={15} />
+                  <input
+                    type="file"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files?.length) void addFiles(e.target.files);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <span className="sp" />
                 <div className="rp-wrap" ref={routeRef}>
                   <button
                     type="button"
@@ -1849,12 +1881,12 @@ export function ChatView({
                     title="Runtime backing @ligus — click to switch which model answers untagged messages"
                     aria-expanded={routeOpen}
                   >
-                    <span className="rp-ar" aria-hidden>→</span>
+                    <span className="rp-ar">to</span>
                     <b>@{routeHandle === "primary" ? PRIMARY_HANDLE : routeHandle}</b>
                     {routeVia && (
                       <>
                         <span className="rp-sep">·</span>
-                        <span className="rp-via">via {routeVia}</span>
+                        <span className="rp-via">{routeVia}</span>
                       </>
                     )}
                     <span aria-hidden style={{ opacity: 0.55 }}>
@@ -1873,8 +1905,43 @@ export function ChatView({
                         />
                       ) : (
                         <>
+                          {sendableAgents.length > 0 && (
+                            <>
+                              <div className="pop-h">Send to</div>
+                              {[{ name: PRIMARY_HANDLE, hostId: "", primary: true }, ...sendableAgents.map((a) => ({ name: a.name, hostId: a.hostId, primary: false }))].map((a) => {
+                                const chosen = a.primary ? !routeHit : routeHit?.handle.toLowerCase() === a.name.toLowerCase();
+                                const pick = () => {
+                                  setSendTo(a.primary ? null : a.name);
+                                  setRouteOpen(false);
+                                  taRef.current?.focus();
+                                };
+                                return (
+                                  <button
+                                    key={a.name}
+                                    className={`pop-i${chosen ? " sel" : ""}`}
+                                    data-pop-item
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      pick();
+                                    }}
+                                    onClick={(e) => {
+                                      if (e.detail === 0) pick();
+                                    }}
+                                  >
+                                    <Avatar name={a.name} kind="agent" size={18} />
+                                    <span className="pop-t">
+                                      <b>@{a.name}</b>
+                                      <span>{a.primary ? runtimeVia ?? "this chat's runtime" : agentWhere(a.hostId)}</span>
+                                    </span>
+                                    {chosen && <IconCheck size={12} />}
+                                  </button>
+                                );
+                              })}
+                              <div className="pop-sep" />
+                            </>
+                          )}
                           <div className="pop-h">
-                            Runtime for @{PRIMARY_HANDLE} · answers untagged messages (alias @primary)
+                            Runtime behind @{PRIMARY_HANDLE}, which answers untagged messages
                           </div>
                           {runtimes.map((rt) => (
                             <div key={rt.id} className="pop-row">
@@ -1938,48 +2005,7 @@ export function ChatView({
                     </div>
                   )}
                 </div>
-                <span className="sp" />
-                <div className="relative" ref={emojiPanelRef}>
-                  <button
-                    type="button"
-                    className="ib"
-                    data-tip="Emoji"
-                    aria-label="Insert emoji"
-                    onClick={() => setShowEmoji((v) => !v)}
-                  >
-                    <IconSmile size={15} />
-                  </button>
-                  {showEmoji && (
-                    <EmojiPicker
-                      align="right"
-                      onPick={(emoji) => {
-                        insertEmoji(emoji);
-                        setShowEmoji(false);
-                      }}
-                    />
-                  )}
-                </div>
-                <label className="ib" data-tip="Attach files" aria-label="Attach files">
-                  <IconPaperclip size={15} />
-                  <input
-                    type="file"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      if (e.target.files?.length) void addFiles(e.target.files);
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
-                <button
-                  type="button"
-                  onClick={() => void addFileRef()}
-                  className="ib"
-                  style={{ width: "auto", padding: "0 8px", fontSize: 12 }}
-                  data-tip="Reference a workspace file (@file)"
-                >
-                  @file
-                </button>
+
                 {/* Stop is now a SEPARATE control, not a replacement for Send, so
                     the composer stays usable mid-turn (#101). */}
                 {busy && (
@@ -2011,10 +2037,6 @@ export function ChatView({
               </div>
             </div>
 
-            {/* Footer hint (spec §7.5) — the affordance legend under the composer. */}
-            <div className="hint">
-              Live — type <Kbd>@</Kbd> or <Kbd>/</Kbd>, send with <Kbd>↵</Kbd>, newline with <Kbd>⇧↵</Kbd>.
-            </div>
           </div>
         </div>
       </div>
@@ -2230,67 +2252,69 @@ function prettyJson(s: string): string {
   }
 }
 
-/// A short single-line argument preview for a tool-call summary (the design's
-/// dim `arg` slot) — the first scalar value in the JSON args, else the server.
-function toolArgPreview(inputJson: string): string {
-  try {
-    const obj = JSON.parse(inputJson);
-    if (obj && typeof obj === "object") {
-      for (const v of Object.values(obj)) {
-        if (typeof v === "string") return v;
-        if (typeof v === "number" || typeof v === "boolean") return String(v);
-      }
-    }
-  } catch {
-    /* not JSON — fall through */
-  }
-  return "";
-}
-
-/// Inline tool-call activity: one dim line at rest, expanding to its arguments +
-/// (matched-by-id) result. Exported for unit testing.
+/// One turn's tool calls as one quiet line ("Read 3 files, ran 2 commands ·
+/// 1 failed") that opens into a row per call; each row opens to its
+/// arguments and (matched-by-id) result. `live` while the turn streams: calls
+/// without a result are running. Exported for unit testing.
 export function ToolCallCards({
   calls,
   results,
+  live = false,
 }: {
   calls: { id: string; name: string; inputJson: string; serverId: string | null }[];
   results: { callId: string; content: string; isError: boolean }[];
+  live?: boolean;
 }) {
+  const w = summarizeWork(calls, results, live);
+  const current = live ? w.steps.filter((s) => s.status === "running").at(-1) : undefined;
   return (
-    <>
-      {calls.map((c) => {
-        const result = results.find((r) => r.callId === c.id);
-        const arg = toolArgPreview(c.inputJson) || c.serverId || "";
-        return (
-          <details key={c.id} className="tcall">
-            <summary className="tcall-h">
-              <span aria-hidden className="tcall-chev">
-                <IconChevronRight size={11} />
-              </span>
-              <span aria-hidden>
-                <IconWrench size={12} />
-              </span>
-              <span className="tcall-n">{c.name}</span>
-              {arg && <span className="tcall-a">{arg}</span>}
-              {result && (
-                <span className={`tcall-badge ${result.isError ? "bad" : "ok"}`}>
-                  {result.isError ? "error" : "done"}
-                </span>
-              )}
-            </summary>
-            {c.inputJson && <pre className="tcall-o">{prettyJson(c.inputJson)}</pre>}
-            {result && (
-              <pre className={`tcall-o${result.isError ? " bad" : ""}`}>
-                {result.content.length > 4000 ? `${result.content.slice(0, 4000)}…` : result.content}
-              </pre>
-            )}
-          </details>
-        );
-      })}
-    </>
+    <details className="work" data-testid="work-summary">
+      <summary className="work-h">
+        <span className="work-line">
+          {w.line}
+          {w.failed > 0 && <span className="work-bad"> · {w.failed} failed</span>}
+          {current && (
+            <span className="work-now">
+              {" "}
+              · {current.label} {argPreview(current.call.inputJson)}…
+            </span>
+          )}
+        </span>
+        <span aria-hidden className="work-chev">
+          <IconChevronRight size={11} />
+        </span>
+      </summary>
+      <ol className="work-steps">
+        {w.steps.map((s) => {
+          const arg = argPreview(s.call.inputJson) || s.call.serverId || "";
+          return (
+            <li key={s.call.id}>
+              <details className="tcall">
+                <summary className="tcall-h">
+                  <span aria-hidden className={`tcall-st ${s.status}`}>
+                    {s.status === "ok" ? "✓" : s.status === "failed" ? "!" : s.status === "running" ? "•" : "·"}
+                  </span>
+                  <span className="tcall-v">{s.label}</span>
+                  {arg && <span className="tcall-a">{arg}</span>}
+                  <span className="sr-only">
+                    {s.status === "ok" ? "done" : s.status === "failed" ? "failed" : s.status === "running" ? "running" : ""}
+                  </span>
+                </summary>
+                {s.kind !== "other" && <div className="tcall-n">{s.call.name}</div>}
+                {s.call.inputJson && <pre className="tcall-o">{prettyJson(s.call.inputJson)}</pre>}
+                {s.result && (
+                  <pre className={`tcall-o${s.result.isError ? " bad" : ""}`}>
+                    {s.result.content.length > 4000 ? `${s.result.content.slice(0, 4000)}…` : s.result.content}
+                  </pre>
+                )}
+              </details>
+            </li>
+          );
+        })}
+      </ol>
+    </details>
   );
 }
-
 
 const Bubble = memo(function Bubble({
   messageId,
@@ -2450,7 +2474,7 @@ const Bubble = memo(function Bubble({
           url={avatarUrl}
           colorHex={colorHex}
           kind={isUser ? "human" : "agent"}
-          host={isUser ? undefined : host}
+          host={isUser || host !== "remote" ? undefined : host}
           size={30}
         />
       </div>
@@ -2461,10 +2485,11 @@ const Bubble = memo(function Bubble({
             {isUser ? author : `@${handle ?? author}`}
           </span>
           {(() => {
-            const badge = responderBadge(responderName, responderDevice);
+            // This device is the default: say where only when it's elsewhere.
+            const badge = responderDevice === "this" ? null : responderBadge(responderName, responderDevice);
             return badge && (
-              <span className="tt-badge" data-tip={badge.title}>
-                {badge.label}
+              <span className="tt-meta" data-tip={badge.title}>
+                · {badge.label}
               </span>
             );
           })()}
@@ -2473,7 +2498,11 @@ const Bubble = memo(function Bubble({
               <IconUsers size={10} /> workspace
             </span>
           )}
-          {!isUser && model && <span className="tt-model">{model}</span>}
+          {!isUser && (via || model) && (
+            <span className="tt-meta" data-tip={via && model ? `${via} · ${model}` : undefined}>
+              · {via ?? model}
+            </span>
+          )}
           {streaming && (
             <span className="tt-tag live" aria-label="generating">
               <i />
@@ -2482,16 +2511,14 @@ const Bubble = memo(function Bubble({
               generating
             </span>
           )}
-          <span className="tt-spacer" />
-          {timeLabel && <span className="tt-time" data-tip={timeTitle}>{timeLabel}</span>}
+          {timeLabel && <span className="tt-time" data-tip={timeTitle}>· {timeLabel}</span>}
         </div>
-        {via && !isUser && <div className="tt-attr">via {via}</div>}
 
+        {toolCalls && toolCalls.length > 0 && (
+          <ToolCallCards calls={toolCalls} results={toolResults ?? []} live={!!streaming} />
+        )}
         <div className="tt-text">
           {content}
-          {toolCalls && toolCalls.length > 0 && (
-            <ToolCallCards calls={toolCalls} results={toolResults ?? []} />
-          )}
           {thinking && (!toolCalls || toolCalls.length === 0) && !body && (
             <div className="tcall-h" style={{ opacity: 0.6 }} aria-label="thinking">
               <span aria-hidden>💭</span>

@@ -168,8 +168,9 @@ workers and `ligus serve` included, and has no setting.
 
 ## A chat's repository
 
-The chip at the top of a chat shows its repository and base branch ("WeFit ·
-main") or "No repository". Click it to pick another workspace repository, or
+The chip at the top of a chat (on a wide window, in the context card beside
+the chat) shows its repository and base branch ("WeFit · main") or "No
+repository". Click it to pick another workspace repository, or
 none. Contributors and above can change it; agents can't.
 
 A new chat branch, `ligus/chat/<chat-id>`, is cut from the chat's base branch

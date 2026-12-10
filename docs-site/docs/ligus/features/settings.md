@@ -118,8 +118,9 @@ and [Git integration](git.md).
 
 Everything needed to share a workspace, editable at runtime (applied
 within a few seconds, no restart). Teams are normally created/joined
-from the **workspace rail's ＋ button** (which generates the room, key,
-and a shareable code); this tab is the manual/advanced surface and the
+from **Create or join a workspace…** in the workspace menu (click the
+workspace name at the top of the sidebar), which generates the room, key,
+and a shareable code; this tab is the manual/advanced surface and the
 relay configuration:
 
 - **Relay URL** — peers on the same relay + room converge. Blank =
@@ -224,8 +225,9 @@ LLM access is organized as a hierarchy:
   retry resumes), **Remove** a model, or **Use** one to point the
   runtime at it — no ssh + `ollama pull` needed.
 - **Agents**: **Add an agent** opens the one-step sheet (name, what
-  answers, model, where it runs). The workspace's agents are in each chat's
-  **Tools** pane. Saved agent templates from older versions are no longer
+  answers, model, where it runs). The workspace's agents are in the
+  **Agents & tools** pane (its icon is in the row at the bottom of the
+  sidebar). Saved agent templates from older versions are no longer
   shown.
 - **List this computer's tools** and **Run other people's agents on this
   computer**: see [below](#list-tools).
@@ -413,14 +415,15 @@ developer to copy and run on the agent's box. Detached agents run on
   opens the chat you last had open there, in the mode you left it in
   (Chat, Diff or Code). In Code, that chat's open files come back with
   the active tab and the cursor and scroll position; a file that has
-  since been deleted is skipped. The Inbox or Friends view comes back
+  since been deleted is skipped. The Inbox or People view comes back
   too; Settings doesn't. This is remembered on this device only (chat
   ids, file paths and modes, never file contents or messages), and
   **Reset local data** forgets it. If the chat was archived or deleted,
   Ligus opens the workspace's most recent chat instead.
 - New chats are **auto-titled** from the opening exchange using the
   chat's primary runtime — no setting required. Rename any chat with the
-  ✎ pencil next to its title.
+  ✎ pencil that shows when you hover its title in the chat header, or
+  double-click the title.
 - **System tray / menu bar** — the tray icon's menu jumps straight to
   **People**, **Team & Relay Sync** (this page's Team sync tab), and
   **Settings**, besides showing/quitting the app. Its tooltip says how many
@@ -445,15 +448,16 @@ developer to copy and run on the agent's box. Detached agents run on
   chip where there is one. Menus (such as the **⋯** more-actions menus)
   work from the keyboard: arrow keys to move, Enter to pick, Esc to close.
 - **Focus mode** — **⌘.** (or "Focus mode" in the ⌘K palette) hides
-  everything but the chat and the message box: the workspace rail, the
-  sidebar, the tools rail and the status bar. A lockdown or Guarded mode
+  everything but the chat and the message box: the sidebar, the right
+  rail, the context card and the status bar. A lockdown or Guarded mode
   banner still shows. The chat header keeps one quiet "N need you" badge
   that opens the [Inbox](inbox.md), and **Leave focus**. Press **⌘.** again
   to bring everything back as it was; **⌘B**, **⌘J** or opening a pane also
   leaves focus mode. Focus mode lasts until you leave it or restart.
-- **Sidebar and tools rail** — collapse the sidebar with **⌘B** (or the
-  panel button at the bottom of the workspace rail) and the tools rail with
-  **⌘J** (or the **Tools** button in the chat header). Both persist across
+- **Sidebar and side panel** — hide the sidebar with **⌘B**; while it's
+  hidden, a panel icon at the left of the chat header brings it back. Show
+  or hide the side panel (the [right rail](right-rail.md)) with **⌘J** or
+  the panel icon at the right of the chat header. Both persist across
   restarts, and both live in the ⌘K palette as "Toggle sidebar" / "Toggle
   tools rail".
 - Workspace config round-trips through the TOML encoder, so hand-edited

@@ -77,8 +77,8 @@ written owner-only; keep the data dir private.
 | `sandbox_grants_here` | `{}` | per workspace: whether this device applies the workspace's signed sandbox grants (default: on for the Owner's devices, off for others) |
 | `sandbox_grants_seen` | `{}` | per workspace: the grants you last reviewed, so a change shows in the [Inbox](../features/inbox.md) |
 | `onboarded`, `tour_seen` | `false` | first-run onboarding finished; the feature tour ran once |
-| `first_run_path` | none | the answer to **Is this your first device with Ligus?** (`first` or `link`); the invite guard reads it |
-| `first_run_workspace` | none | the workspace the first run made, so a first run that quit during Secure picks it up again |
+| `first_run_path` | none | how this device's first run went: `first` once it made the first workspace, `link` once linking to your account started; the invite guard reads it |
+| `first_run_workspace` | none | the workspace the first run made, so a first run started again reuses it |
 | `passkey_policy` | none (`ligus.ai`) | the passkey relying party written into workspaces this device founds |
 
 ### Window preferences

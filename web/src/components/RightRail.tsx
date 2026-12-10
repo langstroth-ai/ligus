@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { waitsForHost } from "@/lib/sessionState";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SetupAction } from "@/components/setup/SetupAction";
@@ -919,9 +920,22 @@ function RuntimeRow({
 /// ("OFFLINE → queued"), device/unknown = neutral. All tints route through
 /// --ligus-* tokens (R1).
 function HostStatusBadge({ item }: { item: QueuedWorkDto }) {
+  // The host said it won't run this agent: that, not its online dot.
+  if (item.refusal) {
+    return (
+      <Badge tone="warn" title={item.refusal}>
+        {item.hostLabel ? `can't run · ${item.hostLabel}` : "can't run"}
+      </Badge>
+    );
+  }
   switch (item.hostStatus) {
     case "online":
-      return <Badge tone="success">{item.hostLabel ? `online · ${item.hostLabel}` : "online"}</Badge>;
+      // Its host is up but hasn't answered: not queued, and not "all fine".
+      return (
+        <Badge title={item.hostLabel ? `${item.hostLabel} is online but hasn't answered yet` : undefined}>
+          {item.hostLabel ? `no reply yet · ${item.hostLabel}` : "no reply yet"}
+        </Badge>
+      );
     case "offline":
       return (
         <Badge tone="warn" title={item.hostLabel ? `${item.hostLabel} is offline` : undefined}>
@@ -988,11 +1002,12 @@ function QueuedWorkRow({
   workers: WorkspaceHostDto[];
   onReassign: (agentId: string, hostId: string) => void;
 }) {
-  const needsHandoff = item.hostStatus === "offline" || item.hostStatus === "device";
+  const needsHandoff = !item.refusal && (item.hostStatus === "offline" || item.hostStatus === "device");
   return (
     <ListRow
       title={`@${item.agentName}`}
       meta={`in ${item.chatTitle || "Untitled chat"}`}
+      tip={item.refusal ? `${item.hostLabel || "Its host"} won't run @${item.agentName}: ${item.refusal}` : undefined}
       trailing={
         <>
           <HostStatusBadge item={item} />
@@ -1004,7 +1019,13 @@ function QueuedWorkRow({
           )}
         </>
       }
-    />
+    >
+      {item.refusal && (
+        <div className="mt-0.5 text-[11.5px] leading-snug" style={{ color: "var(--ligus-ink-soft)" }}>
+          {item.hostLabel || "Its host"} won't run it: {item.refusal}
+        </div>
+      )}
+    </ListRow>
   );
 }
 
@@ -1031,7 +1052,7 @@ function QueuedWorkSection() {
   // Nothing queued: no section at all, rather than an empty box.
   if (items.length === 0) return null;
   return (
-    <Section title="Queued work">
+    <Section title={items.some(waitsForHost) ? "Queued work" : "Not answered yet"}>
       <RowList label="Queued work">
         {items.map((item) => (
           <QueuedWorkRow

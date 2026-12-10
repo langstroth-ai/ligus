@@ -23,9 +23,9 @@ export function deriveSyncPill(s: SyncStatusDto | undefined): SyncPill {
   const state = s?.connectionState ?? "offline";
   if (state === "live") {
     return {
-      label: `Live · room ${s?.room ?? ""}`,
+      label: "Live",
       color: "success",
-      title: "Live — syncing with your team",
+      title: s?.room ? `Live — syncing with your team (room ${s.room})` : "Live — syncing with your team",
     };
   }
   // Syncing, but the relay refused this workspace's writes (workspace full,

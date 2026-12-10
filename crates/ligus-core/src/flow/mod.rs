@@ -39,6 +39,7 @@ pub mod asks;
 pub mod board;
 pub mod career;
 pub mod directives;
+pub mod fan_out;
 pub mod handoff;
 pub mod keys;
 pub mod marks;

@@ -109,9 +109,10 @@ total, news or activity:
   commands waiting to be enabled, a box that says it's your device,
   invites, and a phone code that a second phone answered. The badge clears
   at zero. Windows has no dock badge; the tray tooltip says it.
-- **Inbox** at the top of the sidebar shows the same number.
-- **The Review pane** in the sidebar shows how many of the open chat's
-  proposals wait on your vote or are ready to apply. Proposals you wrote or
+- **Inbox** at the top of the sidebar shows the same number ("2 need you").
+- **The Review icon** in the row at the bottom of the sidebar has a dot
+  when any of the open chat's proposals wait on your vote or are ready to
+  apply; its tooltip says how many. Proposals you wrote or
   already voted on aren't counted.
 - The other panes (People, Agents & tools, Skills, Vaults) show no number:
   open them to see what's there.

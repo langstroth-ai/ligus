@@ -82,6 +82,14 @@ export interface LiveTurnSnapshot {
   finishedUnseen: boolean;
 }
 
+/// Whether an unanswered mention is really queued: waiting for a host that is
+/// offline, a member's device, or unknown. One whose host is online isn't
+/// waiting on anything; it just hasn't been answered yet.
+export function waitsForHost(q: Pick<QueuedWorkDto, "hostStatus"> & { refusal?: string }): boolean {
+  // A host that refuses the agent is online but will never answer: stuck.
+  return q.hostStatus !== "online" || Boolean(q.refusal);
+}
+
 /// Combine the sources into a state per chat id. Chats with nothing going on
 /// are absent from the map (they are idle).
 export function sessionStates(
@@ -94,7 +102,7 @@ export function sessionStates(
 ): Map<string, SessionState> {
   const attention = new Map((sources.attention ?? []).map((a) => [a.sessionId, a]));
   const queued = new Map<string, number>();
-  for (const q of sources.queued ?? []) queued.set(q.sessionId, (queued.get(q.sessionId) ?? 0) + 1);
+  for (const q of (sources.queued ?? []).filter(waitsForHost)) queued.set(q.sessionId, (queued.get(q.sessionId) ?? 0) + 1);
   const out = new Map<string, SessionState>();
   for (const id of chatIds) {
     const a = attention.get(id);

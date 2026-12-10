@@ -3323,6 +3323,7 @@ async fn flow_view_shows_board_queue_marks_routing_and_handoffs() {
             via: "mention".into(),
             parcel: Some(hflow::ContextParcel { decisions: vec!["kept the API".into()], ..Default::default() }),
             at_ms: now,
+            fan_out: None,
         }))
         .unwrap();
     }

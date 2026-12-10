@@ -473,6 +473,26 @@ struct Seen {
     activity: Mutex<prime::TurnActivity>,
 }
 
+/// The history a fan-out worker's turn starts from: the person's request the
+/// coordinator split, and a line saying this is one part of it. Its task
+/// itself comes with its hand-off card ([`prime`]). `None`: not a worker.
+pub fn fan_out_scope(session: &ligus_core::ChatSession, agent: Uuid, trigger: Option<Uuid>) -> Option<Vec<ChatTurn>> {
+    let card = ligus_core::flow::fan_out::pending_task(session, agent)?;
+    // Only the worker's own turn, the one answering its coordinator's
+    // message; any other turn of this agent keeps its usual history.
+    let anchor = card.message_id.filter(|a| Some(*a) == trigger)?;
+    let ask = crate::effects::trigger_of(session, Some(anchor)).and_then(|id| session.messages.iter().find(|m| m.id == id));
+    let mut body = String::new();
+    if let Some(a) = ask {
+        body.push_str(&format!("{}: {}\n\n", a.author, a.body.trim()));
+    }
+    body.push_str(&format!(
+        "{} split this request between several agents and gave you one part. Do only your part; your reply goes back to {} with the others'.",
+        card.from_name, card.from_name
+    ));
+    Some(vec![ChatTurn::user(body)])
+}
+
 async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Result<TurnOutcome, TurnError> {
     let TurnInput {
         workspace_id,
@@ -545,6 +565,11 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
         None => None,
     };
     let agent_use = agent_use.map(|(a, u, _)| (a, u));
+    // A fan-out worker sees only what the person asked and its own task
+    // while it works, not the whole chat; its reply joins the chat after.
+    if let Some(scoped) = responder.agent_id.and_then(|a| fan_out_scope(&session, a, reply_to)) {
+        turns = scoped;
+    }
     // Prime the turn (every host): the hand-off notes waiting for this
     // responder, the working notes, the full-review-queue note, and the
     // directive guidance for them.

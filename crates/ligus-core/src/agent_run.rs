@@ -176,6 +176,15 @@ fn decode_spec(id: &str) -> Option<AgentRun> {
     (legacy_id(&run) == id).then_some(run)
 }
 
+/// A device-local runtime id older desktops wrote (`local:<harness>/<model>`):
+/// its harness and model. Such an id means something only on the device
+/// that wrote it; another host can't resolve it.
+pub fn device_local_parts(runtime_id: &str) -> Option<(&str, &str)> {
+    let rest = runtime_id.strip_prefix("local:")?;
+    let (harness, model) = rest.split_once('/').unwrap_or((rest, ""));
+    (!harness.is_empty()).then_some((harness, model))
+}
+
 /// Whether `id` is a legacy id that encodes a full run spec.
 pub fn is_full_spec_id(id: &str) -> bool {
     decode_spec(id).is_some()

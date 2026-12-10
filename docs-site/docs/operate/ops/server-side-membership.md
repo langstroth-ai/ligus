@@ -166,7 +166,7 @@ guard seams. Rosters persist in the relay's store like the rest of its state.
 
 ## Planned
 
-- Client wiring: the desktop People rail driving the relay roster routes
+- Client wiring: the desktop People view driving the relay roster routes
   when a team workspace is created.
 - Capability grants (for example `remove_member`, `rotate_key`) carried in a
   signed token's `caps`, for finer rules than role rank alone.

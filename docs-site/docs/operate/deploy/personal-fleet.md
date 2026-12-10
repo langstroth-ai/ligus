@@ -73,7 +73,8 @@ curl -s https://relay.example.ts.net/v1/tunnel/info
 1. Install the desktop app ([Solo laptop](solo.md#1-install)).
 2. **Settings → Team sync**: set **Relay URL** (and **Relay access token** if
    your relay is gated). Save.
-3. In the workspace rail, **Add workspace → Create**, give it a name,
+3. Click the workspace name at the top of the sidebar, then **Create or
+   join a workspace… → Create**, give it a name,
    **Create workspace**. Ligus picks a random room and a random workspace key
    and shows an **Invite code** (`hivews1:…`). **Copy invite**.
 
@@ -81,8 +82,9 @@ The invite contains the relay URL, the room **and the workspace key**.
 Anyone holding it can read the workspace. Move it only over a channel you
 trust (SSH, a password manager), never chat or email.
 
-Expected result: the sync item in the status bar at the foot of the window
-reads **Live**, with a lock for end-to-end encrypted.
+Expected result: **Settings → Team sync** reads **Live**, with **encrypted**
+and a lock for end-to-end encryption. (The status bar at the foot of the
+window stays hidden while sync is live and nothing else needs a glance.)
 
 ## 3. Install `ligus` on the home server
 
@@ -333,7 +335,7 @@ it. From a terminal on the laptop, the same step is
 
 ## Verify the whole thing
 
-- [ ] laptop status bar reads **Live**, with the lock (encrypted)
+- [ ] laptop's **Settings → Team sync** reads **Live**, with the lock (encrypted)
 - [ ] `ligus chats` on the server lists the laptop's chats
 - [ ] `/v1/health` with the token shows `"mode":"member"`
 - [ ] the laptop's People list shows the server as a service member

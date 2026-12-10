@@ -46,7 +46,8 @@ at a new, empty dir.
 **Start with the sync state** at the left of the status bar, at the foot of
 the window. It shows **live** (with a lock when end-to-end encrypted),
 **error** (hover for the reason), **offline**, or an amber **limited** state (see
-[The relay refuses writes](#relay-refusals)). Then, on every device:
+[The relay refuses writes](#relay-refusals)). The bar is hidden while sync is live and nothing
+else needs a glance; Settings → Team sync shows the same state. Then, on every device:
 
 1. **Same relay URL and room** (Settings → Team sync). Workspaces created
    with **Add workspace → Create** have random room ids; join them with the

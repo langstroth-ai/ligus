@@ -70,11 +70,13 @@ revoked one at a time on the open-source relay, so give them an expiry; see
 1. Install the desktop app ([Solo laptop](../deploy/solo.md#1-install)).
 2. **Settings → Team sync**: **Relay URL** `https://relay.example.com` and your
    **Relay access token**. Save.
-3. Workspace rail **＋ → Add workspace → Create**. Ligus generates a random
+3. Click the workspace name at the top of the sidebar, then **Create or
+   join a workspace… → Create**. Ligus generates a random
    room id and workspace key; you are the Owner.
 
-Expected result: the status bar at the foot of the window reads **Live**, with
-the lock (encrypted).
+Expected result: **Settings → Team sync** reads **Live**, with the lock
+(encrypted). The status bar at the foot of the window stays hidden while
+sync is live and nothing else needs a glance.
 
 ## 4. Bring teammates in
 
@@ -148,7 +150,7 @@ See
 - [ ] co-member invites where possible; invite links only over trusted channels; compare safety codes on first contact
 - [ ] roles set; few Admins
 - [ ] workspace runtimes use `--secret-ref`; `ligus doctor` shows no `runtimes.inline-key` warning (rotate any key an older version stored in the workspace)
-- [ ] everyone's status bar reads **Live**, with the lock (encrypted)
+- [ ] everyone's **Settings → Team sync** reads **Live**, with the lock (encrypted)
 - [ ] relay backups scheduled ([Operations](operations.md))
 
 ## Offboarding and incidents

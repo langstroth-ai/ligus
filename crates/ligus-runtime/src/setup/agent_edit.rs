@@ -110,9 +110,16 @@ fn current(ops: &dyn SetupOps, list: &[Source], agent: AgentFact) -> Current {
     let (source, model) = if !agent.source.is_empty() {
         let s = list.iter().find(|s| s.offer == agent.source && !matches!(s.kind, Kind::Local | Kind::Key)).cloned().or_else(|| offered(ops, &agent.source));
         (s, agent.model.clone())
+    } else if let Some(r) = runtime.as_ref() {
+        (source_of_runtime(list, r).cloned(), r.model.clone())
+    } else if let Some((h, m)) = ligus_core::agent_run::device_local_parts(&agent.runtime_id) {
+        // A runtime older desktops kept on one device ("local:<harness>/<model>"):
+        // the CLI it names, so Change model… and Runs on… can make it portable.
+        let kind = ligus_core::host_fit::harness_kind(h);
+        let s = list.iter().find(|s| s.kind == Kind::Cli && kind.is_some() && ligus_core::host_fit::harness_kind(&s.harness) == kind).cloned();
+        (s, m.to_string())
     } else {
-        let s = runtime.as_ref().and_then(|r| source_of_runtime(list, r)).cloned();
-        (s, runtime.as_ref().map(|r| r.model.clone()).unwrap_or_default())
+        (None, String::new())
     };
     let target = if agent.host_id.is_empty() {
         Target::Here

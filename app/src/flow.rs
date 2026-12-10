@@ -1739,6 +1739,7 @@ fn record_handoff(
         via: "mention".into(),
         parcel,
         at_ms: flow::now_ms(),
+        fan_out: None,
     };
     record(state, session.id, session.workspace_id, FlowRecord::Handoff(card));
 }
@@ -1788,6 +1789,7 @@ pub(crate) fn record_stage_handoff(
             via: "stage".into(),
             parcel: None,
             at_ms: flow::now_ms(),
+            fan_out: None,
         };
         record(state, session.id, session.workspace_id, FlowRecord::Handoff(card));
     }
@@ -2603,6 +2605,7 @@ diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n";
             via: "mention".into(),
             parcel: None,
             at_ms: 100,
+            fan_out: None,
         };
         flow.apply(&FlowRecord::Handoff(card.clone()));
         let before = serde_json::to_value(&handoff_views(&flow)[0]).unwrap();

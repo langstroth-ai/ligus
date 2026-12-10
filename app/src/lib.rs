@@ -2641,7 +2641,33 @@ fn message_dto(m: &ChatMessage, agents: &[WorkspaceAgent], viewer: Viewer) -> Ch
         requester_is_viewer: false,
         outcome: None,
         route: None,
+        thread_of: None,
+        fan_out: None,
     }
+}
+
+/// The workers message `anchor` started, when it fanned out.
+fn fan_out_dto(s: &ChatSession, anchor: Uuid) -> Option<ligus_proto::FanOutDto> {
+    let g = ligus_core::flow::fan_out::groups(s).into_iter().find(|g| g.anchor == anchor)?;
+    let workers = g
+        .workers
+        .iter()
+        .map(|w| {
+            let failed = w.reply.and_then(|r| r.outcome.as_ref()).is_some_and(|o| o.status == ligus_core::outcome::ReplyStatus::Failed);
+            ligus_proto::FanOutWorkerDto {
+                agent_name: shown(&w.card.to_name),
+                task: w.card.fan_out.as_ref().map(|f| f.task.clone()).unwrap_or_else(|| w.card.task.clone()),
+                status: match (w.reply, failed) {
+                    (None, _) => "working",
+                    (Some(_), true) => "failed",
+                    (Some(_), false) => "done",
+                }
+                .into(),
+                reply_id: w.reply.map(|r| r.id.to_string()),
+            }
+        })
+        .collect();
+    Some(ligus_proto::FanOutDto { workers, expected: g.expected as u32 })
 }
 
 /// [`message_dto`] in its chat, for viewer `me` (an actor id): an agent reply's
@@ -2657,6 +2683,8 @@ fn message_dto_in(s: &ChatSession, m: &ChatMessage, viewer: Viewer, me: &str) ->
         s.workspace_hosts.iter().find(|x| x.id == h).map(|x| shown(&x.label)).filter(|l| !l.trim().is_empty()).unwrap_or_else(|| format!("host {}", h.get(..8).unwrap_or(h)))
     };
     dto.outcome = ligus_runtime::turn_route::outcome_dto(m, &label);
+    dto.thread_of = ligus_core::flow::fan_out::thread_anchor(s, m).map(|a| a.to_string());
+    dto.fan_out = fan_out_dto(s, m.id);
     // A failed reply reads as its plain sentence (the footer says Failed).
     dto.body = ligus_runtime::turn_route::shown_body(m);
     // Shown at when it was posted, never before the message it answers (E1).
@@ -4692,6 +4720,16 @@ pub(crate) fn list_queued_work_sync(state: State<AppState>) -> Result<Vec<Queued
             } else {
                 (String::new(), "unknown")
             };
+            // The host's own word on why it won't run this agent, if it said so.
+            let refusal = if host_id.is_empty() {
+                String::new()
+            } else {
+                state
+                    .host_presence
+                    .status_of(&host_id)
+                    .and_then(|st| st.refusal_of(pm.agent_id).map(|r| shown(&r.why)))
+                    .unwrap_or_default()
+            };
             out.push(QueuedWorkDto {
                 session_id: pm.session_id.to_string(),
                 chat_title: shown(&s.title),
@@ -4700,6 +4738,7 @@ pub(crate) fn list_queued_work_sync(state: State<AppState>) -> Result<Vec<Queued
                 host_id,
                 host_label,
                 host_status: host_status.to_string(),
+                refusal,
             });
         }
     }
@@ -11213,7 +11252,39 @@ pub(crate) async fn handoff_turn(app: &AppHandle, sid: Uuid, agent_id: Uuid, tri
         }
         _ => return Ok(()),
     }
-    run_turn_answering(app, &state, sid, workspace_id, &responder, Some(trigger)).await.map(|_| ())
+    let ran = run_turn_answering(app, &state, sid, workspace_id, &responder, Some(trigger)).await.map(|_| ());
+    // A fan-out worker that ran here may have been the last one.
+    start_ready_joins(app, sid);
+    ran
+}
+
+/// Start the gathering turn of every finished fan-out in chat `sid` whose
+/// coordinator runs on this device ([`ligus_core::flow::fan_out`]).
+/// [`handoff_turn`] checks the turn is still pending and runs here, and the
+/// turn claim makes it run once across devices.
+pub(crate) fn start_ready_joins(app: &AppHandle, sid: Uuid) {
+    let joins = {
+        let state = app.state::<AppState>();
+        let svc = state.service.lock().unwrap();
+        svc.load_resolving(sid).ok().flatten().map(|s| ligus_core::flow::fan_out::pending_joins(&s)).unwrap_or_default()
+    };
+    // One task per gathering turn: sync pulls repeat while a busy chat
+    // makes it wait.
+    static STARTED: std::sync::OnceLock<Mutex<std::collections::HashSet<(Uuid, Uuid, Uuid)>>> = std::sync::OnceLock::new();
+    let started = STARTED.get_or_init(Default::default);
+    for j in joins {
+        let key = (sid, j.coordinator, j.trigger);
+        if !started.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            continue;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = handoff_turn(&app, sid, j.coordinator, j.trigger).await {
+                tracing::warn!(target: "dispatch", chat = %sid, "fan-out gathering turn failed: {e}");
+            }
+            started.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        });
+    }
 }
 
 /// Answer what a sync pull brought in: for each chat in the active workspace,
@@ -11268,6 +11339,8 @@ fn dispatch_synced_messages(app: &AppHandle, arrived: Vec<(Uuid, Uuid, Uuid, Opt
             if let Err(e) = respond_once(&app, &state, sid, None, false).await {
                 tracing::warn!(target: "dispatch", session = %sid, "synced dispatch failed: {e}");
             }
+            // A worker's reply from another host may finish a fan-out.
+            start_ready_joins(&app, sid);
         });
     }
 }

@@ -1,5 +1,5 @@
 {
-  "description": "Coordinate: op handoff (to + parcel; starts the receiver now), mark, unmark, react, report, taskUpdate (status, summary, progress, openQuestions, partialResults: your live progress, seen by people and other agents).",
+  "description": "Coordinate: op handoff (to + parcel; starts the receiver now), fanOut (tasks: [{to, task}] for 2 to 4 agents at once; you get a turn with their replies when all have answered), mark, unmark, react, report, taskUpdate (status, summary, progress, openQuestions, partialResults: your live progress, seen by people and other agents).",
   "inputSchema": {
     "properties": {
       "confidence": {
@@ -50,6 +50,7 @@
       "op": {
         "enum": [
           "handoff",
+          "fanOut",
           "mark",
           "unmark",
           "react",
@@ -90,6 +91,12 @@
       },
       "taskId": {
         "type": "string"
+      },
+      "tasks": {
+        "items": {
+          "type": "object"
+        },
+        "type": "array"
       },
       "to": {
         "type": "string"
