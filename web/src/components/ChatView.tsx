@@ -203,6 +203,9 @@ export function ChatView({
   // Stop-and-retry affordance instead of an indefinite spinner. `lastActivityRef`
   // is the ms timestamp of the last send/delta (a ref so deltas don't re-render).
   const [stalled, setStalled] = useState(false);
+  // Who the message in flight was sent to, read from what was sent (the
+  // composer empties on send, so its own route falls back to the default).
+  const [sentTo, setSentTo] = useState<{ name: string; handle: string } | null>(null);
   const lastActivityRef = useRef(0);
   // A follow-up composed while a turn is in flight (#101). The composer stays live;
   // rather than block it or race a concurrent turn, we hold one queued message and
@@ -868,6 +871,7 @@ export function ChatView({
   async function sendBody(body: string, sentAttachments: typeof attachments, runHere = false) {
     setStreamError(null);
     setOptimisticUser(body);
+    setSentTo(recipientFor(body));
     setSending(true);
     lastActivityRef.current = Date.now();
     setStalled(false);
@@ -1134,7 +1138,9 @@ export function ChatView({
     if (!rt) return { via: undefined, model: recordedModel?.trim() || undefined, host: "local" as const };
     return {
       via: rt.provider?.trim() || rt.label?.trim() || undefined,
-      model: recordedModel?.trim() || liveModel?.trim() || rt.model || undefined,
+      // "auto" lets the model server pick: not a model name, so until the
+      // reply records the one that ran, say none.
+      model: recordedModel?.trim() || liveModel?.trim() || (rt.model?.trim().toLowerCase() === "auto" ? undefined : rt.model) || undefined,
       host: (rt.location?.trim().toLowerCase() === "remote" ? "remote" : "local") as
         | "local"
         | "remote",
@@ -1172,8 +1178,26 @@ export function ChatView({
   // Streaming/pending turns are authored by the resolved recipient: the
   // @mentioned agent, else the default agent ("Ligus" / @ligus) — matching the
   // persisted turn so the head doesn't change identity when the stream lands.
-  const streamAuthor = routeHandle !== "primary" ? routeHandle : PRIMARY_NAME;
-  const streamHandle = routeHandle !== "primary" ? routeHandle : PRIMARY_HANDLE;
+  // While a turn runs, the agent it went to: the live reply's own name once
+  // it exists, else whom the message was sent to.
+  function recipientFor(text: string): { name: string; handle: string } {
+    const m = routeMentionFor(text, sendTo, canSendTo);
+    const hit = m && m !== "primary" && m !== PRIMARY_HANDLE ? mentionCands.find((c) => c.handle.toLowerCase() === m) : undefined;
+    return hit && hit.handle !== "all" ? { name: hit.handle, handle: hit.handle } : { name: PRIMARY_NAME, handle: PRIMARY_HANDLE };
+  }
+  const liveResponder = busy ? [...messages].reverse().find((m) => m.isStreaming && m.role !== "user")?.responderName : undefined;
+  const inFlight = liveResponder ? { name: liveResponder, handle: liveResponder } : busy ? sentTo : null;
+  const streamAuthor = inFlight?.name ?? (routeHandle !== "primary" ? routeHandle : PRIMARY_NAME);
+  const streamHandle = inFlight?.handle ?? (routeHandle !== "primary" ? routeHandle : PRIMARY_HANDLE);
+  // An open question from this chat's agent: it is waiting on a person, not
+  // stalled, so no "Still working…" and no "is thinking".
+  const waitingOnPerson = busy && (asks.data ?? []).some((a) => a.live);
+  // Time spent waiting on a person isn't the agent stalling: count from
+  // when the question opened or was answered.
+  useEffect(() => {
+    lastActivityRef.current = Date.now();
+    setStalled(false);
+  }, [waitingOnPerson]);
 
   async function selectRuntime(id: string) {
     setRouteOpen(false);
@@ -1470,8 +1494,8 @@ export function ChatView({
               .flatMap(([, list]) => list.filter((a) => a.live))
               .map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />);
           })()}
-          {sending && streams.size === 0 && activity.size === 0 && !stalled && <TypingDots label={`${streamAuthor} is thinking`} />}
-          {busy && stalled && (
+          {sending && streams.size === 0 && activity.size === 0 && !stalled && !waitingOnPerson && <TypingDots label={`${streamAuthor} is thinking`} />}
+          {busy && stalled && !waitingOnPerson && (
             <div className="tt-note" role="status">
               <span aria-hidden className="shrink-0" style={{ flex: "0 0 auto" }}>
                 <IconInfo size={14} />
