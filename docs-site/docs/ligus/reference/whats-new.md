@@ -4,6 +4,56 @@ Changes in each release, newest first, with links to where each is documented.
 Full release notes are on the
 [GitHub releases page](https://github.com/langstroth-ai/ligus/releases).
 
+## 0.8.0
+
+Agents split work between them, and a calmer main view. Update every device
+that runs an agent in a split (desktop, `ligus serve`, workers), and the
+desktop app for the rest.
+
+### Added
+
+- **Agents can split work.** An agent gives two to four other agents one
+  part each at once (`ligus_fan_out`), each running wherever it is placed,
+  then gets one turn to put their answers together. Under its message, one
+  strip shows the workers and where each stands; a row opens that worker's
+  reply in place. Only the coordinator's own key can start a split. See
+  [Splitting work between agents](../features/multi-agent.md#fan-out).
+- **Send to.** The composer's route menu sends to any agent, remembered per
+  chat; a typed @mention still wins.
+- **The main view, redesigned.** A shorter sidebar and header, a context card
+  and "In this chat" beside the chat, and a status bar that steps aside while
+  everything is routine. A turn's tool calls sum into one line, the first run
+  is one screen, and a caret by the workspace name opens the switcher.
+- **A chat says why a host won't run an agent**, and moving an agent off its
+  device keeps it runnable.
+- **`ligus serve` sends a split to the phone app**: the workers on the
+  coordinator's message and the thread on each worker's reply
+  ([serve API](../../operate/reference/serve-api.md)), for phone app versions
+  that show them.
+
+### Fixed
+
+- **The passkey sheet opens above Settings.** Registering a passkey from
+  Settings could leave the "Confirm it's you" sheet hidden behind the Settings
+  window with no way to reach it; the phone approval prompt had the same
+  problem.
+- **The chat names the agent that's answering.** A message to another agent
+  showed "Ligus is thinking"; it now names that agent. While the agent waits
+  on your answer to its question, no "Still working… may be stalled" note
+  appears, and a reply still generating no longer shows "auto" as its model.
+
+### Changed
+
+- **Kubernetes pins langstroth-relay 0.6.0** (chart, image and the kind
+  test); nothing to change in a relay you already run.
+
+### Upgrading
+
+- **Run every agent in a split on 0.8**: the device that runs the
+  coordinator and each worker's. A coordinator on an older device never
+  gathers the answers, and a worker on one runs its part as an ordinary
+  hand-off that sees the whole chat, not only its part.
+
 ## 0.7.0
 
 Quantum-safe keys. The workspace key travels sealed with ML-KEM-768 as well
