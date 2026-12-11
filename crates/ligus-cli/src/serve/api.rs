@@ -266,6 +266,39 @@ pub fn message_dto(chat: Uuid, m: &ChatMessage, viewer: Viewer) -> Value {
     v
 }
 
+/// A split of work between agents (fan-out), as the desktop shows it:
+/// `threadOf` on a worker's reply (the coordinator's message it answers in
+/// a thread under), and `fanOut` `{ workers: [{ agentName, task, status
+/// ("working" | "done" | "failed"), replyId }], expected }` on the
+/// coordinator's message that split it. Absent otherwise. `groups` is
+/// [`ligus_core::flow::fan_out::groups`] of `chat`, computed once per chat.
+pub fn add_fan_out(v: &mut Value, groups: &[ligus_core::flow::fan_out::Group<'_>], m: &ChatMessage) {
+    use ligus_core::flow::fan_out::thread_anchor_in;
+    if let Some(anchor) = thread_anchor_in(groups, m) {
+        v["threadOf"] = json!(anchor);
+    }
+    let Some(g) = groups.iter().find(|g| g.anchor == m.id) else { return };
+    let workers = g
+        .workers
+        .iter()
+        .map(|w| {
+            let failed = w.reply.and_then(|r| r.outcome.as_ref()).is_some_and(|o| o.status == ligus_core::outcome::ReplyStatus::Failed);
+            ligus_proto::FanOutWorkerDto {
+                agent_name: ligus_proto::names::clean_display_name(&w.card.to_name),
+                task: w.card.fan_out.as_ref().map(|f| f.task.clone()).unwrap_or_else(|| w.card.task.clone()),
+                status: match (w.reply, failed) {
+                    (None, _) => "working",
+                    (Some(_), true) => "failed",
+                    (Some(_), false) => "done",
+                }
+                .into(),
+                reply_id: w.reply.map(|r| r.id.to_string()),
+            }
+        })
+        .collect();
+    v["fanOut"] = json!(ligus_proto::FanOutDto { workers, expected: g.expected as u32 });
+}
+
 /// An agent reply that writes `@you`: who it addresses — `requester`
 /// `{ name, actorId, isYou }`, the person whose message started the turn —
 /// so the phone shows `@you` as `@<name>` and highlights it only for them.
@@ -710,6 +743,7 @@ fn as_principal(s: &Shared, mut ev: super::hub::SseEvent, who: &Principal) -> su
             let c = chat.as_ref().expect("found in it");
             let mut dto = message_dto(chat_id, m, who.viewer());
             add_requester(&mut dto, c, m, &who.me_in(c, &links));
+            add_fan_out(&mut dto, &ligus_core::flow::fan_out::groups(c), m);
             ev.data["message"] = dto;
         }
         return ev;
@@ -1231,12 +1265,14 @@ async fn list_messages(State(s): S, Path(id): Path<String>, Query(page): Query<P
     let me = who.me_in(&chat, &links);
     // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
     let routes = Routes::load(&s);
+    let groups = ligus_core::flow::fan_out::groups(&chat);
     let list: Vec<Value> = slice
         .iter()
         .filter(|m| !m.superseded)
         .map(|m| {
             let mut v = linked_message_dto(&chat, m, &links, viewer);
             add_requester(&mut v, &chat, m, &me);
+            add_fan_out(&mut v, &groups, m);
             add_outcome(&mut v, m, &routes.facts.all, &s.host_id);
             if who.wrote(&me, m) {
                 routes.add(&mut v, &s, &chat, m, &links);
@@ -2315,6 +2351,68 @@ mod responder_device_tests {
         assert_eq!(v["attachment"], serde_json::to_value(&offer).unwrap());
         assert_eq!(v["diffDigest"], json!(ligus_core::authz::votes::diff_digest(&p)));
         assert_ne!(v["diffDigest"], plain["diffDigest"]);
+    }
+}
+
+#[cfg(test)]
+mod fan_out_tests {
+    use super::{add_fan_out, message_dto, Viewer};
+    use ligus_core::flow::{fan_out::groups, FlowRecord, HandoffCard};
+    use ligus_core::{ChatMessage, ChatSession, MessageRole};
+    use uuid::Uuid;
+
+    /// A coordinator split work between two agents: its message carries the
+    /// workers (task, status, reply), the finished worker's reply says which
+    /// message it threads under, and other messages carry neither.
+    #[test]
+    fn a_split_reaches_the_phone_as_the_desktop_shows_it() {
+        let mut s = ChatSession::new("t", Uuid::new_v4(), "rt");
+        let (lead, a, b, group) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let reply = |agent: Uuid, to: Uuid, body: &str| {
+            let mut m = ChatMessage::new(MessageRole::Agent, "x", body);
+            (m.responder_id, m.reply_to_message_id) = (Some(agent), Some(to));
+            m
+        };
+        let ask = ChatMessage::new(MessageRole::User, "ana", "@lead split it");
+        let anchor = reply(lead, ask.id, "Splitting this.");
+        let anchor_id = anchor.id;
+        s.messages.extend([ask, anchor]);
+        for (to, name) in [(a, "scout"), (b, "tester")] {
+            let card: HandoffCard = serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "from": lead.to_string(), "to": to.to_string(), "fromName": "lead", "toName": name,
+                "messageId": anchor_id, "task": "part", "taskClass": "general", "via": "tool", "atMs": 1,
+                "fanOut": {"group": group, "workers": 2, "task": format!("the {name} part")}
+            }))
+            .unwrap();
+            s.flow.apply(&FlowRecord::Handoff(card));
+        }
+        let done = reply(a, anchor_id, "scout done");
+        let done_id = done.id;
+        s.messages.push(done);
+
+        let g = groups(&s);
+        let dto = |m: &ChatMessage| {
+            let mut v = message_dto(s.id, m, Viewer::default());
+            add_fan_out(&mut v, &g, m);
+            v
+        };
+        let lead_v = dto(&s.messages[1]);
+        assert_eq!(lead_v["fanOut"]["expected"], 2, "{lead_v}");
+        let workers = lead_v["fanOut"]["workers"].as_array().unwrap();
+        assert_eq!(workers.len(), 2);
+        assert_eq!(workers[0]["agentName"], "scout");
+        assert_eq!(workers[0]["task"], "the scout part");
+        assert_eq!(workers[0]["status"], "done");
+        assert_eq!(workers[0]["replyId"], done_id.to_string());
+        assert_eq!(workers[1]["status"], "working");
+        assert!(workers[1].get("replyId").is_none_or(|r| r.is_null()));
+        assert!(lead_v.get("threadOf").is_none());
+
+        let done_v = dto(&s.messages[2]);
+        assert_eq!(done_v["threadOf"], anchor_id.to_string(), "{done_v}");
+        assert!(done_v.get("fanOut").is_none());
+        let ask_v = dto(&s.messages[0]);
+        assert!(ask_v.get("threadOf").is_none() && ask_v.get("fanOut").is_none(), "{ask_v}");
     }
 }
 

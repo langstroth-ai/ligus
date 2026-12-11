@@ -132,6 +132,16 @@ since, runHere, useClaudeCode}`. `state` is `queued`, `hostGone` or
 `runHere` and `useClaudeCode` are always false there. A request the box can't
 place on a person gets no `route`.
 
+When an agent splits work between agents (fan-out), the coordinator's message
+that split it carries `fanOut`: `{workers: [{agentName, task, status,
+replyId}], expected}`, where `status` is `working`, `done` or `failed`,
+`replyId` is the worker's reply once it has one, and `expected` counts the
+workers the split started (some may not have synced to this box yet). A
+worker's reply to that message carries `threadOf`: the coordinator message's
+id, so a client can show it in a thread under that message, as the desktop
+does. Both are left out on every other message, and both reach
+`message.created` and `message.done` events too.
+
 #### Typing {#typing}
 
 The phone sends `POST /v1/chats/:id/typing {"typing": true}` about every
