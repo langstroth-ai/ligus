@@ -879,9 +879,12 @@ export function ChatView({
     // message and then runs the whole turn, so it can fail long after the
     // message went out (an agent's turn failing after its questions).
     const before = new Set((qc.getQueryData<ChatSessionDto | null>(["chat", sessionId])?.messages ?? []).map((m) => m.id));
+    sendInFlightRef.current += 1;
     try {
       await sendMessage(sessionId, body, runHere || undefined);
+      sendInFlightRef.current -= 1;
     } catch (e) {
+      sendInFlightRef.current -= 1;
       setSending(false);
       setOptimisticUser(null);
       // Posted, and its turn failed: the transcript shows the failure on the
@@ -1054,6 +1057,9 @@ export function ChatView({
   const streamsSizeRef = useRef(0);
   const anyStreamingRef = useRef(false);
   const replyDeliveredRef = useRef(false);
+  // Sends whose `send_message` call hasn't returned yet (it returns at once
+  // when the turn is another host's, and after the turn when it runs here).
+  const sendInFlightRef = useRef(0);
 
   // Stall watchdog: while a turn is in flight, once ~40s pass with no delta,
   // reconcile against the authoritative transcript. If a reply was actually
@@ -1105,6 +1111,18 @@ export function ChatView({
       .slice(lastUserIdx + 1)
       .some((m) => (m.role === "assistant" || m.role === "agent") && !m.isStreaming);
   }
+  // A reply from another host (an agent on a box, a teammate's device) has no
+  // local stream to retire: clear "is thinking" as soon as it lands, rather
+  // than when the stall watchdog notices it ~40 s later.
+  const remoteReplyLanded =
+    sending && !optimisticUser && streams.size === 0 && activity.size === 0 && !anyStreamingRef.current && replyDeliveredRef.current;
+  useEffect(() => {
+    if (remoteReplyLanded && sendInFlightRef.current === 0) {
+      setSending(false);
+      setOptimisticUser(null);
+      setStalled(false);
+    }
+  }, [remoteReplyLanded]);
   // Retire the optimistic echo the moment the persisted user message lands in
   // the transcript — don't wait for the agent's stream to retire. Waiting made
   // the sent message double-render (persisted copy + optimistic bubble) for the
