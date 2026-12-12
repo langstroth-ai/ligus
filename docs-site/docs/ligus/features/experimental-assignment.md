@@ -25,13 +25,16 @@ you didn't name anyone". Ligus never changes who answers without saying so.
   never an input. Old results fade (half-life 14 days by default).
 - The pick is drawn in proportion to the records, not the best one every
   time, so a weaker agent still gets some work and can recover.
-- The agent already carrying the chat's thread keeps it, and the agent with
-  the latest approved change to a file the message names gets it.
+- The agent already carrying the chat's thread keeps it (the primary
+  included), and the agent with the latest approved change to a file the
+  message names gets it.
 - An agent whose host is offline isn't picked, nor one on a runtime the
   chat's [sandbox envelope](../concepts/security.md#the-sandbox-envelope-around-every-agent-turn)
   refuses while egress is restricted, nor one whose
   [plan window](guards.md#plan-windows-staggered-throttles) is nearly used up.
-  The primary always remains a choice.
+  Agents placed on a box (`ligus serve` or a worker) aren't picked either:
+  a box answers only messages that name its agents, so `@mention` one to
+  use it. The primary always remains a choice.
 - Every device that could answer makes the same pick: the first pick
   recorded for a message is honoured everywhere.
 

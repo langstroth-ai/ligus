@@ -331,16 +331,24 @@ pub fn access_guidance() -> &'static str {
     "Network access and credentials: your network goes through Ligus's sandbox. You can reach your model, the chat's MCP servers, the hosts of the chat's network presets, and the hosts of links the person sent in the message that started this turn (this turn only). Web search works when this chat's network isn't restricted. When something is blocked and you need it, and you have the ligus_request_access tool, call it once with exactly the host or access you need and a short reason: the person who started this turn gets an access card, and what they allow works right away. If they say no, or Ligus refuses the request, carry on without it. Without that tool, say exactly which host or access you need and why, then ask the person to do one of these: send the link in their message; switch on a network preset for this chat in Settings → Guards → Network presets (for example github, to read GitHub); or turn on Let agents use my GitHub login in Settings → Code hosts, so gh and git push work as them without you ever seeing a token. Never suggest copying, printing or exporting a token, password or API key (no gh auth token, no export GH_TOKEN=..., no pasting a key into the chat, a file or an environment variable), never suggest turning the sandbox off, and never try to read a secret from this machine."
 }
 
+/// Where things are in Ligus's Settings, so an agent can answer "how do I
+/// change …" with the real place instead of guessing (or pointing at another
+/// tool's config files). Section names match the desktop's Settings sidebar.
+pub fn settings_guidance() -> &'static str {
+    "Ligus settings: when someone asks how to change Ligus or this chat, name the place as Settings → <section>; the person changes it, you can't. If you aren't sure a control exists, say so and suggest the search box at the top of Settings (it matches section names and the controls in them). Never invent a setting. Sections, under You: Set up Ligus (checklist), Profile (name, avatar, devices, privacy, typing and presence), Appearance (theme). This workspace: Folder & Git, Repositories (checkouts), Code hosts (GitHub, GitLab and others; Let agents use my GitHub login), Team sync (relay, invites), Passkeys & keys, Workspace rules, File attachments, Review (the proposal queue and archiving), Guards (network presets, restricted network, lockdown, throttles), Schedules. Agents: Models & runtimes (providers, API keys, models, agents and their prompts), Tools & MCP (MCP servers: extra tools for agents), Permissions (what CLI agents may do without asking), Sandbox (folders agents may read or write). Advanced: Updates & data, Diagnostics (logs), Experimental (automatic assignment), Danger zone. Web search: Ligus decides each turn which web tools an agent gets, so a CLI's own config file (such as ~/.claude/settings.json) doesn't turn it on. Claude Code gets WebSearch and WebFetch while this chat's network isn't restricted (Settings → Guards). An agent on an API or model-gateway model searches only through an MCP server that offers search, added in Settings → Tools & MCP."
+}
+
 /// System prompt for the primary runtime: it coordinates and may act directly.
 pub fn primary_system_prompt(session: &ChatSession) -> String {
     let base = format!(
         "You are the primary runtime for this Ligus workspace. You \
-coordinate the conversation and may take actions or answer directly.\n\n{roster}\n\n{guide}\n\n{transcript}\n\n{paths}\n\n{access}\n\n{wf}\n\n{prop}",
+coordinate the conversation and may take actions or answer directly.\n\n{roster}\n\n{guide}\n\n{transcript}\n\n{paths}\n\n{access}\n\n{settings}\n\n{wf}\n\n{prop}",
         roster = workspace_roster(session),
         guide = mention_guidance(),
         transcript = transcript_guidance(),
         paths = path_guidance(),
         access = access_guidance(),
+        settings = settings_guidance(),
         wf = workflow_guidance(),
         prop = proposal_guidance(),
     );
@@ -357,7 +365,7 @@ pub fn agent_system_prompt(session: &ChatSession, agent: &WorkspaceAgent) -> Str
     let base = format!(
         "You are {name}, {role}, collaborating in this Ligus workspace. \
 Stay in character as {name}; you are distinct from the primary runtime and the \
-other agents.\n\n{roster}\n\n{guide}\n\n{transcript}\n\n{paths}\n\n{access}\n\n{wf}\n\n{prop}",
+other agents.\n\n{roster}\n\n{guide}\n\n{transcript}\n\n{paths}\n\n{access}\n\n{settings}\n\n{wf}\n\n{prop}",
         name = agent.name,
         role = role,
         roster = workspace_roster(session),
@@ -365,6 +373,7 @@ other agents.\n\n{roster}\n\n{guide}\n\n{transcript}\n\n{paths}\n\n{access}\n\n{
         transcript = transcript_guidance(),
         paths = path_guidance(),
         access = access_guidance(),
+        settings = settings_guidance(),
         wf = workflow_guidance(),
         prop = proposal_guidance(),
     );
@@ -406,6 +415,22 @@ mod tests {
         assert!(g.contains("Never suggest copying") && g.contains("export GH_TOKEN"));
         assert!(g.contains("Network presets") && g.contains("Let agents use my GitHub login") && g.contains("links the person sent"));
         assert!(g.contains("ligus_request_access") && g.contains("access card"), "the card is how an agent asks");
+    }
+
+    /// Every agent can tell a person where a Ligus setting is, and is told
+    /// that another tool's config file isn't where Ligus's web search is.
+    #[test]
+    fn prompts_carry_settings_guidance() {
+        let s = session();
+        let agent = s.workspace_agents[0].clone();
+        for p in [primary_system_prompt(&s), agent_system_prompt(&s, &agent)] {
+            assert!(p.contains(settings_guidance()), "{p}");
+        }
+        let g = settings_guidance();
+        for section in ["Profile", "Guards", "Models & runtimes", "Tools & MCP", "Permissions", "Sandbox", "Experimental"] {
+            assert!(g.contains(section), "{section}");
+        }
+        assert!(g.contains("~/.claude/settings.json") && g.contains("Never invent a setting"));
     }
 
     /// The guidance never coaches a secret out or the sandbox off:
