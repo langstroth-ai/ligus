@@ -4,6 +4,28 @@ Changes in each release, newest first, with links to where each is documented.
 Full release notes are on the
 [GitHub releases page](https://github.com/langstroth-ai/ligus/releases).
 
+## 0.8.1
+
+Fixes for automatic assignment, agents that know Ligus's settings, and a
+quicker "is thinking". Update the desktop app, and `ligus serve` and workers
+for their agents' settings knowledge.
+
+### Fixed
+
+- **Automatic assignment no longer sends work to an agent on a box.** Agents
+  placed on `ligus serve` or a worker answer only messages that name them, so
+  a message routed to one stayed on "Still working…". They're no longer
+  picked; `@mention` one to use it. See
+  [Automatic assignment](../features/experimental-assignment.md#how-it-picks).
+- **A chat stays with the primary between messages.** The agent carrying a
+  chat keeps it, and that now includes the primary, so a follow-up isn't
+  handed to another agent mid-conversation.
+- **Agents know where Ligus's settings are.** Asked how to change something,
+  an agent names the place (Settings → Guards, Settings → Tools & MCP, …),
+  including where web search comes from, instead of guessing.
+- **"is thinking" clears when the reply arrives** from an agent on another
+  device or a box, instead of about 40 seconds later.
+
 ## 0.8.0
 
 Agents split work between them, and a calmer main view. Update every device
