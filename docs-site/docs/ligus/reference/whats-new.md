@@ -6,8 +6,9 @@ Full release notes are on the
 
 ## 0.8.1
 
-A fix for automatic assignment. Update the desktop app; nothing changes on
-`ligus serve` or workers.
+Fixes for automatic assignment, agents that know Ligus's settings, and a
+quicker "is thinking". Update the desktop app, and `ligus serve` and workers
+for their agents' settings knowledge.
 
 ### Fixed
 
@@ -19,6 +20,11 @@ A fix for automatic assignment. Update the desktop app; nothing changes on
 - **A chat stays with the primary between messages.** The agent carrying a
   chat keeps it, and that now includes the primary, so a follow-up isn't
   handed to another agent mid-conversation.
+- **Agents know where Ligus's settings are.** Asked how to change something,
+  an agent names the place (Settings → Guards, Settings → Tools & MCP, …),
+  including where web search comes from, instead of guessing.
+- **"is thinking" clears when the reply arrives** from an agent on another
+  device or a box, instead of about 40 seconds later.
 
 ## 0.8.0
 
