@@ -1669,6 +1669,12 @@ async fn sync_loop(shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
         let wait = match crate::sync_round(&mut engine, &mut store).await {
             Ok((_, pulled)) => {
                 fails = 0;
+                // Replies whose completion couldn't be written when their
+                // turn ended (a storage error): completed now.
+                let finished = shared.lock().finish_deferred_completions();
+                if finished > 0 {
+                    eprintln!("serve: completed {finished} reply(s) whose completion failed earlier");
+                }
                 // Writes refused by the relay (workspace full, organisation
                 // quota, full relay, a client quota) or a truncated room:
                 // the round worked, but the health says why writes wait.
