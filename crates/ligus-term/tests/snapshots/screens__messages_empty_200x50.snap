@@ -1,0 +1,54 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA] [DS]• Northwind API · owner │ Chats  Workflows  Proposals  Agents  Hosts  Memory  People  Notifications 1  Settings
+┏ Chats ━━━━━━━━━━━━━━━━━━━━━━━┓╭ Fix flaky checkout test ┏ Messages · esc closes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓─────────────────╮╭ This chat ───────────────────────────╮
+┃  ◆ Fix flaky checkout … 12m  ┃│             Ada  40m    ┃No messages yet                                                                   ┃                 ││Proposals                             │
+┃  ◆ Migrate auth to pas… 50m  ┃│               The checko┃                                                                                  ┃                 ││◆ Inject the clock into checkout … 1/2│
+┃  Weekly release notes    1d  ┃│                         ┃                                                                                  ┃                 ││◆ Sign-off: inject a fake clock 0/1   │
+┃                              ┃│             @coder  via ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│               Yes. The p┃                                                                                  ┃                 ││Runs                                  │
+┃                              ┃│                         ┃                                                                                  ┃                 ││· Implement, review, sh… awaiting-gate│
+┃                              ┃│               ✓ Ada answ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│               ◆ proposal┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│             Ada  12m    ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│               @Mike can ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│             ▸ coder asks┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                 1 Postgr┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                 coder de┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│               coder asks┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                 Allow on┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                 │ cargo ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                 in /srv/┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                 coder de┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                 Next, af┃                                                                                  ┃                 ││                                      │
+┃                              ┃│               ◆ proposal┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃│                         ┃                                                                                  ┃                 ││                                      │
+┃                              ┃╰─────────────────────────┃                                                                                  ┃─────────────────╯│                                      │
+┃                              ┃                          ┃                                                                                  ┃                  │                                      │
+┃                              ┃╭ Message the room ───────┃                                                                                  ┃─────────────────╮│                                      │
+┃                              ┃│i to write · @ mentions a┃                                                                                  ┃                 ││                                      │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰─────────────────────────┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛─────────────────╯╰──────────────────────────────────────╯
+↑↓ scroll  g/G newest/oldest  esc close                                                                                                                                  peer to peer · 1 running · demo

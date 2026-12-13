@@ -1,0 +1,54 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA] [DS]• Northwind API · owner │ Chats  Workflows  Proposals  Agents  Hosts  Memory  People  Notifications 1  Settings
+┏ Settings ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃You                                                                                                                                                                                                   ┃
+┃  Name            Mike                                                                                                                                                                                ┃
+┃  Safety code     4821 0937 5512                                                                                                                                                                      ┃
+┃  This terminal is its own member · D link to my devices                                                                                                                                              ┃
+┃                                                                                                                                                                                                      ┃
+┃Notifications and agents                                                                                                                                                                              ┃
+┃ [x] Notify me when I'm @mentioned or needed                                                                                                                                                          ┃
+┃ [ ] Let agents edit files and run commands  on this device's hosts                                                                                                                                   ┃
+┃                                                                                                                                                                                                      ┃
+┃This device                                                                                                                                                                                           ┃
+┃  Device          lt on this terminal                                                                                                                                                                 ┃
+┃  Data dir        ~/.ligus-term                                                                                                                                                                       ┃
+┃  Secret store    none (demo)                                                                                                                                                                         ┃
+┃  Backend         demo                                                                                                                                                                                ┃
+┃  Sync            no relay: peer to peer, or this device only                                                                                                                                         ┃
+┃                                                                                                                                                                                                      ┃
+┃Appearance and keys                                                                                                                                                                                   ┃
+┃ Theme       Pollen   this session                                                                                                                                                                    ┃
+┃ Appearance  auto (dark)                                                                                                                                                                              ┃
+┃  Config file     ~/.config/ligus-term/config.toml                                                                                                                                                    ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┃                                                                                                                                                                                                      ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+enter toggle  : commands  ? help                                                                                                                                         peer to peer · 1 running · demo

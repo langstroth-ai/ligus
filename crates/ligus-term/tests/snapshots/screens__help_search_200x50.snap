@@ -1,0 +1,54 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA] [DS]• Northwind API · owner │ Chats  Workflows  Proposals  Agents  Hosts  Memory  People  Notifications 1  Settings
+┏ Proposals ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓╭ Inject t┏ Help · / search · esc closes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓─────────────────────────────────────────────────────────────╮
+┃Inject the clock into checkout …  open 1/2 · 37m  ┃│open  by ┃/ reject  enter keep · esc clear                                          ┃                                                             │
+┃Export orders to CSV           approved 2/2 · 1d  ┃│✓ Ada app┃Proposals  here                                                           ┃                                                             │
+┃Bump the order schema version   applied 2/2 · 2d  ┃╰─────────┃  R                        Reject (asks first)                            ┃─────────────────────────────────────────────────────────────╯
+┃Sign-off: inject a fake clock      open 0/1 · 4m  ┃╭ Diff · 2┃                                                                          ┃─────────────────────────────────────────────────────────────╮
+┃Workflow: Dependency audit befo…  open 0/1 · 20m  ┃│▌src/chec┃Workflows                                                                 ┃                                                             │
+┃                                                  ┃│@@ -12,7 ┃  R                        Reject the run's waiting gate (asks first)     ┃                                                             │
+┃                                                  ┃│     pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│     pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│-    pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│+    /// ┃                                                                          ┃                                                             │
+┃                                                  ┃│+    pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│+    pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│     pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│ }       ┃                                                                          ┃                                                             │
+┃                                                  ┃│@@ -40,9 ┃                                                                          ┃                                                             │
+┃                                                  ┃│     pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│-        ┃                                                                          ┃                                                             │
+┃                                                  ┃│-    }   ┃                                                                          ┃                                                             │
+┃                                                  ┃│+        ┃                                                                          ┃                                                             │
+┃                                                  ┃│+        ┃                                                                          ┃                                                             │
+┃                                                  ┃│+    }   ┃                                                                          ┃                                                             │
+┃                                                  ┃│+        ┃                                                                          ┃                                                             │
+┃                                                  ┃│+    pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│     pub ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│▌tests/ch┃                                                                          ┃                                                             │
+┃                                                  ┃│@@ -0,0 +┃                                                                          ┃                                                             │
+┃                                                  ┃│+use nort┃                                                                          ┃                                                             │
+┃                                                  ┃│+        ┃                                                                          ┃                                                             │
+┃                                                  ┃│+#[test] ┃                                                                          ┃                                                             │
+┃                                                  ┃│+fn expir┃                                                                          ┃                                                             │
+┃                                                  ┃│+    let ┃                                                                          ┃                                                             │
+┃                                                  ┃│+    asse┃                                                                          ┃                                                             │
+┃                                                  ┃│+}       ┃                                                                          ┃                                                             │
+┃                                                  ┃│+        ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┃                                                  ┃│         ┃                                                                          ┃                                                             │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰─────────┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛─────────────────────────────────────────────────────────────╯
+type to search  ↑↓ scroll  enter keep  esc clear                                                                                                                         peer to peer · 1 running · demo

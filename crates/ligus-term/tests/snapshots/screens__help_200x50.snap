@@ -1,0 +1,54 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA] [DS]• Northwind API · owner │ Chats  Workflows  Proposals  Agents  Hosts  Memory  People  Notifications 1  Settings
+┏ Chats ━━━━━━━━━━━━━━━━━━━━━━━┓╭ Fix flaky checkout test ────┏ Help · 1-46 of 129 · / search · esc closes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓─────────────────────╮╭ This chat ───────────────────────────╮
+┃  ◆ Fix flaky checkout … 12m  ┃│             Ada  40m        ┃Each chat is a room with people and agents. @ mentions an agent or a      ┃                     ││Proposals                             │
+┃  ◆ Migrate auth to pas… 50m  ┃│               The checkout t┃person; enter on a chat opens it and puts you in the composer.            ┃                     ││◆ Inject the clock into checkout … 1/2│
+┃  Weekly release notes    1d  ┃│                             ┃                                                                          ┃                     ││◆ Sign-off: inject a fake clock 0/1   │
+┃                              ┃│             @coder  via clau┃. opens a row's actions · / searches · rebind keys in the config file     ┃                     ││                                      │
+┃                              ┃│               Yes. The payme┃                                                                          ┃                     ││Runs                                  │
+┃                              ┃│                             ┃Chats  here                                                               ┃                     ││· Implement, review, sh… awaiting-gate│
+┃                              ┃│               ✓ Ada answered┃  i                        Write a message                                ┃                     ││                                      │
+┃                              ┃│               ◆ proposal “In┃  N                        New chat                                       ┃                     ││                                      │
+┃                              ┃│                             ┃  D                        The whole transcript in $PAGER (or your termina┃                     ││                                      │
+┃                              ┃│             Ada  12m        ┃  o                        Show or hide what tool calls returned          ┃                     ││                                      │
+┃                              ┃│               @Mike can you ┃  r                        Choose this chat's repo (or a new scratch repo)┃                     ││                                      │
+┃                              ┃│                             ┃  K                        Keep this chat's scratch repo as a repo        ┃                     ││                                      │
+┃                              ┃│             ▸ coder asks you┃  L                        Lock this chat down                            ┃                     ││                                      │
+┃                              ┃│                 1 Postgres  ┃  T                        Run here this time: your waiting turn, on this ┃                     ││                                      │
+┃                              ┃│                 coder decide┃  U                        Clear the lockdown                             ┃                     ││                                      │
+┃                              ┃│                             ┃                                                                          ┃                     ││                                      │
+┃                              ┃│               coder asks you┃Lists  here                                                               ┃                     ││                                      │
+┃                              ┃│                 Allow once l┃  ↑, k                     Up                                             ┃                     ││                                      │
+┃                              ┃│                 │ cargo test┃  ↓, j                     Down                                           ┃                     ││                                      │
+┃                              ┃│                 in /srv/nort┃  pgup, ctrl-u             Page up                                        ┃                     ││                                      │
+┃                              ┃│                 coder descri┃  pgdn, ctrl-d             Page down                                      ┃                     ││                                      │
+┃                              ┃│                 Next, after ┃  home, g                  First                                          ┃                     ││                                      │
+┃                              ┃│               ◆ proposal “Si┃  end, G                   Last                                           ┃                     ││                                      │
+┃                              ┃│                             ┃  enter, l, →              Open (the row's main action)                   ┃                     ││                                      │
+┃                              ┃│                             ┃  ., shift-f10             Actions for this row and this view (destructive┃                     ││                                      │
+┃                              ┃│                             ┃  /                        Find in this list (as you type; ↑↓ next match) ┃                     ││                                      │
+┃                              ┃│                             ┃                                                                          ┃                     ││                                      │
+┃                              ┃│                             ┃Anywhere                                                                  ┃                     ││                                      │
+┃                              ┃│                             ┃  ctrl-c, q                Quit (asks first while work runs here)         ┃                     ││                                      │
+┃                              ┃│                             ┃  ?, f1                    Show or hide this help                         ┃                     ││                                      │
+┃                              ┃│                             ┃  :, ctrl-p, ctrl-k        Command palette: every action, view, chat, prop┃                     ││                                      │
+┃                              ┃│                             ┃  unbound                  Switch the theme (this session)                ┃                     ││                                      │
+┃                              ┃│                             ┃  unbound                  Switch light or dark (this session)            ┃                     ││                                      │
+┃                              ┃│                             ┃  space                    Show the keys you can press here (any key then ┃                     ││                                      │
+┃                              ┃│                             ┃  !                        This session's notices and errors, in full     ┃                     ││                                      │
+┃                              ┃│                             ┃  esc                      Back (to the view you came from) / close       ┃                     ││                                      │
+┃                              ┃│                             ┃  w, ctrl-w                Switch workspace                               ┃                     ││                                      │
+┃                              ┃│                             ┃  +                        Create or join a workspace                     ┃                     ││                                      │
+┃                              ┃│                             ┃  u                        Set up: an agent, a tool, a folder, a box, a ph┃                     ││                                      │
+┃                              ┃│                             ┃  unbound                  Link this computer to my devices               ┃                     ││                                      │
+┃                              ┃│                             ┃  unbound                  Link a device: show a short code your new devic┃                     ││                                      │
+┃                              ┃│                             ┃  unbound                  Approval requests waiting in this workspace (re┃                     ││                                      │
+┃                              ┃╰─────────────────────────────┃  unbound                  Leave this workspace (asks first and says what ┃─────────────────────╯│                                      │
+┃                              ┃                              ┃  c, 1                     Chats                                          ┃                      │                                      │
+┃                              ┃╭ Message the room ───────────┃  f, 2                     Workflows and runs                             ┃─────────────────────╮│                                      │
+┃                              ┃│i to write · @ mentions an ag┃  p, 3                     Proposals                                      ┃                     ││                                      │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰─────────────────────────────┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛─────────────────────╯╰──────────────────────────────────────╯
+/ search  ↑↓ scroll  pgup/pgdn page  g/G top/end  esc close                                                                                                              peer to peer · 1 running · demo

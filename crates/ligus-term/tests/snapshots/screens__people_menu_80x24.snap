@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ People ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃Mike (you)  owner · founder                                                   ┃
+┃Ada         admin                                                             ┃
+┃Lin         contributor                                                       ┃
+┃Sam         viewer                                                            ┃
+┃build box┏ Lin ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓         ┃
+┃         ┃› r        Change role…                                   ┃         ┃
+┃         ┃──────────────────────────────────────────────────────────┃         ┃
+┃         ┃  I        Create an invite                               ┃         ┃
+┃         ┃  B        Admit a box…                                   ┃         ┃
+┃         ┃  unbound  Approval requests…                             ┃         ┃
+┃         ┃  D        Link to my devices…                            ┃         ┃
+┃         ┃──────────────────────────────────────────────────────────┃         ┃
+┃         ┃  X        Remove from the workspace…                     ┃         ┃
+┃         ┃                                                          ┃         ┃
+┃         ┃enter choose · or its key · esc close                     ┃         ┃
+┃         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛         ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+↑↓ select  enter choose  esc close               peer to peer · 1 running · demo
