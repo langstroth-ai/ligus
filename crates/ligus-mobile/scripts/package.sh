@@ -8,7 +8,8 @@
 #               DIR/ligus-mobile-V.aar (+ .sha256)
 #   --host      build this machine's library for JVM tests, plus the test-only
 #               `ligus_mobile_testkit` library, and write
-#               DIR/ligus-mobile-V-jvm-<platform>.zip (+ .sha256)
+#               DIR/ligus-mobile-V-jvm-testkit-<platform>.zip (+ .sha256); the
+#               name says it carries test-only code and never ships in an app
 #   --version   the version in the file names (default: the workspace version)
 #
 # Either way DIR/unpacked/ holds what the Android build consumes:
@@ -18,8 +19,9 @@
 #   jvm-native/<p>/    libligus_mobile and libligus_mobile_testkit for this host (--host)
 #   build-info.properties
 #
-# Archives are written with fixed timestamps and sorted entries, so the same
-# inputs give the same bytes. CARGO_TARGET_DIR is honoured; CARGO_BUILD_JOBS
+# Archives are written with fixed timestamps, sorted entries and no
+# compression (stored), so the same inputs give the same bytes whatever zlib
+# the runner has. CARGO_TARGET_DIR is honoured; CARGO_BUILD_JOBS
 # limits parallelism.
 set -euo pipefail
 
@@ -108,17 +110,18 @@ uniffi=$(sed -n 's/^uniffi = "\(.*\)"/\1/p' "$crate/Cargo.toml")
 rustc=$(rustc --version)
 EOF
 
-# Deterministic zip: sorted entries, fixed time, fixed modes.
+# Deterministic zip: sorted entries, fixed time, fixed modes, stored (DEFLATE
+# output depends on the zlib build, which differs between runner images).
 pack() { # <archive> <entries: archive-path=file ...>
   python3 -I - "$@" <<'PY'
 import sys, zipfile
 archive, pairs = sys.argv[1], sys.argv[2:]
-with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as z:
+with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as z:
     for pair in sorted(pairs):
         name, path = pair.split("=", 1)
         info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))
         info.external_attr = 0o644 << 16
-        info.compress_type = zipfile.ZIP_DEFLATED
+        info.compress_type = zipfile.ZIP_STORED
         with open(path, "rb") as f:
             z.writestr(info, f.read())
 PY
@@ -148,7 +151,7 @@ if [ "$android" = 1 ]; then
 fi
 
 if [ "$host" = 1 ]; then
-  jvm="$out/ligus-mobile-$version-jvm-$platform.zip"
+  jvm="$out/ligus-mobile-$version-jvm-testkit-$platform.zip"
   # shellcheck disable=SC2046
   pack "$jvm" "build-info.properties=$unpacked/build-info.properties" \
     $(entries_under "native/" "$unpacked/jvm-native") $(entries_under "kotlin/testkit/" "$unpacked/kotlin/testkit")

@@ -9,9 +9,13 @@ What exists today:
 
 - `scripts/package.sh` builds the Android AAR (`--android`: arm64-v8a and
   x86_64 through cargo-ndk, plus the Kotlin bindings) and the host libraries
-  for JVM tests (`--host`). Archives have sorted entries and fixed
-  timestamps, so the same inputs give the same bytes, and each file gets a
+  for JVM tests (`--host`, as `ligus-mobile-V-jvm-testkit-<platform>.zip`,
+  which also holds the test-only library). Archives have sorted entries,
+  fixed timestamps and stored (uncompressed) entries, so the same inputs
+  give the same bytes whatever zlib the runner has, and each file gets a
   `.sha256` next to it.
+- `scripts/check-no-testkit.sh` fails if a file carries test-only code;
+  `mobile-core.yml` runs it on the AAR and the production host libraries.
 - `.github/workflows/mobile-core.yml` runs the core's tests and
   `package.sh` on pull requests and pushes that touch the core, and keeps
   the files as workflow artifacts for 14 days. It publishes nothing.
@@ -66,12 +70,17 @@ the usual way.
 4. **Testkit stays out.** The `testkit` feature (a software passkey, the
    loopback tunnel host) is built only into the separate host library for
    JVM and simulator tests, and those archives carry `-testkit` in their
-   names. A check fails the job if `ligus_mobile_testkit`, `SoftPasskey` or
-   `LoopbackHost` appear in the AAR or the XCFramework.
+   names (`ligus-mobile-X.Y.Z-jvm-testkit-<platform>.zip`).
+   `scripts/check-no-testkit.sh` fails the job if any testkit name
+   (`ligus_mobile_testkit`, `SoftPasskey`, `LoopbackHost`, ...) appears in
+   the AAR or the XCFramework; `mobile-core.yml` already runs it on the AAR.
 5. **Reproducibility check.** A second runner of each kind rebuilds the
    same files from the same commit; the job fails unless the SHA-256 of each
    file matches. That's what lets an app owner check a pin without trusting
-   the CI run that made it.
+   the CI run that made it. Both runners use the same pinned image and
+   toolchain (`build-info.properties` records `rustc --version`, so a patch
+   level difference changes the bytes), and the archives are stored, not
+   deflated, so the runner's zlib build doesn't matter.
 6. **Checksums and provenance.** One `SHA256SUMS` over every file, and a
    build provenance attestation (`actions/attest-build-provenance`) per
    file, so `gh attestation verify` ties each file to this repository, the
@@ -87,7 +96,7 @@ the usual way.
 | File | Consumer | Pinned as |
 |---|---|---|
 | `ligus-mobile-X.Y.Z.aar` | Android app (Gradle) | version + SHA-256 in `gradle/verification-metadata.xml`, downloaded by a Gradle task from the release URL |
-| `ligus-mobile-X.Y.Z-jvm-<platform>.zip` | Android JVM tests | version + SHA-256 |
+| `ligus-mobile-X.Y.Z-jvm-testkit-<platform>.zip` | Android JVM tests only (holds the testkit) | version + SHA-256 |
 | `LigusMobile-X.Y.Z.xcframework.zip` | iOS app (private repository) | SwiftPM `binaryTarget(url:checksum:)` |
 | `LigusMobile-X.Y.Z-swift.zip` | iOS app | SHA-256, vendored in its repository |
 

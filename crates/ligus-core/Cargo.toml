@@ -35,7 +35,9 @@ bip39 = { version = "3", default-features = false, features = ["std"] }
 # Wipes the recovery key's seed when it is dropped.
 zeroize = "1"
 # The relay tunnel's shared wire (`tunnel`, docs/relay-tunnel.md): Noise
-# IK/IKpsk1, and the HMACs of push collapse ids and phone enrollment.
+# IK, IKpsk1 (enrollment) and IKpsk2 (sessions under the session PSK,
+# `push::session_psk`), and the HMACs of push collapse ids and phone
+# enrollment.
 snow = "0.10"
 hmac = "0.13"
 # A warning when a hybrid-capable device is handed an X25519-only seal

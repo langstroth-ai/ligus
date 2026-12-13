@@ -665,9 +665,17 @@ pub fn session_message1_payload() -> Vec<u8> {
 }
 
 /// Read message 2's payload in session mode: `{"v":1}` (unknown members ignored).
+/// Refuses when the host refused the session (`"required":true`): no
+/// transport message follows, so the caller must not treat it as open. Prefer
+/// [`read_session_message2`], which also says whether to use the session PSK.
 #[uniffi::export]
 pub fn check_session_message2(payload: Vec<u8>) -> CoreResult<()> {
-    read_session_message2(payload).map(|_| ())
+    if read_session_message2(payload)?.psk2_required {
+        return Err(CoreError::refused(
+            "the host requires the session key; reconnect with it",
+        ));
+    }
+    Ok(())
 }
 
 /// What the host said about the session PSK in message 2 of a session.
@@ -1303,6 +1311,11 @@ mod tests {
         assert!(read(r#"{"v":2,"psk2":true}"#).is_err());
         assert!(read("not json").is_err());
         assert!(check_session_message2(br#"{"v":1,"psk2":true}"#.to_vec()).is_ok());
+        assert!(check_session_message2(br#"{"v":1}"#.to_vec()).is_ok());
+        assert!(
+            check_session_message2(br#"{"v":1,"psk2":true,"required":true}"#.to_vec()).is_err()
+        );
+        assert!(check_session_message2(br#"{"v":2}"#.to_vec()).is_err());
     }
 
     /// The whole phone side against the host's responder in process: an
