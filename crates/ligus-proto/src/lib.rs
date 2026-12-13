@@ -930,6 +930,59 @@ impl ChatActivityEvent {
     pub const EVENT: &'static str = "chat://activity";
 }
 
+/// What part of the app a stored change touches, so a view refetches only
+/// what it shows. `other` is an event this build doesn't classify (a newer
+/// peer's kind, or a change feed that fell behind): treat it as "anything".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub enum ChangeKind {
+    /// A chat's transcript: messages, their bodies, reactions, attachments.
+    Messages,
+    /// Turn state: claims, hand-offs, streaming progress, stop requests.
+    Turns,
+    /// Agent questions and their answers.
+    Asks,
+    /// Proposals, their votes, sets and applies.
+    Proposals,
+    /// Chat metadata and the chat list: titles, archive, channels, repo,
+    /// runtime, lockdown.
+    Chats,
+    /// Who is in the workspace: members, agents, devices, keys, profiles.
+    Roster,
+    /// Workspace settings: runtimes, hosts, repos, rules, sandbox, policies.
+    Config,
+    /// Workspace memory and task state.
+    Memory,
+    /// Workflow definitions and runs.
+    Runs,
+    /// Not classified: refetch as for a bare `workspace://synced`.
+    Other,
+}
+
+/// Pushed as `workspace://changed` when events land in the store, from this
+/// device (`origin` "local") or from a relay or peer (`origin` "synced").
+/// Additive next to `workspace://synced`, which still fires as before: a
+/// view that only knows that event keeps working.
+///
+/// `sessionIds` names the chats whose own logs changed; a workspace-wide
+/// change (the roster, settings, channels) names none. `kinds` is never
+/// empty and is sorted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct WorkspaceChangedEvent {
+    pub kinds: Vec<ChangeKind>,
+    pub session_ids: Vec<String>,
+    /// "local" | "synced"
+    pub origin: String,
+}
+
+impl WorkspaceChangedEvent {
+    /// The Tauri event name the frontend listens on.
+    pub const EVENT: &'static str = "workspace://changed";
+}
+
 /// One stage of a workflow definition, flattened for the wire: `kind` is
 /// "agent" | "gate" and only that kind's optionals are populated.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1237,6 +1290,8 @@ mod tests {
         ChatSessionDto::export_all(&cfg).unwrap();
         ChatStreamEvent::export_all(&cfg).unwrap();
         ChatActivityEvent::export_all(&cfg).unwrap();
+        ChangeKind::export_all(&cfg).unwrap();
+        WorkspaceChangedEvent::export_all(&cfg).unwrap();
         GitFileDiffDto::export_all(&cfg).unwrap();
         FsEntryDto::export_all(&cfg).unwrap();
         AppSettingsDto::export_all(&cfg).unwrap();

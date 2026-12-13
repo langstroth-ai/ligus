@@ -39,7 +39,7 @@ pub use computer_link::LinkPreview;
 mod device_privacy;
 pub use device_privacy::{DeviceStanding, PartlyRevoked};
 pub use leave::{leave_consequence, LeaveCheck, LEAVE_CONSEQUENCE, NOT_REVOKING};
-pub use changes::{ChangeFeed, ChangeOrigin, ChatChange, CHANGE_FEED_CAPACITY};
+pub use changes::{change_kinds, coalesce_changes, ChangeFeed, ChangeOrigin, ChatChange, ScopedChange, CHANGE_FEED_CAPACITY};
 mod facts;
 mod guards;
 mod identity;
