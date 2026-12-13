@@ -70,7 +70,16 @@ export function TurnRouteRow({
 /// How a finished reply ended, when it didn't post normally: one muted line
 /// ("Canceled", "Failed"). A posted reply shows nothing extra; which model
 /// answered rides the reply's own provenance.
-export function ReplyOutcomeLine({ outcome }: { outcome: ReplyOutcomeDto | null | undefined }) {
+export function ReplyOutcomeLine({ outcome, interrupted }: { outcome: ReplyOutcomeDto | null | undefined; interrupted?: boolean }) {
+  // A reply whose device went silent mid-stream for longer than a turn may
+  // last: it stopped somewhere we can't see, so it isn't shown as live.
+  if (interrupted) {
+    return (
+      <div role="note" data-outcome="interrupted" className="py-0.5 pl-11 text-xs text-ink-soft">
+        Interrupted · nothing more came from the device that was writing it
+      </div>
+    );
+  }
   if (!outcome || outcome.status === "ok") return null;
   const label = outcome.status === "canceled" ? "Canceled" : "Failed";
   const where = [outcome.model, outcome.host].filter(Boolean).join(" on ");

@@ -1511,7 +1511,7 @@ export function ChatView({
                   }}
                   />
                   {m.role === "user" && m.route && <TurnRouteRow sessionId={sessionId} messageId={m.id} route={m.route} />}
-                  {(m.role === "assistant" || m.role === "agent") && <ReplyOutcomeLine outcome={m.outcome} />}
+                  {(m.role === "assistant" || m.role === "agent") && <ReplyOutcomeLine outcome={m.outcome} interrupted={m.interrupted} />}
                   {routedIds.has(m.id) && (
                     <div role="note" className="py-0.5 pl-11 text-xs text-ink-soft" data-testid="routed-reply">
                       Picked automatically · you didn't name anyone

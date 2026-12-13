@@ -8730,7 +8730,7 @@ fn owns_responder(local_actor_id: &str, responder: &Responder) -> bool {
 #[allow(unused_imports)]
 use ligus_runtime::turn_dispatch::{
     deferred_turn_unanswered, dispatch_target, host_binding, human_member_count, runs_here_linked, synced_user_triggers,
-    turn_runs_here, turn_still_open, user_turn_answered, DispatchTarget, HostBinding, DEFERRED_CLAIM_TIMEOUT,
+    turn_runs_here, turn_still_open_for, user_turn_answered, DispatchTarget, HostBinding, DEFERRED_CLAIM_TIMEOUT,
 };
 
 /// Whether the host `host_id` beat recently on the relay's presence channel
@@ -10686,7 +10686,9 @@ async fn run_dispatch_watch(
         let Some(session) = svc.load_in(workspace_id, session_id).map_err(map_err)? else {
             return Ok(());
         };
-        if !turn_still_open(&session, trigger_id) {
+        // Only this agent's answer closes its turn: another agent
+        // answering the same message doesn't.
+        if !turn_still_open_for(&session, trigger_id, agent) {
             return Ok(());
         }
         let Some(trigger) = session.messages.iter().find(|m| m.id == trigger_id) else {
