@@ -432,9 +432,15 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     let trigger = input.reply_to.and_then(|id| input.session.messages.iter().find(|m| m.id == id).cloned());
     let decision = trigger.as_ref().and_then(|t| input.session.flow.route_decisions.get(&t.id).cloned());
     let seen = Seen::default();
+    // The turn's stop signal, shared with the guard: it names the reply
+    // placeholder once one is begun, and says whether a Stop dropped it.
+    let mut input = input;
+    let abandoned = Abandoned { host, chat_id, workspace_id, stop: input.stop.get_or_insert_with(StopSignal::new).clone(), armed: true };
     // On the heap: the turn's future is large, and a host may poll it on a
     // small stack (a current-thread runtime's thread).
     let result = Box::pin(run_turn(host, input, &seen)).await;
+    // Every way `run_turn` returns has completed its placeholder.
+    abandoned.disarm();
     if host.tags_turns() {
         let (message_id, error, proposals) = match &result {
             Ok(o) => (Some(o.message_id), None, o.proposal.into_iter().collect()),
@@ -464,6 +470,54 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
         }
     }
     result
+}
+
+/// The reply text of a turn dropped before it finished (not stopped).
+pub const ABANDONED: &str = "the turn was abandoned before it finished (it timed out or crashed)";
+
+/// Completes a begun reply placeholder when the turn's future is dropped
+/// before one of its terminal arms ran (a host's Stop `select!`, its
+/// whole-turn timeout, a panic), so the reply never stays "generating" and
+/// the UI hears the turn end. Canceled when the turn was stopped, else
+/// Failed. Disarmed once `run_turn` returns.
+struct Abandoned<'a, H: TurnHost> {
+    host: &'a H,
+    chat_id: Uuid,
+    workspace_id: Uuid,
+    stop: StopSignal,
+    armed: bool,
+}
+
+impl<H: TurnHost> Abandoned<'_, H> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl<H: TurnHost> Drop for Abandoned<'_, H> {
+    fn drop(&mut self) {
+        let Some(mid) = self.stop.message_id().filter(|_| self.armed) else { return };
+        let stopped = self.stop.is_stopped();
+        let mut svc = locked(self.host);
+        let streaming = svc.load_in(self.workspace_id, self.chat_id).ok().flatten().is_some_and(|c| c.messages.iter().any(|m| m.id == mid && m.is_streaming));
+        if !streaming {
+            return;
+        }
+        tracing::warn!(target: "dispatch", message = %mid, stopped, "turn dropped before it finished; completing its reply");
+        let (body, status) = if stopped {
+            (String::new(), ligus_core::outcome::ReplyStatus::Canceled)
+        } else {
+            (format!("[error] {ABANDONED}"), ligus_core::outcome::ReplyStatus::Failed)
+        };
+        let _ = svc.complete_assistant_message_as(self.chat_id, self.workspace_id, mid, body, status);
+        drop(svc);
+        self.host.changed();
+        if stopped {
+            self.host.phase(mid, Phase::Completed, "");
+        } else {
+            self.host.phase(mid, Phase::Error, ABANDONED);
+        }
+    }
 }
 
 /// What the engine saw of a turn, for its tag.
@@ -700,6 +754,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     if placeholder_fenced(&locked(host), chat_id, mid) {
         let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
         host.changed();
+        host.phase(mid, Phase::Completed, "");
         return Err(fail(TURN_FENCED.into()));
     }
 

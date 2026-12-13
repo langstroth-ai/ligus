@@ -423,6 +423,41 @@ async fn the_stop_signal_cancels_a_running_turn() {
     assert_eq!(*w.host.phases.lock().unwrap(), vec![Phase::Completed]);
 }
 
+/// A host that drops the turn's future mid-stream (its Stop `select!`, its
+/// whole-turn timeout) still gets the reply completed and a terminal phase:
+/// Canceled when the turn was stopped, Failed when it was just dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_dropped_mid_stream_completes_its_reply() {
+    use ligus_core::outcome::ReplyStatus;
+    let (endpoint, _model) = spawn_model(vec![vec![HANG.to_string()]]).await;
+    let reply_of = |w: &World| load(w).messages.into_iter().find(|m| matches!(m.role, ligus_core::MessageRole::Assistant | ligus_core::MessageRole::Agent)).expect("the placeholder was begun");
+
+    // Stopped: the host's select wins against the turn.
+    let w = world(Vec::new());
+    let stop = StopSignal::new();
+    let mut i = input(&w, runtime(&endpoint), false, Arc::new(Recording::default()));
+    i.stop = Some(stop.clone());
+    tokio::select! {
+        biased;
+        _ = async { tokio::time::sleep(Duration::from_millis(1500)).await; stop.stop(); } => {}
+        _ = run(&w.host, i) => panic!("the turn hangs"),
+    }
+    let reply = reply_of(&w);
+    assert!(!reply.is_streaming, "{reply:?}");
+    assert_eq!(reply.outcome.as_ref().map(|o| o.status), Some(ReplyStatus::Canceled), "{reply:?}");
+    assert_eq!(*w.host.phases.lock().unwrap(), vec![Phase::Completed]);
+
+    // Dropped by a timeout: failed, with an error phase.
+    let w = world(Vec::new());
+    let i = input(&w, runtime(&endpoint), false, Arc::new(Recording::default()));
+    assert!(tokio::time::timeout(Duration::from_millis(1500), run(&w.host, i)).await.is_err(), "the turn hangs");
+    let reply = reply_of(&w);
+    assert!(!reply.is_streaming, "{reply:?}");
+    assert_eq!(reply.outcome.as_ref().map(|o| o.status), Some(ReplyStatus::Failed), "{reply:?}");
+    assert!(reply.body.contains(ABANDONED), "{reply:?}");
+    assert_eq!(*w.host.phases.lock().unwrap(), vec![Phase::Error]);
+}
+
 /// A Stop pressed before the turn waits on it (here: during the repo gate)
 /// is not lost: the turn never asks the model, and its placeholder is
 /// completed empty.

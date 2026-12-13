@@ -9977,8 +9977,17 @@ async fn run_prepared_turn_inner(
         Err(reason) => {
             let note = format!("{} did not run: {reason}", responder.author);
             let mut svc = state.service.lock().unwrap();
-            if let Ok(mid) = svc.begin_assistant_message(session_id, workspace_id, &responder.author, &responder.runtime_id, responder.agent_id, reply_to) {
+            let failed = svc.begin_assistant_message(session_id, workspace_id, &responder.author, &responder.runtime_id, responder.agent_id, reply_to).ok();
+            if let Some(mid) = failed {
                 let _ = svc.complete_assistant_message_as(session_id, workspace_id, mid, &note, ligus_core::outcome::ReplyStatus::Failed);
+            }
+            drop(svc);
+            // The UI hears the turn end, like any engine failure.
+            if let Some(mid) = failed {
+                let _ = app.emit(
+                    ligus_proto::ChatStreamEvent::EVENT,
+                    ligus_proto::ChatStreamEvent { session_id: session_id.to_string(), message_id: mid.to_string(), phase: "error".into(), text: note.clone() },
+                );
             }
             return Err(note);
         }
