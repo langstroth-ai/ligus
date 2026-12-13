@@ -127,7 +127,6 @@ impl Bounds {
         self.missing
     }
 
-
     /// One pass in canonical order (a head is always one lamport below its
     /// event, so it is judged first). Returns the events whose head is
     /// missing, with that head.

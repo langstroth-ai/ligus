@@ -2933,10 +2933,12 @@ impl ChatFold {
         self.resume.is_some()
     }
 
-    /// The fold [`fold`] makes of a chat log, kept running; `None` when the
-    /// log is one an extension can't continue (a config log, one with
-    /// device certificates, whose readers read every event in advance, one
-    /// waiting on a missing head) or has no chat.
+    /// The fold [`fold`] makes of a chat log, kept running when an extension
+    /// can continue it (not while the log waits on a missing head, or once
+    /// the pass can't be extended); the fold alone otherwise, never folded
+    /// twice. `None`, before any work, for a log [`project_authorized`]
+    /// folds some other way: a config log, or one with device certificates
+    /// (whose readers read every event in advance).
     fn resumable(
         envelopes: &[SessionEventEnvelope],
         trusted_founder: Option<&str>,
@@ -2951,9 +2953,6 @@ impl ChatFold {
         }
         // As `fold_copies`.
         let bounds = crate::lamport::Bounds::of(envelopes);
-        if bounds.waits_on_a_head() {
-            return None;
-        }
         let real: std::borrow::Cow<'_, [SessionEventEnvelope]> = if envelopes.iter().any(crate::lamport::is_witness) {
             std::borrow::Cow::Owned(envelopes.iter().filter(|e| !crate::lamport::is_witness(e)).cloned().collect())
         } else {
@@ -2972,11 +2971,14 @@ impl ChatFold {
         }
         let none = std::collections::BTreeSet::new();
         let left_out = LeftOut { cut: &none, bounds: &bounds, copies: &resolved.copies };
-        let mut run = fold_pass_run(&resolved.kept, trusted_founder, trusted_workspace, workspace, None, None, left_out)?;
-        if !run.extensible() {
-            return None;
-        }
+        let Some(mut run) = fold_pass_run(&resolved.kept, trusted_founder, trusted_workspace, workspace, None, None, left_out) else {
+            return Some(Self { session: None, resume: None });
+        };
+        let extensible = run.extensible() && !bounds.waits_on_a_head();
         finish_pass(&mut run.session, run.tracker.state.rules, workspace);
+        if !extensible {
+            return Some(Self { session: Some(std::sync::Arc::new(run.session)), resume: None });
+        }
         let mut named = std::collections::HashSet::new();
         for e in envelopes {
             if let Some(s) = e.actor_stamp.as_ref() {

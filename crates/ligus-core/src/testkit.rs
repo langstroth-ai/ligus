@@ -330,6 +330,20 @@ impl ChatWriter {
     /// hadn't seen the newest events yet: a concurrent event). The writer's
     /// head moves to it only if it sorts after the head.
     pub fn draft_after(&mut self, w: &SignedWorld, by: &str, payload: SessionEvent, log_head: Option<CfgFrontier>) -> SessionEventEnvelope {
+        self.draft_edited(w, by, payload, log_head, |_| {})
+    }
+
+    /// [`ChatWriter::draft_after`], with `edit` applied to the stamped
+    /// envelope before it is signed: a forged id, chain link, head or
+    /// lamport, signed for real by `by`.
+    pub fn draft_edited(
+        &mut self,
+        w: &SignedWorld,
+        by: &str,
+        payload: SessionEvent,
+        log_head: Option<CfgFrontier>,
+        edit: impl FnOnce(&mut SessionEventEnvelope),
+    ) -> SessionEventEnvelope {
         self.seq += 1;
         let p = &w.people[by];
         let mut env = SessionEventEnvelope::new(self.chat, w.wid, self.seq, payload);
@@ -347,6 +361,7 @@ impl ChatWriter {
             log_head: None,
         });
         crate::lamport::stamp_next(&mut env, log_head);
+        edit(&mut env);
         sign_envelope(&mut env, p.device_id, &p.device);
         self.prev.insert(p.device_id, env.event_id);
         let key = CfgFrontier { lamport: env.lamport, event_id: env.event_id };

@@ -4,7 +4,7 @@
 //! config log in its own order) and however the loads fall between them.
 
 use ligus_core::testkit::{ChatWriter, SignedWorld};
-use ligus_core::{project_authorized, ChatMessage, MessageRole, SessionEvent, SessionEventEnvelope, WorkspaceAuthz, WorkspaceRole};
+use ligus_core::{project_authorized, CfgFrontier, ChatMessage, MessageRole, SessionEvent, SessionEventEnvelope, WorkspaceAuthz, WorkspaceRole};
 use ligus_runtime::event_store::EventStore;
 use proptest::prelude::*;
 use uuid::Uuid;
@@ -20,8 +20,53 @@ fn written(ops: &[(u8, u8)]) -> (SignedWorld, Uuid, Vec<SessionEventEnvelope>) {
     let mut log = w.chats[&chat].clone();
     let mut wr = ChatWriter::new(&w, chat);
     let mut messages: Vec<Uuid> = Vec::new();
+    // Ids a held event named as its chain link before they exist.
+    let mut forward: Vec<Uuid> = Vec::new();
     for (i, &(kind, who)) in ops.iter().enumerate() {
         let by = PEOPLE[who as usize % PEOPLE.len()];
+        let title = SessionEvent::SessionTitleChanged { title: format!("t{i}") };
+        let head = wr.head;
+        match kind % 10 {
+            6 => {
+                // A chain link naming an id that only arrives later.
+                let x = Uuid::new_v4();
+                forward.push(x);
+                log.push(wr.draft_edited(&w, by, title, head, |e| {
+                    if let Some(s) = e.actor_stamp.as_mut() {
+                        s.prev = Some(x);
+                    }
+                }));
+                continue;
+            }
+            7 => {
+                // The id named earlier, at the newest head; or, with none
+                // named, a head past what is held.
+                log.push(match forward.pop() {
+                    Some(x) => wr.draft_edited(&w, by, title, head, |e| e.event_id = x),
+                    None => {
+                        let lamport = head.map_or(0, |h| h.lamport) + 2;
+                        wr.draft_after(&w, by, title, Some(CfgFrontier { lamport, event_id: Uuid::new_v4() }))
+                    }
+                });
+                continue;
+            }
+            8 => {
+                // An event this device refused: only its lamport witness.
+                let e = wr.draft(&w, by, title);
+                log.push(ligus_core::lamport::inert_witness(&e));
+                continue;
+            }
+            9 => {
+                // Another copy of a held id, at the newest head (its own
+                // signer's: an equivocation, or another's).
+                let orig = log[i % log.len()].clone();
+                if !ligus_core::lamport::is_witness(&orig) {
+                    log.push(wr.draft_edited(&w, by, title, head, |e| e.event_id = orig.event_id));
+                }
+                continue;
+            }
+            _ => {}
+        }
         let payload = match kind % 6 {
             1 if !messages.is_empty() => SessionEvent::MessageChunkReceived { message_id: messages[i % messages.len()], chunk: format!("c{i}") },
             2 if !messages.is_empty() => {
@@ -46,6 +91,10 @@ fn written(ops: &[(u8, u8)]) -> (SignedWorld, Uuid, Vec<SessionEventEnvelope>) {
         };
         log.push(wr.draft(&w, by, payload));
     }
+    for x in forward {
+        let head = wr.head;
+        log.push(wr.draft_edited(&w, "ana", SessionEvent::SessionTitleChanged { title: "named".into() }, head, |e| e.event_id = x));
+    }
     (w, chat, log)
 }
 
@@ -68,7 +117,11 @@ fn check(w: &SignedWorld, chat: Uuid, events: &[SessionEventEnvelope], every: us
     let mut store = EventStore::open_in_memory().unwrap();
     let mut held: Vec<SessionEventEnvelope> = Vec::new();
     for (i, e) in events.iter().enumerate() {
-        store.ingest(e).unwrap();
+        if ligus_core::lamport::is_witness(e) {
+            store.note_lamport_witness(e).unwrap();
+        } else {
+            store.ingest(e).unwrap();
+        }
         if e.session_id == chat {
             held.push(e.clone());
         }
@@ -81,8 +134,12 @@ fn check(w: &SignedWorld, chat: Uuid, events: &[SessionEventEnvelope], every: us
         let want = project_authorized(&held, None, None, ws);
         let (g, wv) = (serde_json::to_value(&got).unwrap(), serde_json::to_value(&want).unwrap());
         assert_eq!(g, wv, "after {} events", i + 1);
+        // The fold state no reader serializes too (authorization facts,
+        // attachments, transcript order, each message's signer and post
+        // position): what later writes are judged with.
+        assert!(got == want, "fold state differs after {} events", i + 1);
         let shared = store.load_session_shared(w.wid, chat, None, None, ws).unwrap();
-        assert_eq!(serde_json::to_value(shared.as_deref()).unwrap(), serde_json::to_value(&want).unwrap());
+        assert!(shared.as_deref() == want.as_ref(), "shared fold state differs after {} events", i + 1);
     }
 }
 
@@ -94,11 +151,78 @@ fn a_streamed_reply_loads_alike_after_every_chunk() {
     check(&w, chat, &events, 1);
 }
 
+/// A store holding `log` and `w`'s config log, the chat loaded once; then
+/// `then` stored (a witness noted as one) and the chat loaded again: equal
+/// to the whole fold of all of it.
+fn loads_alike_after(w: &SignedWorld, chat: Uuid, log: &[SessionEventEnvelope], then: &[SessionEventEnvelope]) {
+    let mut store = EventStore::open_in_memory().unwrap();
+    let store_it = |store: &mut EventStore, e: &SessionEventEnvelope| {
+        if ligus_core::lamport::is_witness(e) {
+            store.note_lamport_witness(e).unwrap();
+        } else {
+            store.ingest(e).unwrap();
+        }
+    };
+    for e in w.cfg.iter().chain(log) {
+        store_it(&mut store, e);
+    }
+    let (_, t) = store.load_config(w.wid, None, None).unwrap();
+    let ws = WorkspaceAuthz::Timeline(&t);
+    let before = store.load_session_shared(w.wid, chat, None, None, ws).unwrap();
+    assert!(before.as_deref() == project_authorized(log, None, None, ws).as_ref());
+    for e in then {
+        store_it(&mut store, e);
+    }
+    let all: Vec<SessionEventEnvelope> = log.iter().chain(then).cloned().collect();
+    let want = project_authorized(&all, None, None, ws);
+    assert!(want.as_ref() != before.as_deref(), "what was stored changes the chat");
+    let got = store.load_session_shared(w.wid, chat, None, None, ws).unwrap();
+    assert!(got.as_deref() == want.as_ref(), "the load folds what was stored beside the new event");
+}
+
+#[test]
+fn a_witness_stored_with_an_appended_event_folds_the_log_again() {
+    // ana's C names X as its chain link while nothing holds X: plausible.
+    // A witness of X at a higher lamport, stored with a new event, makes C
+    // implausible.
+    let (w, chat, mut log) = written(&[(0, 0), (0, 1)]);
+    let mut wr = ChatWriter::new(&w, chat);
+    wr.head = ligus_core::lamport::head(&log);
+    let x = Uuid::new_v4();
+    let head = wr.head;
+    let c = ChatMessage::new(MessageRole::User, "ana", "c");
+    log.push(wr.draft_edited(&w, "ana", SessionEvent::MessageAppended { message: c }, head, |e| {
+        if let Some(s) = e.actor_stamp.as_mut() {
+            s.prev = Some(x);
+        }
+    }));
+    // Both after C, concurrent: the new event doesn't name X.
+    let head = wr.head;
+    let refused = wr.draft_edited(&w, "bo", SessionEvent::SessionTitleChanged { title: "x".into() }, head, |e| e.event_id = x);
+    let n = wr.draft_after(&w, "owner", SessionEvent::MessageAppended { message: ChatMessage::new(MessageRole::User, "owner", "n") }, head);
+    loads_alike_after(&w, chat, &log, &[ligus_core::lamport::inert_witness(&refused), n]);
+}
+
+#[test]
+fn another_copy_stored_with_an_appended_event_folds_the_log_again() {
+    // The newest message, copied by its own signer (an equivocation:
+    // neither copy counts), stored with a new event after it.
+    let (w, chat, log) = written(&[(0, 0), (0, 1)]);
+    let mut wr = ChatWriter::new(&w, chat);
+    wr.head = ligus_core::lamport::head(&log);
+    let newest = log.last().unwrap().clone();
+    let signer = PEOPLE.iter().copied().find(|p| Some(w.people[*p].device_id) == newest.signer_device_id).unwrap();
+    let n = wr.draft(&w, "owner", SessionEvent::SessionTitleChanged { title: "n".into() });
+    let head = wr.head;
+    let copy = wr.draft_edited(&w, signer, SessionEvent::SessionTitleChanged { title: "copy".into() }, head, |e| e.event_id = newest.event_id);
+    loads_alike_after(&w, chat, &log, &[n, copy]);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
     #[test]
     fn store_loads_equal_the_whole_fold(
-        ops in prop::collection::vec((0u8..6, 0u8..3), 1..40),
+        ops in prop::collection::vec((0u8..10, 0u8..3), 1..40),
         seed in prop_oneof![Just(0u64), any::<u64>()],
         cfg_first in any::<bool>(),
         every in 1usize..4,
