@@ -147,7 +147,7 @@ pub fn validate_base_url(raw: &str) -> Result<String> {
 /// connection nobody signed in on. Not for use while holding the lock.
 pub fn save_device_sign_in(data_dir: &Path, store: &dyn TokenStore, id: &ForgeId, t: &crate::device::TokenSet, still_current: impl FnOnce() -> bool) -> Result<bool> {
     let _lock = ForgesLock::acquire(data_dir)?;
-    let mut all = Connections::load(data_dir);
+    let mut all = Connections::load_checked(data_dir)?;
     if all.get(id).is_none() || !still_current() {
         return Ok(false);
     }
@@ -313,7 +313,13 @@ impl Connection {
                         // Runs under the lock the refresh holds: no second
                         // acquire here.
                         c.on_refresh = Some(Arc::new(move |exp| {
-                            let mut all = Connections::load(&dir);
+                            let mut all = match Connections::load_checked(&dir) {
+                                Ok(cs) => cs,
+                                Err(e) => {
+                                    tracing::warn!("couldn't load forges.toml to save refreshed sign-in expiry for {id}: {e}");
+                                    return;
+                                }
+                            };
                             if let Some(c) = all.get_mut(&id) {
                                 c.token_expires_at = exp;
                                 if let Err(e) = all.save(&dir) {
@@ -351,11 +357,13 @@ impl Connections {
     }
 
     /// The saved list, or just the implicit `gh` GitHub connection when
-    /// nothing was ever saved.
-    pub fn load(data_dir: &Path) -> Self {
+    /// `forges.toml` does not exist yet. Unlike [`Self::load`], returns an
+    /// error on I/O or TOML parse failures so mutating callers never silently
+    /// overwrite a corrupt config file with an empty list.
+    pub fn load_checked(data_dir: &Path) -> Result<Self> {
         match std::fs::read_to_string(Self::path(data_dir)) {
             Ok(t) => {
-                let mut cs: Self = toml::from_str(&t).unwrap_or_default();
+                let mut cs: Self = toml::from_str(&t).map_err(|e| ForgeError::Store(format!("parse {FILE}: {e}")))?;
                 // A hand-edited entry whose URLs don't validate, or whose id
                 // names another host than its URL, is dropped: a token is only
                 // ever sent to the host the connection is shown as.
@@ -363,9 +371,25 @@ impl Connections {
                     validate_base_url(&c.base_url).is_ok_and(|b| spec::host_of(&b).is_some_and(|h| c.id == ForgeId::new(c.kind, &h)))
                         && c.api_url.as_deref().is_none_or(|a| validate_base_url(a).is_ok())
                 });
-                cs
+                Ok(cs)
             }
-            Err(_) => Self { forges: vec![Connection::github_gh()] },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self { forges: vec![Connection::github_gh()] }),
+            Err(e) => Err(ForgeError::Store(format!("read {FILE}: {e}"))),
+        }
+    }
+
+    /// The saved list, or just the implicit `gh` GitHub connection when
+    /// nothing was ever saved. Read-only convenience wrapper over
+    /// [`Self::load_checked`]: logs a warning on parse/read errors rather than
+    /// failing silently. Mutating callers must use [`Self::load_checked`] or
+    /// [`Self::update`].
+    pub fn load(data_dir: &Path) -> Self {
+        match Self::load_checked(data_dir) {
+            Ok(cs) => cs,
+            Err(e) => {
+                tracing::warn!("couldn't load {FILE}: {e}");
+                Self::default()
+            }
         }
     }
 
@@ -413,7 +437,7 @@ impl Connections {
     /// change. Not for use while holding the lock.
     pub fn update<T>(data_dir: &Path, f: impl FnOnce(&mut Connections) -> Result<T>) -> Result<T> {
         let _lock = ForgesLock::acquire(data_dir)?;
-        let mut all = Self::load(data_dir);
+        let mut all = Self::load_checked(data_dir)?;
         let out = f(&mut all)?;
         all.save(data_dir)?;
         Ok(out)
@@ -491,5 +515,18 @@ mod tests {
             let reached = url::Url::parse(&c.api_base()).unwrap().host_str().unwrap().to_string();
             assert_eq!(c.host(), reached);
         }
+    }
+
+    #[test]
+    fn corrupt_forges_toml_is_not_silently_wiped_by_update() {
+        let d = tempfile::tempdir().unwrap();
+        let bad = "[[forge]]\nid = \"gitlab:gitlab.com\"\nbaseUrl = [unclosed";
+        std::fs::write(Connections::path(d.path()), bad).unwrap();
+        let res = Connections::update(d.path(), |all| {
+            all.upsert(Connection::new(ForgeKind::Gitea, "https://codeberg.org", AuthSource::Token).unwrap());
+            Ok(())
+        });
+        assert!(res.is_err(), "corrupt forges.toml must fail update rather than overwrite");
+        assert_eq!(std::fs::read_to_string(Connections::path(d.path())).unwrap(), bad);
     }
 }

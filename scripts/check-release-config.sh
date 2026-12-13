@@ -55,6 +55,19 @@ else:
     web = json.load(open(os.path.join(root, "web/package.json"))).get("version")
     if web != want_v:
         errs.append("web/package.json version is %s, not %s" % (web, want_v))
+    chart_path = os.path.join(root, "deploy/helm/ligus/Chart.yaml")
+    if os.path.isfile(chart_path):
+        chart = open(chart_path).read()
+        for field in ("version", "appVersion"):
+            cm = re.search(r'^%s:\s*"?([^"\s]+)"?' % field, chart, re.M)
+            if not cm or cm.group(1) != want_v:
+                errs.append("deploy/helm/ligus/Chart.yaml %s is %s, not %s" % (field, cm.group(1) if cm else None, want_v))
+    k8s_path = os.path.join(root, "deploy/kubernetes/ligus-k8s")
+    if os.path.isfile(k8s_path):
+        k8s = open(k8s_path).read()
+        km = re.search(r'\$\{IMG_TAG:-([^}]+)\}', k8s)
+        if not km or km.group(1) != want_v:
+            errs.append("deploy/kubernetes/ligus-k8s default IMG_TAG is %s, not %s" % (km.group(1) if km else None, want_v))
 main_bin = c.get("mainBinaryName") or "ligus-desktop"
 try:
     cli = open(os.path.join(root, "crates/ligus-cli/Cargo.toml")).read()

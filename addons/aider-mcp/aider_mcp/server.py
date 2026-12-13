@@ -139,10 +139,33 @@ def _text_block(text: str) -> dict[str, Any]:
     return {"content": [{"type": "text", "text": text}]}
 
 
+def _validate_workspace_path(raw: Any, root: str | None = None) -> str:
+    """Validate a single workspace-relative path: non-empty, no leading '-',
+    no NUL bytes, not absolute, and confined inside the workspace root."""
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("invalid file path: must be a non-empty string")
+    if "\x00" in raw or raw.startswith("-"):
+        raise ValueError(f"invalid file path: {raw!r}")
+    if os.path.isabs(raw):
+        raise ValueError(f"invalid file path (absolute paths not allowed): {raw!r}")
+    base = os.path.realpath(root or os.getcwd())
+    resolved = os.path.realpath(os.path.join(base, raw))
+    if os.path.commonpath([base, resolved]) != base or resolved == base:
+        raise ValueError(f"invalid file path (escapes workspace): {raw!r}")
+    return raw
+
+
 def _call_aider_edit(args: dict[str, Any]) -> dict[str, Any]:
-    files = args.get("files") or []
+    raw_files = args.get("files") or []
     prompt = args.get("prompt") or ""
     auto_commit = args.get("auto_commit", True)
+
+    if not isinstance(raw_files, list) or not raw_files:
+        return _text_block("invalid files: must provide at least one workspace-relative path")
+    try:
+        files = [_validate_workspace_path(p) for p in raw_files]
+    except ValueError as exc:
+        return _text_block(str(exc))
 
     cli = [
         "--no-pretty",
@@ -153,12 +176,16 @@ def _call_aider_edit(args: dict[str, Any]) -> dict[str, Any]:
     ]
     if auto_commit is False:
         cli.append("--no-auto-commits")
+    cli.append("--")
     cli.extend(files)
     return _run_aider(cli)
 
 
 def _call_aider_review(args: dict[str, Any]) -> dict[str, Any]:
-    file = args.get("file") or ""
+    try:
+        file = _validate_workspace_path(args.get("file"))
+    except ValueError as exc:
+        return _text_block(str(exc))
     focus = args.get("focus") or "general"
     prompt = (
         f"Review {file} focusing on {focus}. Do not modify the file — list "
@@ -167,11 +194,14 @@ def _call_aider_review(args: dict[str, Any]) -> dict[str, Any]:
     return _run_aider(
         [
             "--no-pretty",
-            "--yes-always",
             "--no-stream",
             "--no-auto-commits",
+            "--chat-mode",
+            "ask",
+            "--dry-run",
             "--message",
             prompt,
+            "--",
             file,
         ]
     )

@@ -340,6 +340,11 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
                 return Decision::deny("the auto-archive setting is kept on the workspace config log");
             }
         }
+        SessionEvent::DearthModeChanged { dearth } => {
+            if !bounds::dearth_within_bounds(dearth) {
+                return Decision::deny("dearth mode brood_paths bound reached");
+            }
+        }
         SessionEvent::FlowRecorded { record } => {
             if !bounds::flow_within_bounds(fold, record) {
                 return Decision::deny("flow state bound reached");
@@ -1690,11 +1695,24 @@ fn rank_rules(e: &SessionEvent, author: &str, role: WorkspaceRole, roster: &Rost
         _ => Vec::new(),
     };
     let founder = roster.founder.as_str();
+    rank_cut_denied(author, role, &targets, founder, role_of)
+}
+
+/// Shared hierarchy check for cuts (member removal/role change, device
+/// revocation, passkey removal): nobody cuts the workspace's founder, only
+/// the founder cuts an Owner, and every other cut goes strictly down the ranks.
+pub(super) fn rank_cut_denied(
+    author: &str,
+    role: WorkspaceRole,
+    targets: &[String],
+    founder: &str,
+    role_of: impl Fn(&str) -> Option<WorkspaceRole>,
+) -> Option<String> {
     for t in targets {
         if !founder.is_empty() && t == founder {
             return Some("nobody cuts the workspace's founder".into());
         }
-        let Some(r) = role_of(&t) else { continue };
+        let Some(r) = role_of(t) else { continue };
         if r == WorkspaceRole::Owner {
             if author != founder || role != WorkspaceRole::Owner {
                 return Some("only the founder cuts an Owner".into());

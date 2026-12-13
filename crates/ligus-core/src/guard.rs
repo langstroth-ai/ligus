@@ -380,21 +380,62 @@ pub fn glob_match(pattern: &str, path: &str) -> bool {
 }
 
 fn match_segments(pat: &[&str], segs: &[&str]) -> bool {
-    match pat.first() {
-        None => segs.is_empty(),
-        Some(&"**") => (0..=segs.len()).any(|i| match_segments(&pat[1..], &segs[i..])),
-        Some(p) => !segs.is_empty() && seg_match(p.as_bytes(), segs[0].as_bytes()) && match_segments(&pat[1..], &segs[1..]),
+    // Iterative two-pointer matching for `**` (O(|pat| * |segs|) worst-case,
+    // no exponential backtracking on repeated `**` segments).
+    let (mut pi, mut si) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_s = 0usize;
+    while si < segs.len() {
+        if pi < pat.len() && pat[pi] == "**" {
+            star_p = Some(pi);
+            star_s = si;
+            pi += 1;
+        } else if pi < pat.len() && seg_match(pat[pi].as_bytes(), segs[si].as_bytes()) {
+            pi += 1;
+            si += 1;
+        } else if let Some(sp) = star_p {
+            star_s += 1;
+            si = star_s;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
     }
+    while pi < pat.len() && pat[pi] == "**" {
+        pi += 1;
+    }
+    pi == pat.len()
 }
 
 fn seg_match(p: &[u8], s: &[u8]) -> bool {
-    match (p.first(), s.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => seg_match(&p[1..], s) || (!s.is_empty() && s[0] != b'/' && seg_match(p, &s[1..])),
-        (Some(b'?'), Some(c)) if *c != b'/' => seg_match(&p[1..], &s[1..]),
-        (Some(a), Some(b)) if a == b => seg_match(&p[1..], &s[1..]),
-        _ => false,
+    // Iterative two-pointer wildcard matcher: O(|p| * |s|) worst-case, immune
+    // to exponential backtracking on repeated `*` wildcards.
+    let (mut pi, mut si) = (0usize, 0usize);
+    let mut star_p: Option<usize> = None;
+    let mut star_s = 0usize;
+    while si < s.len() {
+        if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            star_s = si;
+            pi += 1;
+        } else if pi < p.len() && ((p[pi] == b'?' && s[si] != b'/') || p[pi] == s[si]) {
+            pi += 1;
+            si += 1;
+        } else if let Some(sp) = star_p {
+            if s[star_s] == b'/' {
+                return false;
+            }
+            star_s += 1;
+            si = star_s;
+            pi = sp + 1;
+        } else {
+            return false;
+        }
     }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
 }
 
 /// Whether any of `paths` falls under one of `patterns`. Case-insensitive:
@@ -435,5 +476,16 @@ mod tests {
         let brood: Vec<String> = DEFAULT_BROOD_PATHS.iter().map(|s| s.to_string()).collect();
         assert!(touches_any(&brood, &["README.md".into(), ".github/workflows/release.yml".into()]));
         assert!(!touches_any(&brood, &["src/lib.rs".into()]));
+    }
+
+    #[test]
+    fn glob_match_pathological_wildcards_runs_in_linear_time() {
+        // 16 '*a' repeats against 34 'a's: recursive backtracking explodes
+        // exponentially, whereas a linear two-pointer/DP matcher finishes in <1ms.
+        let pat = "*a".repeat(16) + "*b";
+        let path = "a".repeat(34);
+        let t0 = std::time::Instant::now();
+        assert!(!glob_match(&pat, &path));
+        assert!(t0.elapsed() < std::time::Duration::from_millis(50), "took {:?}", t0.elapsed());
     }
 }

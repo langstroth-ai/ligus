@@ -216,6 +216,8 @@ pub fn is_public_ip(ip: std::net::IpAddr) -> bool {
                 || (s[0] & 0xfe00) == 0xfc00
                 || (s[0] & 0xffc0) == 0xfe80
                 || (s[0] & 0xffc0) == 0xfec0
+                || s[0] == 0x2002
+                || (s[0] == 0x2001 && s[1] == 0x0000)
                 || (s[0] == 0x2001 && s[1] == 0x0db8))
         }
     }
@@ -373,7 +375,7 @@ pub fn public_only_client_builder() -> reqwest::ClientBuilder {
 pub(crate) fn client_for(internal: bool) -> reqwest::Client {
     let b = builder();
     let b = if internal { b } else { b.dns_resolver(std::sync::Arc::new(PublicOnly { proxies: proxy_hosts() })) };
-    b.build().unwrap_or_default()
+    b.build().expect("forge HTTP client builds")
 }
 
 fn builder() -> reqwest::ClientBuilder {
@@ -615,5 +617,12 @@ mod tests {
         assert_eq!(super::forge_message(r#"{"message":"Validation Failed","errors":[{"message":"A pull request already exists for a:b."}]}"#), "Validation Failed; A pull request already exists for a:b.");
         assert_eq!(super::forge_message(r#"{"message":["Another open merge request already exists for this source branch: !7"]}"#), "Another open merge request already exists for this source branch: !7");
         assert!(super::forge_message(&"x\n".repeat(500)).len() <= 300);
+    }
+
+    #[test]
+    fn is_public_ip_rejects_6to4_and_teredo() {
+        assert!(!super::is_public_ip("2002:7f00:0001::1".parse().unwrap()), "6to4 must be rejected");
+        assert!(!super::is_public_ip("2001:0000:4136:e378:8000:63bf:3fff:fdd2".parse().unwrap()), "Teredo must be rejected");
+        assert!(super::is_public_ip("2606:4700:4700::1111".parse().unwrap()), "ordinary public IPv6 allowed");
     }
 }

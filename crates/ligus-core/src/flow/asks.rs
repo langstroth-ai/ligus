@@ -570,6 +570,10 @@ impl FlowState {
                         };
                         if let Some(oldest) = oldest {
                             self.asks.remove(&oldest);
+                        } else {
+                            // All slots hold active, non-evictable asks: refuse
+                            // to grow unbounded past MAX_ASKS_PER_CHAT.
+                            return;
                         }
                     }
                     let mut ask = a.clone();
@@ -870,6 +874,23 @@ mod tests {
             assert_eq!(keys(&f), keys(&legacy));
         }
         assert!(!f.asks.contains_key(&first.ask_id) && !f.asks.contains_key(&second.ask_id));
+    }
+
+    #[test]
+    fn open_asks_stay_bounded_at_max_asks_per_chat() {
+        let mut f = FlowState::default();
+        for i in 1..=(MAX_ASKS_PER_CHAT as u128 + 10) {
+            let ask = HumanAsk {
+                ask_id: Uuid::from_u128(i),
+                turn_id: Uuid::from_u128(10_000 + i),
+                agent_key: "primary".into(),
+                question: format!("open {i}?"),
+                at_ms: i as i64,
+                ..Default::default()
+            };
+            f.apply_ask(&FlowRecord::HumanAsk(ask), &by(7));
+        }
+        assert_eq!(f.asks.len(), MAX_ASKS_PER_CHAT, "open asks must never grow past MAX_ASKS_PER_CHAT");
     }
 
     /// A permission flag from anyone but the turn's host folds off, and the

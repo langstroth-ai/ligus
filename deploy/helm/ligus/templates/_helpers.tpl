@@ -449,27 +449,33 @@ Secret: secrets are files. Args: dict v component.
 {{- end -}}
 
 {{- define "ligus.podSpecCommon" -}}
-serviceAccountName: {{ include "ligus.serviceAccountName" . }}
+{{- $root := . -}}
+{{- $psc := dict -}}
+{{- if and (kindIs "map" .) (hasKey . "root") -}}
+{{- $root = .root -}}
+{{- $psc = .podSecurityContext | default dict -}}
+{{- end -}}
+serviceAccountName: {{ include "ligus.serviceAccountName" $root }}
 automountServiceAccountToken: false
 enableServiceLinks: false
 hostNetwork: false
 hostPID: false
 hostIPC: false
-{{- with .Values.imagePullSecrets }}
+{{- with $root.Values.imagePullSecrets }}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 securityContext:
-  {{- toYaml .Values.podSecurityContext | nindent 2 }}
-{{- with .Values.nodeSelector }}
+  {{- toYaml (ternary $psc $root.Values.podSecurityContext (gt (len $psc) 0)) | nindent 2 }}
+{{- with $root.Values.nodeSelector }}
 nodeSelector:
   {{- toYaml . | nindent 2 }}
 {{- end }}
-{{- with .Values.tolerations }}
+{{- with $root.Values.tolerations }}
 tolerations:
   {{- toYaml . | nindent 2 }}
 {{- end }}
-{{- with .Values.affinity }}
+{{- with $root.Values.affinity }}
 affinity:
   {{- toYaml . | nindent 2 }}
 {{- end }}

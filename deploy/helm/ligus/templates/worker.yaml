@@ -50,7 +50,7 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      {{- include "ligus.podSpecCommon" $ | nindent 6 }}
+      {{- include "ligus.podSpecCommon" (dict "root" $ "podSecurityContext" $inst.podSecurityContext) | nindent 6 }}
       terminationGracePeriodSeconds: {{ $v.terminationGracePeriodSeconds }}
       {{- if $.Values.agentSandbox.preflight.enabled }}
       initContainers:
@@ -62,7 +62,8 @@ spec:
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args: ["worker", "--label", {{ $inst.name | quote }}, "--health-listen", "0.0.0.0:8788"]
           securityContext:
-            {{- toYaml $.Values.securityContext | nindent 12 }}
+            {{- $sc := $inst.securityContext | default dict }}
+            {{- toYaml (ternary $sc $.Values.securityContext (gt (len $sc) 0)) | nindent 12 }}
           # Probes only: the NetworkPolicy admits no other pod to this port.
           ports:
             - name: health

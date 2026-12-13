@@ -111,6 +111,26 @@ fn dearth_narrows_the_envelope() {
     assert!(envelope_for_session(&project(&[seed(&s)]).unwrap()).egress.is_open());
 }
 
+#[test]
+fn dearth_mode_rejects_oversized_brood_paths() {
+    let s = base();
+    let mut bad_pat = match dearth(true) {
+        SessionEvent::DearthModeChanged { dearth } => dearth,
+        _ => unreachable!(),
+    };
+    bad_pat.brood_paths = vec!["a".repeat(300)];
+    let p = project(&[seed(&s), ev(&s, 1, "owner", None, SessionEvent::DearthModeChanged { dearth: bad_pat })]).unwrap();
+    assert!(p.guards.dearth_on().is_none(), "oversized brood_paths pattern must be rejected");
+
+    let mut too_many = match dearth(true) {
+        SessionEvent::DearthModeChanged { dearth } => dearth,
+        _ => unreachable!(),
+    };
+    too_many.brood_paths = (0..300).map(|i| format!("dir{i}/**")).collect();
+    let p = project(&[seed(&s), ev(&s, 1, "owner", None, SessionEvent::DearthModeChanged { dearth: too_many })]).unwrap();
+    assert!(p.guards.dearth_on().is_none(), "excessive brood_paths count must be rejected");
+}
+
 fn proposal_touching(files: &[&str]) -> ActionProposal {
     ActionProposal::file_diff("p", "", "diff".into(), files.iter().map(|f| f.to_string()).collect())
 }
