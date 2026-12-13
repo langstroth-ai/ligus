@@ -203,6 +203,37 @@ pub struct WorkspaceRoster {
     refused_keys: Vec<ligus_core::account_keys::RefusedKey>,
 }
 
+#[cfg(test)]
+impl WorkspaceRoster {
+    /// Every field, hash collections sorted: two rosters folded from the
+    /// same rows print the same.
+    pub(crate) fn canonical(&self) -> String {
+        use std::collections::{BTreeMap, BTreeSet};
+        type Certified = BTreeMap<Uuid, (Vec<u8>, BTreeSet<Uuid>)>;
+        let certified = |m: &HashMap<Uuid, (Vec<u8>, HashSet<Uuid>)>| -> Certified {
+            m.iter().map(|(k, (key, accts))| (*k, (key.clone(), accts.iter().copied().collect()))).collect()
+        };
+        let set = |s: &HashSet<Uuid>| -> BTreeSet<Uuid> { s.iter().copied().collect() };
+        format!(
+            "{:?}",
+            (
+                certified(&self.devices),
+                set(&self.revoked),
+                self.account_keys.iter().collect::<BTreeMap<_, _>>(),
+                &self.pending,
+                set(&self.dearth_workspaces),
+                set(&self.disputed),
+                certified(&self.chained),
+                &self.key_index,
+                set(&self.removed_accounts),
+                self.agent_keys.iter().collect::<BTreeMap<_, _>>(),
+                set(&self.unadmitted),
+                &self.refused_keys,
+            )
+        )
+    }
+}
+
 impl WorkspaceRoster {
     /// Whether `device_id` is cert-verified to sign as `account` (any of its
     /// certified accounts). False for an unknown device.
@@ -872,7 +903,16 @@ pub fn rosters_for_batch(
     let mut out = HashMap::new();
     for (ws, envs) in by_ws {
         let pin = store.workspace_pin(ws)?;
-        out.insert(ws, roster_with_batch(store.trust_envelopes(ws)?, &envs, pin.as_ref()));
+        // A batch with no trust event and nothing on the config log adds
+        // nothing to the roster (no bootstrap, no fixpoint candidate, no
+        // lamport witness): the stored rows' roster, reused while they are
+        // unchanged.
+        let inert = envs
+            .iter()
+            .all(|e| !is_trust_kind(&e.payload) && e.session_id != ligus_core::workspace_config_session_id(e.workspace_id));
+        let roster =
+            if inert { store.trust_roster(ws, pin.as_ref())? } else { roster_with_batch(store.trust_envelopes(ws)?, &envs, pin.as_ref()) };
+        out.insert(ws, roster);
     }
     Ok(out)
 }

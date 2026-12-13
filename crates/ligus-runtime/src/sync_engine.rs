@@ -698,7 +698,7 @@ impl SyncEngine {
         let rows = store.held_refetch_candidates(ws)?;
         if !rows.is_empty() {
             let pin = store.workspace_pin(ws)?;
-            let roster = crate::envelope_verifier::roster_with_batch(store.trust_envelopes(ws)?, &[], pin.as_ref());
+            let roster = store.trust_roster(ws, pin.as_ref())?;
             let due: Vec<u64> = rows
                 .iter()
                 .filter(|r| r.signer.is_some_and(|d| crate::envelope_verifier::may_judge_now(&roster, d, r.claimed)))
@@ -1196,6 +1196,29 @@ impl SyncEngine {
         // this batch's trust events only once they verify (batch fixpoint).
         let batch: Vec<&SessionEventEnvelope> = envs.iter().collect();
         let rosters = crate::envelope_verifier::rosters_for_batch(store, &batch)?;
+        // The authorized head this device folds now (B1 ingest rule).
+        let head = self.head_roster(store)?;
+        // The page's writes (events, witnesses, signals) in one transaction,
+        // each event's own still a savepoint inside it. Committed whatever
+        // the loop returns: an event that fails part way leaves the ones
+        // before it stored, as it did when each committed on its own.
+        let page = store.begin_page()?;
+        let judged = self.judge_page(store, envs, held_from, &rosters, head.as_deref());
+        let ended = store.end_page(page);
+        let judged = judged?;
+        ended?;
+        Ok(judged)
+    }
+
+    /// [`SyncEngine::judge`]'s loop, against `rosters` and `head`.
+    fn judge_page(
+        &mut self,
+        store: &mut EventStore,
+        envs: &[SessionEventEnvelope],
+        held_from: usize,
+        rosters: &std::collections::HashMap<Uuid, crate::envelope_verifier::WorkspaceRoster>,
+        head: Option<&ligus_core::authz::RosterState>,
+    ) -> Result<Judged, SyncError> {
         let empty = crate::envelope_verifier::WorkspaceRoster::default();
         // Recover from a poisoned lock instead of panicking the sync task: the
         // identity cache holds only best-effort verification results (rebuilt/
@@ -1206,8 +1229,6 @@ impl SyncEngine {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        // The authorized head this device folds now (B1 ingest rule).
-        let head = self.head_roster(store)?;
         let mut out = Judged { outcomes: Vec::with_capacity(envs.len()), applied: 0 };
         // Guard signals (device-local, content-free): every rejection, and one
         // accept per signing device per batch.
@@ -1259,7 +1280,7 @@ impl SyncEngine {
                     store.note_lamport_witness(env)?;
                     Judgement::Held(reason)
                 }
-                IngestAction::Accept if late_from_outsider(head.as_deref(), env) => {
+                IngestAction::Accept if late_from_outsider(head, env) => {
                     // B1: sealed under an older key by someone who is no
                     // longer (or not yet) a member: a removed member writing
                     // with the key they kept. Refused for good.
