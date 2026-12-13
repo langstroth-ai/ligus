@@ -370,24 +370,32 @@ async fn anthropic_client_from_route(
     rt: &ResolvedRuntime,
     route: Option<&crate::model_gateway::ResolvedGateway>,
 ) -> Result<AnthropicClient, ProviderError> {
-    match route {
+    let custom = || anthropic_endpoint(&rt.endpoint);
+    Ok(match route {
         Some(r) => {
             let http = r.gateway.client().await.map_err(|e| ProviderError::Gateway(e.to_string()))?;
             let c = AnthropicClient::new().with_gateway(r.gateway.clone(), r.attribution.clone(), http);
-            if rt.gateway.is_none() && !rt.endpoint.is_empty() { c.with_endpoint(&rt.endpoint) } else { c }
+            if rt.gateway.is_none() && !rt.endpoint.is_empty() { c.with_endpoint(custom()?) } else { c }
         }
-        None if !rt.endpoint.is_empty() => AnthropicClient::new().with_endpoint(&rt.endpoint),
+        None if !rt.endpoint.is_empty() => AnthropicClient::new().with_endpoint(custom()?),
         None => AnthropicClient::new(),
-    }
-    .pipe_ok()
+    })
 }
 
-trait PipeOk: Sized {
-    fn pipe_ok<E>(self) -> Result<Self, E> {
-        Ok(self)
+/// A workspace-configured Anthropic endpoint, checked before this host's API
+/// key is sent to it: the same rules as any other model or MCP URL
+/// (`https://`, or `http://` to this machine; no credentials in the URL).
+/// The endpoint is the full Messages URL, as an OpenAI-wire endpoint is the
+/// full chat-completions URL.
+fn anthropic_endpoint(raw: &str) -> Result<String, ProviderError> {
+    match crate::setup::validate::url_problem(raw) {
+        Some(p) => Err(ProviderError::Subprocess(format!(
+            "this Anthropic runtime's endpoint ({}) is refused: {p}",
+            crate::setup::validate::origin(raw)
+        ))),
+        None => Ok(raw.trim().to_string()),
     }
 }
-impl PipeOk for AnthropicClient {}
 
 /// Stream a reply against `rt`, invoking `on_delta` for each fragment and
 /// returning the assembled body. A reasoning model's chain of thought (Ollama /
@@ -1337,5 +1345,44 @@ mod live_cli {
         };
         let client = anthropic_client_for(&rt).await.unwrap();
         assert_eq!(client.endpoint(), "https://proxy.example.internal/v1/messages");
+    }
+
+    #[tokio::test]
+    async fn anthropic_client_for_refuses_an_unsafe_endpoint() {
+        for bad in [
+            "http://proxy.example.internal/v1/messages",
+            "https://user:pw@proxy.example.internal/v1/messages",
+            "ftp://proxy.example.internal/v1/messages",
+            "not a url",
+        ] {
+            let rt = ResolvedRuntime { endpoint: bad.into(), ..anthropic_rt() };
+            let err = anthropic_client_for(&rt).await.expect_err(bad);
+            assert!(err.to_string().contains("endpoint"), "{bad}: {err}");
+            assert!(!err.to_string().contains("pw@"), "{bad}: {err}");
+        }
+        let rt = ResolvedRuntime { endpoint: "http://127.0.0.1:8080/v1/messages".into(), ..anthropic_rt() };
+        assert_eq!(anthropic_client_for(&rt).await.unwrap().endpoint(), "http://127.0.0.1:8080/v1/messages");
+        let rt = ResolvedRuntime { endpoint: String::new(), ..anthropic_rt() };
+        assert_eq!(anthropic_client_for(&rt).await.unwrap().endpoint(), "https://api.anthropic.com/v1/messages");
+    }
+
+    fn anthropic_rt() -> ResolvedRuntime {
+        ResolvedRuntime {
+            provider: ModelProviderKind::Anthropic,
+            model: "claude-sonnet-4-5".into(),
+            endpoint: String::new(),
+            api_key: Some("k".into()),
+            args: vec![],
+            model_provider_id: None,
+            model_base_url: None,
+            context_window_tokens: None,
+            keep_alive: None,
+            think: None,
+            tools: true,
+            max_tool_rounds: None,
+            allow_remote_file_tools: false,
+            driver: ligus_core::Driver::Auto,
+            gateway: None,
+        }
     }
 }
