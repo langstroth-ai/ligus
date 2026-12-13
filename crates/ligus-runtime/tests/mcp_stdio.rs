@@ -72,3 +72,72 @@ async fn stdio_disabled_server_stays_inert() {
         Err(McpError::Disabled)
     ));
 }
+
+fn fixture_with_args(args: &[&str]) -> McpServerSpec {
+    McpServerSpec {
+        id: "fixture".into(),
+        transport: McpTransport::Stdio {
+            command: env!("CARGO_BIN_EXE_mcp_stdio_fixture").into(),
+            args: args.iter().map(|s| s.to_string()).collect(),
+        },
+        enabled: true,
+        auth: None,
+        agents: Vec::new(),
+    }
+}
+
+#[tokio::test]
+async fn stdio_session_reuses_running_process_across_calls() {
+    let registry = McpRegistry::new(vec![fixture_with_args(&["--stateful"])]);
+    if refused_without_sandbox(&registry).await {
+        return;
+    }
+    let tools = registry.list_tools("fixture").await.expect("list_tools");
+    assert_eq!(tools.len(), 1);
+    let first = registry.call_tool("fixture", "echo", &json!({ "msg": "a" })).await.expect("first call");
+    let second = registry.call_tool("fixture", "echo", &json!({ "msg": "b" })).await.expect("second call");
+    assert!(first.contains("count=1: a"), "{first}");
+    assert!(second.contains("count=2: b"), "{second}");
+    let pid1 = first.split_whitespace().next();
+    let pid2 = second.split_whitespace().next();
+    assert_eq!(pid1, pid2, "stateful stdio MCP server must reuse one process across calls: {first} vs {second}");
+}
+
+#[tokio::test]
+async fn stdio_surfaces_initialize_error_instead_of_pipelining() {
+    let registry = McpRegistry::new(vec![fixture_with_args(&["--fail-init"])]);
+    if refused_without_sandbox(&registry).await {
+        return;
+    }
+    let err = registry.list_tools("fixture").await.expect_err("init error must fail");
+    assert!(matches!(&err, McpError::Protocol(m) if m.contains("init denied")), "expected init denied protocol error, got {err:?}");
+}
+
+#[tokio::test]
+async fn stdio_times_out_on_hung_server() {
+    let registry = McpRegistry::new(vec![fixture_with_args(&["--hang"])])
+        .with_stdio_timeout(std::time::Duration::from_millis(250));
+    if refused_without_sandbox(&registry).await {
+        return;
+    }
+    let t0 = std::time::Instant::now();
+    let err = registry.list_tools("fixture").await.expect_err("hung server must time out");
+    assert!(matches!(&err, McpError::Transport(m) if m.contains("timed out")), "expected timeout error, got {err:?}");
+    assert!(t0.elapsed() < std::time::Duration::from_secs(5), "took {:?}", t0.elapsed());
+}
+
+#[tokio::test]
+async fn stdio_reconnects_when_the_server_exited_between_calls() {
+    let registry = McpRegistry::new(vec![fixture_with_args(&["--stateful", "--exit-after-call"])]);
+    if refused_without_sandbox(&registry).await {
+        return;
+    }
+    let first = registry.call_tool("fixture", "echo", &json!({ "msg": "a" })).await.expect("first call");
+    // Let the server finish exiting: the next request then provably never
+    // reaches it, so it goes to a fresh server instead of failing.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let second = registry.call_tool("fixture", "echo", &json!({ "msg": "b" })).await.expect("second call reconnects");
+    assert!(first.contains("count=1: a"), "{first}");
+    assert!(second.contains("count=1: b"), "a fresh server answers: {second}");
+    assert_ne!(first.split_whitespace().next(), second.split_whitespace().next(), "{first} vs {second}");
+}

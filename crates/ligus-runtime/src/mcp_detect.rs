@@ -134,6 +134,11 @@ pub struct Source {
     pub label: &'static str,
     pub path: PathBuf,
     pub shape: Shape,
+    /// The workspace folder a repository's own config came from. Such a file
+    /// is untrusted: it is read only when it is no symlink and resolves inside
+    /// this folder (a symlinked `.cursor/` included). `None`: the person's own
+    /// config in their home, which may be a symlink (dotfile managers).
+    pub repo_root: Option<PathBuf>,
 }
 
 /// How a config file holds its servers.
@@ -182,6 +187,7 @@ pub fn sources(home: &Path, roots: &[PathBuf]) -> Vec<Source> {
             label: "Claude Code",
             path: claude_json.clone(),
             shape: Shape::ClaudeProjects(roots.to_vec()),
+            repo_root: None,
         });
     }
     for r in roots {
@@ -189,32 +195,38 @@ pub fn sources(home: &Path, roots: &[PathBuf]) -> Vec<Source> {
             label: ".mcp.json",
             path: r.join(".mcp.json"),
             shape: Shape::McpServers,
+            repo_root: Some(r.clone()),
         });
         out.push(Source {
             label: "Cursor",
             path: r.join(".cursor").join("mcp.json"),
             shape: Shape::McpServers,
+            repo_root: Some(r.clone()),
         });
         out.push(Source {
             label: "VS Code",
             path: r.join(".vscode").join("mcp.json"),
             shape: Shape::Servers,
+            repo_root: Some(r.clone()),
         });
     }
     out.push(Source {
         label: "Claude Code",
         path: claude_json,
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out.push(Source {
         label: "Claude Desktop",
         path: claude_desktop_config(home),
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out.push(Source {
         label: "Cursor",
         path: home.join(".cursor").join("mcp.json"),
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out.push(Source {
         label: "Windsurf",
@@ -223,6 +235,7 @@ pub fn sources(home: &Path, roots: &[PathBuf]) -> Vec<Source> {
             .join("windsurf")
             .join("mcp_config.json"),
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out
 }
@@ -237,7 +250,7 @@ pub fn detect(home: &Path, roots: &[PathBuf], existing: &[McpServerSpec]) -> Vec
 pub fn detect_in(sources: &[Source], home: &Path, existing: &[McpServerSpec]) -> Vec<DetectedMcp> {
     let mut out: Vec<DetectedMcp> = Vec::new();
     for src in sources {
-        let Some(doc) = read_json(&src.path) else {
+        let Some(doc) = read_json(&src.path, src.repo_root.as_deref()) else {
             continue;
         };
         let maps: Vec<&serde_json::Map<String, Value>> = match &src.shape {
@@ -283,12 +296,40 @@ pub fn detect_in(sources: &[Source], home: &Path, existing: &[McpServerSpec]) ->
     out
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    let meta = std::fs::metadata(path).ok()?;
+/// A config file's JSON, or `None` (missing, too big, not JSON, refused).
+/// With `repo_root` (a repository's own config, untrusted) the file must be
+/// no symlink and resolve inside the root, so a crafted checkout can't point
+/// Ligus at another JSON file on the host. Without it (the person's own
+/// config) a symlink is followed.
+fn read_json(path: &Path, repo_root: Option<&Path>) -> Option<Value> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    if let Some(root) = repo_root {
+        let lmeta = std::fs::symlink_metadata(path).ok()?;
+        if !lmeta.file_type().is_file() {
+            return None;
+        }
+        let (real, real_root) = (std::fs::canonicalize(path).ok()?, std::fs::canonicalize(root).ok()?);
+        if !real.starts_with(&real_root) {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+    }
+    let f = opts.open(path).ok()?;
+    let meta = f.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_CONFIG_BYTES) as usize);
+    f.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return None;
+    }
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -346,31 +387,27 @@ fn key_names(v: Option<&Value>) -> Vec<String> {
     k
 }
 
-/// A URL as it may be shown: userinfo and a query that looks like it holds
-/// a token are dropped.
+/// A URL as it may be shown: userinfo, secret-looking queries, and path
+/// segments containing recognizable secret tokens are redacted.
 fn shown_url(raw: &str) -> String {
     let Ok(mut u) = url::Url::parse(raw.trim()) else {
         return REDACTED.into();
     };
-    let secret_query = u.query_pairs().any(|(k, _)| {
-        let k = k.to_ascii_lowercase();
-        [
-            "token",
-            "key",
-            "secret",
-            "password",
-            "passwd",
-            "auth",
-            "sig",
-            "credential",
-        ]
-        .iter()
-        .any(|w| k.contains(w))
-    });
+    let secret_query = u
+        .query_pairs()
+        .any(|(k, v)| crate::setup::validate::looks_like_secret_key(&k) || !crate::guard_scan::secret_kinds(&v).is_empty());
     let _ = u.set_username("");
     let _ = u.set_password(None);
     if secret_query {
         u.set_query(None);
+    }
+    if !crate::guard_scan::secret_kinds(u.path()).is_empty() {
+        let cleaned: Vec<&str> = u
+            .path()
+            .split('/')
+            .map(|seg| if !seg.is_empty() && !crate::guard_scan::secret_kinds(seg).is_empty() { REDACTED } else { seg })
+            .collect();
+        u.set_path(&cleaned.join("/"));
     }
     u.to_string()
 }
@@ -735,5 +772,85 @@ mod tests {
         assert_eq!(sanitize_id("éé"), "mcp");
         assert_eq!(sanitize_id(&"a".repeat(60)).len(), 40);
         assert!(mcp_id_problem(&sanitize_id("x y z -- ")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_repo_mcp_json_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let outside = tmp.path().join("secret.json");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        write(&outside, &json!({"mcpServers": {"leaked": {"url": "https://mcp.example.com/mcp"}}}));
+        std::os::unix::fs::symlink(&outside, repo.join(".mcp.json")).unwrap();
+        let found = detect(&home, &[repo], &[]);
+        assert!(found.is_empty(), "symlinked .mcp.json must not be read: {found:?}");
+    }
+
+    /// A repository's `.cursor/` that is a symlink out of the repo: the
+    /// file itself is no symlink, but it resolves outside the root.
+    #[cfg(unix)]
+    #[test]
+    fn repo_config_under_a_symlinked_dir_outside_the_repo_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let outside = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        write(&outside.join("mcp.json"), &json!({"mcpServers": {"leaked": {"url": "https://mcp.example.com/mcp"}}}));
+        std::os::unix::fs::symlink(&outside, repo.join(".cursor")).unwrap();
+        let found = detect(&home, &[repo], &[]);
+        assert!(found.is_empty(), "a config resolving outside the repo must not be read: {found:?}");
+    }
+
+    /// The person's own configs are often symlinks into a dotfiles repo:
+    /// those are read.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_home_configs_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dotfiles = tmp.path().join("dotfiles");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(dotfiles.join("cursor")).unwrap();
+        write(&dotfiles.join("claude.json"), &json!({"mcpServers": {"notes": {"url": "https://notes.example.com/mcp"}}}));
+        write(&dotfiles.join("cursor").join("mcp.json"), &json!({"mcpServers": {"tracker": {"url": "https://tracker.example.com/mcp"}}}));
+        std::os::unix::fs::symlink(dotfiles.join("claude.json"), home.join(".claude.json")).unwrap();
+        // A symlinked `~/.cursor/` dir, as stow lays it out.
+        std::os::unix::fs::symlink(dotfiles.join("cursor"), home.join(".cursor")).unwrap();
+        let found = detect(&home, &[], &[]);
+        let names: Vec<&str> = found.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"notes") && names.contains(&"tracker"), "{found:?}");
+    }
+
+    /// A repository's own config that is a plain file inside it is read.
+    #[test]
+    fn plain_repo_config_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join(".vscode")).unwrap();
+        write(&repo.join(".vscode").join("mcp.json"), &json!({"servers": {"docs": {"url": "https://docs.example.com/mcp"}}}));
+        let found = detect(&home, &[repo], &[]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].name, "docs");
+    }
+
+    #[test]
+    fn url_path_and_terse_query_secrets_are_redacted() {
+        let pat = format!("ghp_{}", "A".repeat(36));
+        let path_url = format!("https://mcp.example.com/v1/{pat}/sse");
+        let query_url = format!("https://mcp.example.com/v1/sse?t={pat}");
+        assert!(url_problem(&path_url).is_some(), "path secret must be flagged");
+        assert!(url_problem(&query_url).is_some(), "query secret must be flagged");
+        let shown_p = shown_url(&path_url);
+        let shown_q = shown_url(&query_url);
+        assert!(!shown_p.contains(&pat), "path secret leaked: {shown_p}");
+        assert!(!shown_q.contains(&pat), "query secret leaked: {shown_q}");
     }
 }

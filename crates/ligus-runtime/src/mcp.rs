@@ -272,15 +272,70 @@ pub fn shell_tool_names(tools: &[McpTool]) -> Vec<String> {
 // Registry + gate
 // ---------------------------------------------------------------------------
 
+/// Env var overriding how long a stdio MCP server may take to answer
+/// `initialize` (seconds). Generous by default: a first `npx -y` run
+/// downloads the package before the server can answer.
+pub const MCP_INIT_TIMEOUT_ENV: &str = "LIGUS_MCP_INIT_TIMEOUT_SECS";
+const STDIO_INIT_DEFAULT_SECS: u64 = 180;
+/// Env var overriding how long one stdio MCP request (`tools/list`,
+/// `tools/call`) may take (seconds).
+pub const MCP_CALL_TIMEOUT_ENV: &str = "LIGUS_MCP_CALL_TIMEOUT_SECS";
+const STDIO_CALL_DEFAULT_SECS: u64 = 600;
+/// How much of a stdio MCP server's stderr (its tail) an error carries.
+const STDERR_TAIL_BYTES: usize = 2048;
+
+/// Methods that are safe to send again on a fresh session after the first
+/// attempt may have reached the server. `tools/call` is never one: a tool
+/// may have side effects.
+fn retry_safe(method: &str) -> bool {
+    matches!(method, "tools/list" | "resources/list" | "prompts/list" | "ping")
+}
+
+type SessionSlot = std::sync::Arc<tokio::sync::Mutex<Option<StdioMcpSession>>>;
+type SessionPool = std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, SessionSlot>>>;
+
 /// The set of configured MCP servers. Only enabled servers may be connected.
-#[derive(Debug, Default, Clone)]
+/// Keeps persistent stdio MCP sessions alive per server id so stateful servers
+/// preserve state across `list_tools` and `call_tool` invocations.
+#[derive(Clone)]
 pub struct McpRegistry {
     pub servers: Vec<McpServerSpec>,
+    stdio_init_timeout: std::time::Duration,
+    stdio_timeout: std::time::Duration,
+    sessions: SessionPool,
+}
+
+impl std::fmt::Debug for McpRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpRegistry")
+            .field("servers", &self.servers)
+            .field("stdio_init_timeout", &self.stdio_init_timeout)
+            .field("stdio_timeout", &self.stdio_timeout)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for McpRegistry {
+    fn default() -> Self {
+        Self::new(Vec::new())
+    }
 }
 
 impl McpRegistry {
     pub fn new(servers: Vec<McpServerSpec>) -> Self {
-        Self { servers }
+        Self {
+            servers,
+            stdio_init_timeout: crate::provider::env_secs(MCP_INIT_TIMEOUT_ENV, STDIO_INIT_DEFAULT_SECS),
+            stdio_timeout: crate::provider::env_secs(MCP_CALL_TIMEOUT_ENV, STDIO_CALL_DEFAULT_SECS),
+            sessions: std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new())),
+        }
+    }
+
+    /// Override the timeout for stdio MCP handshakes and requests (both).
+    pub fn with_stdio_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.stdio_init_timeout = timeout;
+        self.stdio_timeout = timeout;
+        self
     }
 
     /// Servers the user has explicitly enabled — the only ones we ever connect.
@@ -294,19 +349,27 @@ impl McpRegistry {
         let spec = self.enabled_spec(id)?;
         match &spec.transport {
             McpTransport::Http { url } => list_tools_http(url, spec.auth.as_deref()).await,
-            McpTransport::Stdio { command, args } => list_tools_stdio(command, args).await,
+            McpTransport::Stdio { command, args } => {
+                let result = self.stdio_request(id, command, args, "tools/list", json!({})).await?;
+                Ok(parse_tools(&result))
+            }
         }
     }
 
     /// List every tool across all enabled servers, tagged with their server id
-    /// (so a tool call can be routed back). Errors from one server are skipped
-    /// so a single bad server doesn't break the rest.
+    /// (so a tool call can be routed back). Errors from one server are logged
+    /// and skipped so a single bad server doesn't break the rest.
     pub async fn list_all_tools(&self) -> Vec<(String, McpTool)> {
         let mut out = Vec::new();
         for spec in self.enabled() {
-            if let Ok(tools) = self.list_tools(&spec.id).await {
-                for tool in tools {
-                    out.push((spec.id.clone(), tool));
+            match self.list_tools(&spec.id).await {
+                Ok(tools) => {
+                    for tool in tools {
+                        out.push((spec.id.clone(), tool));
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(target: "mcp", server = %spec.id, "couldn't list tools of MCP server {}: {e}", spec.id);
                 }
             }
         }
@@ -340,8 +403,63 @@ impl McpRegistry {
                 call_tool_http(url, spec.auth.as_deref(), tool, arguments).await
             }
             McpTransport::Stdio { command, args } => {
-                call_tool_stdio(command, args, tool, arguments).await
+                self.stdio_request(server_id, command, args, "tools/call", tools_call_params(tool, arguments))
+                    .await
             }
+        }
+    }
+
+    async fn session_slot(&self, id: &str) -> SessionSlot {
+        let mut pool = self.sessions.lock().await;
+        pool.entry(id.to_string())
+            .or_insert_with(|| std::sync::Arc::new(tokio::sync::Mutex::new(None)))
+            .clone()
+    }
+
+    async fn stdio_request(
+        &self,
+        id: &str,
+        command: &str,
+        args: &[String],
+        method: &str,
+        params: Value,
+    ) -> Result<Value, McpError> {
+        let slot = self.session_slot(id).await;
+        let mut guard = slot.lock().await;
+        // Reuse a live session when present. Send again on a fresh session
+        // only when the request provably never reached the old one (it had
+        // exited, or the write failed), or when the method is safe to repeat.
+        // A `tools/call` that may have run is never sent twice.
+        if let Some(session) = guard.as_mut() {
+            match session.request(method, params.clone(), self.stdio_timeout).await {
+                Ok(v) => return Ok(v),
+                Err(SessionError::NotSent(_)) => *guard = None,
+                Err(SessionError::Failed(McpError::Protocol(msg))) => return Err(McpError::Protocol(msg)),
+                Err(SessionError::TimedOut(e)) => {
+                    *guard = None;
+                    return Err(e);
+                }
+                Err(SessionError::Failed(e)) => {
+                    *guard = None;
+                    if !retry_safe(method) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        let mut session = StdioMcpSession::connect(command, args, self.stdio_init_timeout).await?;
+        match session.request(method, params, self.stdio_timeout).await {
+            Ok(v) => {
+                *guard = Some(session);
+                Ok(v)
+            }
+            Err(SessionError::Failed(McpError::Protocol(msg))) => {
+                // Server is still healthy; keep the initialized session alive.
+                *guard = Some(session);
+                Err(McpError::Protocol(msg))
+            }
+            // Transport/timeout error: dropping the session ends its process group.
+            Err(e) => Err(e.into_inner()),
         }
     }
 
@@ -511,114 +629,231 @@ fn rpc_result(mut value: Value) -> Result<Value, McpError> {
     }
 }
 
-async fn call_tool_stdio(
-    command: &str,
-    args: &[String],
-    tool: &str,
-    arguments: &Value,
-) -> Result<Value, McpError> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    // Confined like an agent's child: no Ligus data or keys, an allow-listed
-    // env, writes only in its scratch dir (its cwd). A caller that gives up
-    // (a timeout drops this future) must not leave the server running.
-    let spec = crate::executor::SpawnSpec::new(crate::executor::Purpose::McpServer, command, args);
-    let (mut cmd, _sandbox) = crate::executor::tokio_command(spec).map_err(|e| McpError::Transport(format!("sandbox {command}: {e}")))?;
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true);
-    crate::provider::subprocess::suppress_console_window(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| McpError::Transport(format!("spawn {command}: {e}")))?;
-    // Dropped on any return (or when a caller gives up): ends what the
-    // server started too, not only the server.
-    let mut group = crate::executor::ProcessGroup::of(&child);
-
-    let mut stdin = child.stdin.take().ok_or_else(|| McpError::Transport("no stdin".into()))?;
-    for msg in [
-        jsonrpc_request(1, "initialize", initialize_params()),
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }),
-        jsonrpc_request(2, "tools/call", tools_call_params(tool, arguments)),
-    ] {
-        let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| McpError::Transport(e.to_string()))?;
-    }
-    stdin.flush().await.ok();
-
-    let stdout = child.stdout.take().ok_or_else(|| McpError::Transport("no stdout".into()))?;
-    let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines
-        .next_line()
-        .await
-        .map_err(|e| McpError::Transport(e.to_string()))?
-    {
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            if value.get("id").and_then(Value::as_u64) == Some(2) {
-                group.end();
-                let _ = child.kill().await;
-                return rpc_result(value);
-            }
-        }
-    }
-    group.end();
-    let _ = child.kill().await;
-    Err(McpError::Protocol("no tools/call response".into()))
+/// Why a request on a live stdio session failed, and whether it can have
+/// reached the server.
+#[derive(Debug)]
+enum SessionError {
+    /// The server never got the request: it had exited, or the write to its
+    /// stdin failed before a whole line went through.
+    NotSent(McpError),
+    /// The request went out and no answer came in time.
+    TimedOut(McpError),
+    /// The request went out (it may have run), then the session failed, or
+    /// the server answered with a JSON-RPC error (`Protocol`).
+    Failed(McpError),
 }
 
-async fn list_tools_stdio(command: &str, args: &[String]) -> Result<Vec<McpTool>, McpError> {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-
-    // Confined like an agent's child: no Ligus data or keys, an allow-listed
-    // env, writes only in its scratch dir (its cwd). A caller that gives up
-    // (a timeout drops this future) must not leave the server running.
-    let spec = crate::executor::SpawnSpec::new(crate::executor::Purpose::McpServer, command, args);
-    let (mut cmd, _sandbox) = crate::executor::tokio_command(spec).map_err(|e| McpError::Transport(format!("sandbox {command}: {e}")))?;
-    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true);
-    crate::provider::subprocess::suppress_console_window(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| McpError::Transport(format!("spawn {command}: {e}")))?;
-    // Dropped on any return (or when a caller gives up): ends what the
-    // server started too, not only the server.
-    let mut group = crate::executor::ProcessGroup::of(&child);
-
-    let mut stdin = child.stdin.take().ok_or_else(|| McpError::Transport("no stdin".into()))?;
-    for msg in [
-        jsonrpc_request(1, "initialize", initialize_params()),
-        json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }),
-        jsonrpc_request(2, "tools/list", json!({})),
-    ] {
-        let line = format!("{}\n", serde_json::to_string(&msg).unwrap());
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| McpError::Transport(e.to_string()))?;
-    }
-    stdin.flush().await.ok();
-
-    let stdout = child.stdout.take().ok_or_else(|| McpError::Transport("no stdout".into()))?;
-    let mut lines = BufReader::new(stdout).lines();
-    while let Some(line) = lines
-        .next_line()
-        .await
-        .map_err(|e| McpError::Transport(e.to_string()))?
-    {
-        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-            if value.get("id").and_then(Value::as_u64) == Some(2) {
-                if let Some(result) = value.get("result") {
-                    let tools = parse_tools(result);
-                    group.end();
-                    let _ = child.kill().await;
-                    return Ok(tools);
-                }
-            }
+impl SessionError {
+    fn into_inner(self) -> McpError {
+        match self {
+            SessionError::NotSent(e) | SessionError::TimedOut(e) | SessionError::Failed(e) => e,
         }
     }
-    group.end();
-    let _ = child.kill().await;
-    Err(McpError::Protocol("no tools/list response".into()))
+}
+
+/// The last [`STDERR_TAIL_BYTES`] a stdio MCP server wrote to stderr, kept
+/// while the server runs so an error can say what the server said.
+#[derive(Clone, Default)]
+struct StderrTail(std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>);
+
+impl StderrTail {
+    fn push(&self, bytes: &[u8]) {
+        let mut q = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        q.extend(bytes);
+        let over = q.len().saturating_sub(STDERR_TAIL_BYTES);
+        q.drain(..over);
+    }
+
+    /// The tail as text, secrets masked; `None` when the server wrote nothing.
+    fn text(&self) -> Option<String> {
+        let q = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let (a, b) = q.as_slices();
+        let raw = String::from_utf8_lossy(&[a, b].concat()).into_owned();
+        let t = raw.trim();
+        (!t.is_empty()).then(|| crate::secret_redact::redacted(t))
+    }
+}
+
+struct StdioMcpSession {
+    child: tokio::process::Child,
+    group: crate::executor::ProcessGroup,
+    _sandbox: crate::executor::TurnGuard,
+    stdin: tokio::process::ChildStdin,
+    lines: crate::provider::bounded::BoundedLines<tokio::io::BufReader<tokio::process::ChildStdout>>,
+    stderr_task: Option<tokio::task::JoinHandle<()>>,
+    stderr_tail: StderrTail,
+    next_id: u64,
+}
+
+impl Drop for StdioMcpSession {
+    fn drop(&mut self) {
+        self.group.end();
+        if let Some(t) = self.stderr_task.take() {
+            t.abort();
+        }
+    }
+}
+
+impl StdioMcpSession {
+    async fn connect(
+        command: &str,
+        args: &[String],
+        timeout: std::time::Duration,
+    ) -> Result<Self, McpError> {
+        use tokio::io::{AsyncReadExt, BufReader};
+
+        // Confined like an agent's child: no Ligus data or keys, an allow-listed
+        // env, writes only in its scratch dir (its cwd). Dropping the session
+        // ends its whole process group (`ProcessGroup`).
+        let spec = crate::executor::SpawnSpec::new(crate::executor::Purpose::McpServer, command, args);
+        let (mut cmd, sandbox) = crate::executor::tokio_command(spec)
+            .map_err(|e| McpError::Transport(format!("sandbox {command}: {e}")))?;
+        cmd.stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        crate::provider::subprocess::suppress_console_window(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| McpError::Transport(format!("spawn {command}: {e}")))?;
+        let group = crate::executor::ProcessGroup::of(&child);
+        let stdin = child.stdin.take().ok_or_else(|| McpError::Transport("no stdin".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| McpError::Transport("no stdout".into()))?;
+        let stderr_tail = StderrTail::default();
+        // Drain stderr for the server's whole life (a full pipe would block
+        // it), keeping only the tail.
+        let stderr_task = child.stderr.take().map(|mut e| {
+            let tail = stderr_tail.clone();
+            tokio::spawn(async move {
+                let mut chunk = vec![0u8; 8 * 1024];
+                while let Ok(n) = e.read(&mut chunk).await {
+                    if n == 0 {
+                        break;
+                    }
+                    tail.push(&chunk[..n]);
+                }
+            })
+        });
+        let mut session = Self {
+            child,
+            group,
+            _sandbox: sandbox,
+            stdin,
+            lines: crate::provider::bounded::BoundedLines::new(BufReader::new(stdout)),
+            stderr_task,
+            stderr_tail,
+            next_id: 2,
+        };
+
+        // Strict MCP handshake: send `initialize` (id 1), await the server's
+        // `initialize` response before sending `notifications/initialized`.
+        let handshake = async {
+            session.write_json(&jsonrpc_request(1, "initialize", initialize_params())).await?;
+            let init_val = session.read_response(1, timeout, "initialize").await.map_err(SessionError::into_inner)?;
+            rpc_result(init_val)?;
+            session
+                .write_json(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized", "params": {} }))
+                .await
+        };
+        match handshake.await {
+            Ok(()) => Ok(session),
+            Err(McpError::Transport(msg)) => Err(McpError::Transport(session.with_stderr(msg).await)),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `msg` with the tail of the server's stderr appended, when it wrote any.
+    /// Waits briefly for a server that just exited to finish writing it.
+    async fn with_stderr(&mut self, msg: String) -> String {
+        if let Some(t) = self.stderr_task.as_mut() {
+            if tokio::time::timeout(std::time::Duration::from_millis(250), t).await.is_ok() {
+                self.stderr_task = None;
+            }
+        }
+        match self.stderr_tail.text() {
+            Some(tail) => format!("{msg}; server stderr (tail): {tail}"),
+            None => msg,
+        }
+    }
+
+    async fn write_json(&mut self, msg: &Value) -> Result<(), McpError> {
+        use tokio::io::AsyncWriteExt;
+        let line = format!("{}\n", serde_json::to_string(msg).map_err(|e| McpError::Protocol(e.to_string()))?);
+        self.stdin
+            .write_all(line.as_bytes())
+            .await
+            .map_err(|e| McpError::Transport(format!("write to MCP server: {e}")))?;
+        self.stdin
+            .flush()
+            .await
+            .map_err(|e| McpError::Transport(format!("write to MCP server: {e}")))?;
+        Ok(())
+    }
+
+    async fn read_response(
+        &mut self,
+        want_id: u64,
+        timeout: std::time::Duration,
+        what: &str,
+    ) -> Result<Value, SessionError> {
+        let fut = async {
+            while let Some(line) = self
+                .lines
+                .next_line()
+                .await
+                .map_err(|e| McpError::Transport(e.to_string()))?
+            {
+                if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                    if value.get("id").and_then(Value::as_u64) == Some(want_id) {
+                        return Ok(value);
+                    }
+                }
+            }
+            Err(McpError::Transport(format!("no {what} response (server closed stdout)")))
+        };
+        match tokio::time::timeout(timeout, fut).await {
+            Ok(Ok(v)) => Ok(v),
+            Ok(Err(e)) => Err(SessionError::Failed(e)),
+            Err(_) => Err(SessionError::TimedOut(McpError::Transport(format!(
+                "MCP {what} timed out after {}ms",
+                timeout.as_millis()
+            )))),
+        }
+    }
+
+    async fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, SessionError> {
+        // A server that already exited can't have seen this request.
+        if let Ok(Some(status)) = self.child.try_wait() {
+            let msg = self.with_stderr(format!("MCP server exited ({status})")).await;
+            return Err(SessionError::NotSent(McpError::Transport(msg)));
+        }
+        let id = self.next_id;
+        self.next_id = self.next_id.saturating_add(1);
+        // A failed write never delivered a whole line, and the server reads
+        // line-framed JSON-RPC, so it can't have acted on it.
+        if let Err(e) = self.write_json(&jsonrpc_request(id, method, params)).await {
+            return Err(match e {
+                McpError::Transport(msg) => SessionError::NotSent(McpError::Transport(self.with_stderr(msg).await)),
+                other => SessionError::NotSent(other),
+            });
+        }
+        let value = match self.read_response(id, timeout, method).await {
+            Ok(v) => v,
+            Err(SessionError::Failed(McpError::Transport(msg))) => {
+                return Err(SessionError::Failed(McpError::Transport(self.with_stderr(msg).await)))
+            }
+            Err(SessionError::TimedOut(McpError::Transport(msg))) => {
+                return Err(SessionError::TimedOut(McpError::Transport(self.with_stderr(msg).await)))
+            }
+            Err(e) => return Err(e),
+        };
+        rpc_result(value).map_err(SessionError::Failed)
+    }
 }
 
 /// Convert MCP tools into the JSON tool definitions a provider's tool API
@@ -640,6 +875,24 @@ pub fn tools_as_provider_json(tools: &[McpTool]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_read_only_methods_are_resent() {
+        assert!(retry_safe("tools/list"));
+        assert!(!retry_safe("tools/call"));
+        assert!(!retry_safe("initialize"));
+    }
+
+    #[test]
+    fn stderr_tail_keeps_the_last_bytes() {
+        let tail = StderrTail::default();
+        assert_eq!(tail.text(), None);
+        tail.push(&vec![b'a'; STDERR_TAIL_BYTES]);
+        tail.push(b"the end");
+        let text = tail.text().expect("tail");
+        assert_eq!(text.len(), STDERR_TAIL_BYTES);
+        assert!(text.ends_with("the end"), "{text}");
+    }
 
     #[test]
     fn rpc_result_takes_the_result_or_the_error_message() {
