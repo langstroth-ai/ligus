@@ -68,11 +68,12 @@ pub fn token_channel_ok(listen: std::net::SocketAddr, via_tunnel: bool, operator
 
 
 fn require_secure(s: &Shared, peer: Option<&TunnelPeer>) -> ApiResult<()> {
-    if secure_channel(s, peer) {
-        Ok(())
-    } else {
-        Err(ApiError::new(StatusCode::FORBIDDEN, PLAINTEXT_REFUSED))
+    if !secure_channel(s, peer) {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, PLAINTEXT_REFUSED));
     }
+    // A code-host token is a secret like an invite: the same quantum-safe
+    // rule for tunnel sessions.
+    super::identity_api::require_secret_channel(s, peer)
 }
 
 /// Whether the forges API needs presence on this box: always (IDENTITY-AND-
@@ -127,7 +128,7 @@ async fn edit_connections<T>(s: &Shared, f: impl FnOnce(&mut Connections) -> Api
     let _forges = ligus_forge::conn::ForgesLock::acquire_async(&s.cfg.data_dir).await.map_err(forge_err)?;
     let out = {
         let _g = s.repos.bindings.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = Connections::load(&s.cfg.data_dir);
+        let mut all = Connections::load_checked(&s.cfg.data_dir).map_err(forge_err)?;
         let out = f(&mut all)?;
         all.save(&s.cfg.data_dir).map_err(forge_err)?;
         out

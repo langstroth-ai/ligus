@@ -2226,25 +2226,25 @@
 
 [[redirects]]
   from = "/ligus/images/onboarding-github.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/images/onboarding-github.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/ligus/images/onboarding-identity.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/images/onboarding-identity.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
@@ -2262,37 +2262,37 @@
 
 [[redirects]]
   from = "/ligus/images/onboarding-team.png"
-  to = "/ligus/images/desktop-onboarding-secure-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/images/onboarding-team.png"
-  to = "/ligus/images/desktop-onboarding-secure-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/ligus/images/onboarding-welcome.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/images/onboarding-welcome.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/ligus/images/onboarding-workspace.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 
 [[redirects]]
   from = "/images/onboarding-workspace.png"
-  to = "/ligus/images/desktop-onboarding-identity-light.png"
+  to = "/ligus/images/desktop-onboarding-first-light.png"
   status = 301
   force = true
 

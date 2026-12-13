@@ -95,14 +95,6 @@ const reviewWithVotes = async (p) => {
   await r.getByRole("button", { name: "Reject" }).first().scrollIntoViewIfNeeded();
 };
 
-const onboardingStep = (n) => async (p) => {
-  await p.getByRole("button", { name: "Yes, start here" }).click();
-  await p.waitForTimeout(600);
-  for (let i = 1; i < n; i++) {
-    await p.getByRole("button", { name: "Next", exact: true }).click();
-    await p.waitForTimeout(600);
-  }
-};
 const settingsDialog = [260, 110, 1180, 790];
 
 // view: [navigate, extra query, shots {file name: crop [x0, y0, x1, y1] in
@@ -122,6 +114,16 @@ const VIEWS = {
     },
     "",
     { "people-window": null, "people-menu": [1100, 56, 1440, 560] },
+  ],
+  // The People pane's one members list, grouped by owner (no menu open), on
+  // a relay that doesn't check membership.
+  "people-panel": [
+    async (p) => {
+      await pane("People")(p);
+      await p.waitForTimeout(500);
+    },
+    "&relay=off",
+    { "people-panel": [1100, 56, 1440, 876] },
   ],
   invite: [
     async (p) => {
@@ -151,7 +153,7 @@ const VIEWS = {
       await p.locator("aside").getByText(/^\w+ \(lt\)$/).first().click({ button: "right" });
     },
     "&devices=1",
-    { "people-link-hint-window": null, "people-link-hint": [760, 56, 1440, 560] },
+    { "people-link-hint-window": null, "people-link-hint": [760, 380, 1440, 884] },
   ],
   "palette-add-computer": [async (p) => palette(p, "link"), "&devices=1", { "palette-add-computer": [464, 108, 976, 574] }],
   "settings-devices": [
@@ -204,11 +206,58 @@ const VIEWS = {
   "settings-tools": [settings("Tools & MCP"), "", { "settings-tools": settingsDialog }],
   "settings-sync": [settings("Team sync"), "", { "settings-sync": settingsDialog }],
   "settings-sandbox": [settings("Sandbox"), "", { "settings-sandbox": settingsDialog }],
+  // Guarded mode: the Guards card off and on, and the banner while it's on.
+  "settings-guards": [settings("Guards"), "", { "settings-guards": settingsDialog }],
+  "settings-guards-on": [settings("Guards"), "&dearth=1", { "settings-guards-on": settingsDialog }],
+  "settings-guards-one-admin": [settings("Guards"), "&admins=1", { "settings-guards-one-admin": settingsDialog }],
+  "guarded-banner": [async () => {}, "&dearth=1", { "guarded-banner": [0, 0, 1440, 160] }],
   workflows: [pane("Workflows"), "", { workflows: null }],
-  // The first run (Ligus 0.5): the first question, then You and Secure.
-  "onboarding-first": [async () => {}, "&scenario=onboarding", { "onboarding-first": [476, 310, 964, 590] }],
-  "onboarding-identity": [onboardingStep(1), "&scenario=onboarding", { "onboarding-identity": [476, 122, 964, 779] }],
-  "onboarding-secure": [onboardingStep(2), "&scenario=onboarding", { "onboarding-secure": [476, 298, 964, 602] }],
+  // Review: the backed-up line, unassigned work and workspace notes on top.
+  "review-pane": [pane("Review"), "", { "review-pane": [1100, 56, 1440, 876] }],
+  // A hand-off between two agents, as the chat shows it.
+  "chat-handoff": [
+    async (p) => {
+      await p.locator('.tt[data-message-id="m4"]').first().scrollIntoViewIfNeeded();
+    },
+    "",
+    { "chat-handoff": null },
+  ],
+  "settings-rules": [settings("Workspace rules"), "", { "settings-rules": settingsDialog }],
+  "settings-review": [settings("Review"), "", { "settings-review": settingsDialog }],
+  "settings-experimental": [
+    async (p) => {
+      await settings("Experimental")(p);
+      await p.waitForTimeout(300);
+      await p.getByRole("dialog").getByRole("switch", { name: "Automatic assignment" }).click();
+    },
+    "",
+    { "settings-experimental": settingsDialog },
+  ],
+  "settings-setup": [settings("Set up Ligus"), "", { "settings-setup": settingsDialog }],
+  // A "?" with its explanation and Learn more link: in a settings section
+  // and on a rail pane's title.
+  "help-tip-settings": [
+    async (p) => {
+      await settings("Sandbox")(p);
+      await p.waitForTimeout(500);
+      await p.getByRole("dialog").getByTestId("info-tip").first().hover();
+      await p.waitForTimeout(900);
+    },
+    "",
+    { "help-tip-settings": [260, 0, 1180, 790] },
+  ],
+  "help-tip-pane": [
+    async (p) => {
+      await pane("Agents & tools")(p);
+      await p.waitForTimeout(500);
+      await p.getByTestId("pane-help").first().hover();
+      await p.waitForTimeout(900);
+    },
+    "",
+    { "help-tip-pane": [940, 0, 1440, 420] },
+  ],
+  // The first run: one screen (You, Agents, Code folder, Security, Phone, Start).
+  "onboarding-first": [async () => {}, "&scenario=onboarding", { "onboarding-first": [360, 40, 1080, 776] }],
   // The guided setup flows (Ligus 0.3.0 and later).
   "setup-palette": [async (p) => palette(p, "set up"), "", { "setup-palette": [464, 108, 976, 574] }],
   "setup-agent": [
@@ -222,6 +271,14 @@ const VIEWS = {
     "",
     { "setup-agent-window": null, "setup-agent": [1000, 0, 1440, 900] },
   ],
+  // An agy agent's Runs on: the places it can't run are dimmed, with why.
+  "setup-agent-agy": [
+    async (p) => p.getByRole("button", { name: "Add an agent" }).first().click(),
+    "&agy=1",
+    { "setup-agent-agy": [490, 60, 950, 840] },
+  ],
+  // An agy agent already placed on a Mac: one quiet line in Agents & tools.
+  "tools-agy": [pane("Agents & tools"), "&agy=1", { "tools-agy": [1100, 56, 1440, 520] }],
 };
 // Pollen (the default palette) in both modes for every view; Harbor for the
 // themes shots.

@@ -16,7 +16,7 @@ hand-built editor: you describe the pipeline you want in the chat, an
 agent drafts the definition, and it arrives in the **Review** pane as a
 proposal. Approving it adds the workflow to the chat's **Workflows** pane.
 
-## Getting a workflow
+## Getting a workflow {#getting-a-workflow}
 
 Ask any agent in the chat, for example *"build me a workflow that triages
 new issues, drafts fixes, and holds them for my approval"*. The agent
@@ -189,7 +189,7 @@ interrupted (say, by an app restart); finished stages keep their outputs.
 Gate approvals also reach your phone as a push notification when a
 `ligus serve` host is set up ([Ligus on your phone](phone-app.md)).
 
-### Which device drives a run
+### Which device drives a run {#which-device-drives-a-run}
 
 Exactly one device drives a run at a time, and it holds the run's
 **coordinator lease** to do so. Starting a run claims the lease; while the
@@ -225,11 +225,10 @@ online devices.
   can't keep a dead device's lease alive and block recovery. In a
   workspace without account keys the card marks the holder *unverified*.
 
-A stage that feeds the next records a hand-off card, and the wait of each
-stage sent to another host is measured. With **Take queued stages when idle**
-on (Settings → Flow), a stage that waits over a minute for a busy or offline
-host can run on an idle device that has the agent's runtime. See
-[Flow](flow.md#backpressure-the-review-queue).
+A stage that feeds the next records a [hand-off](multi-agent.md#hand-offs-and-hand-off-notes),
+and the wait of each stage sent to another host is measured. A stage waiting
+for a busy or offline host stays queued there; it never moves to another
+device on its own.
 
 ## Current limits
 

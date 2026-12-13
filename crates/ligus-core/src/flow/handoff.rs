@@ -66,19 +66,12 @@ fn clip(s: &str) -> String {
 }
 
 fn clip_list(v: &[String]) -> Vec<String> {
-    v.iter()
-        .map(|s| clip(s))
-        .filter(|s| !s.is_empty())
-        .take(PARCEL_MAX_ITEMS)
-        .collect()
+    v.iter().map(|s| clip(s)).filter(|s| !s.is_empty()).take(PARCEL_MAX_ITEMS).collect()
 }
 
 impl ContextParcel {
     pub fn is_empty(&self) -> bool {
-        self.key_files.is_empty()
-            && self.decisions.is_empty()
-            && self.ruled_out.is_empty()
-            && self.notes.trim().is_empty()
+        self.key_files.is_empty() && self.decisions.is_empty() && self.ruled_out.is_empty() && self.notes.trim().is_empty()
     }
 
     /// Bounded copy: trims, caps list lengths and text sizes.
@@ -93,7 +86,7 @@ impl ContextParcel {
 
     /// The parcel as the receiver sees it in its context.
     pub fn render(&self, from: &str) -> String {
-        let mut out = format!("Context parcel from {from} (their summary of the work so far):\n");
+        let mut out = format!("Hand-off notes from {from} (their summary of the work so far):\n");
         let section = |out: &mut String, title: &str, items: &[String]| {
             if !items.is_empty() {
                 out.push_str(title);
@@ -150,6 +143,10 @@ pub struct HandoffCard {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parcel: Option<ContextParcel>,
     pub at_ms: i64,
+    /// Set when the card is one worker's task in a fan-out
+    /// ([`super::fan_out`]); older readers see an ordinary hand-off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_out: Option<super::fan_out::FanOut>,
 }
 
 impl HandoffCard {
@@ -170,32 +167,27 @@ impl HandoffCard {
             via: "mention".into(),
             parcel: None,
             at_ms,
+            fan_out: None,
         }
     }
 
     /// The card as the receiver sees it in its context.
     pub fn render(&self) -> String {
-        let mut out = format!("Hand-off from {}: {}\n", self.from_name, self.task);
+        let mut out = match &self.fan_out {
+            Some(f) => format!("Your part of a fan-out from {} (one of {}):\n{}\n", self.from_name, f.workers, f.task.trim()),
+            None => format!("Hand-off from {}: {}\n", self.from_name, self.task),
+        };
         if !self.branch.is_empty() {
             out.push_str(&format!("Branch: {}\n", self.branch));
         }
         if !self.files.is_empty() {
-            let shown: Vec<&str> = self
-                .files
-                .iter()
-                .take(PARCEL_MAX_ITEMS)
-                .map(String::as_str)
-                .collect();
+            let shown: Vec<&str> = self.files.iter().take(PARCEL_MAX_ITEMS).map(String::as_str).collect();
             out.push_str(&format!("Files: {}\n", shown.join(", ")));
         }
         let q = &self.quality;
         let mut facts = Vec::new();
         if let Some(t) = q.tests_passed {
-            facts.push(if t {
-                "tests passed".to_string()
-            } else {
-                "tests failing".to_string()
-            });
+            facts.push(if t { "tests passed".to_string() } else { "tests failing".to_string() });
         }
         if !q.proposal_status.is_empty() {
             facts.push(format!("proposal {}", q.proposal_status));
@@ -275,10 +267,7 @@ mod tests {
     #[test]
     fn task_line_prefers_the_mentioning_sentence() {
         let body = "I changed the parser.\n@Reviewer can you check the edge cases?\nThanks";
-        assert_eq!(
-            task_line(body, "reviewer"),
-            "@Reviewer can you check the edge cases?"
-        );
+        assert_eq!(task_line(body, "reviewer"), "@Reviewer can you check the edge cases?");
         assert_eq!(task_line("Only line", "x"), "Only line");
     }
 }

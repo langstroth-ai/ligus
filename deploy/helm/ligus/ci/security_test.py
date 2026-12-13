@@ -520,7 +520,57 @@ def test_box_admissions():
         check("serve.extraEnv %s is refused" % name, p.returncode != 0)
 
 
-TESTS = [test_box_admissions, test_test_pods_kept_for_logs, test_no_generated_secrets, test_test_pods_hold_no_workspace_key, test_dns_egress_is_scoped, test_egress_closed_and_metadata_blocked, test_serve_ingress_excludes_foreign_pods,
+def test_worker_instance_security_context_overrides():
+    docs = render(
+        "--set", "worker.enabled=true",
+        "--set", "worker.instances[0].name=custom",
+        "--set", "worker.instances[0].podSecurityContext.runAsUser=1000",
+        "--set", "worker.instances[0].podSecurityContext.runAsGroup=1000",
+        "--set", "worker.instances[0].podSecurityContext.runAsNonRoot=true",
+        "--set", "worker.instances[0].securityContext.readOnlyRootFilesystem=false",
+        "--set", "worker.instances[0].securityContext.allowPrivilegeEscalation=false",
+        "--set", "worker.instances[1].name=defaulted",
+    )
+    by_name = {d["metadata"]["name"]: d["spec"]["template"]["spec"]
+               for d in docs if d["kind"] == "StatefulSet"}
+    custom = by_name["t-ligus-worker-custom"]
+    defaulted = by_name["t-ligus-worker-defaulted"]
+    check("custom worker honors podSecurityContext override",
+          custom["securityContext"].get("runAsUser") == 1000, str(custom["securityContext"]))
+    check("custom worker honors container securityContext override",
+          custom["containers"][0]["securityContext"].get("readOnlyRootFilesystem") is False,
+          str(custom["containers"][0]["securityContext"]))
+    check("defaulted worker keeps chart podSecurityContext",
+          defaulted["securityContext"].get("runAsUser") == 65532, str(defaulted["securityContext"]))
+    check("defaulted worker keeps chart container securityContext",
+          defaulted["containers"][0]["securityContext"].get("readOnlyRootFilesystem") is True,
+          str(defaulted["containers"][0]["securityContext"]))
+
+
+def test_worker_instance_security_context_merges_and_stays_restricted():
+    w = ["--set", "worker.enabled=true", "--set", "worker.instances[0].name=rw"]
+    docs = render(*w, "--set", "worker.instances[0].securityContext.readOnlyRootFilesystem=false")
+    spec = [d for d in docs if d["kind"] == "StatefulSet"
+            and d["metadata"]["name"] == "t-ligus-worker-rw"][0]["spec"]["template"]["spec"]
+    sc = spec["containers"][0]["securityContext"]
+    psc = spec["securityContext"]
+    check("override readOnlyRootFilesystem=false is applied", sc.get("readOnlyRootFilesystem") is False, str(sc))
+    check("override keeps capabilities.drop ALL", "ALL" in (sc.get("capabilities") or {}).get("drop", []), str(sc))
+    check("override keeps allowPrivilegeEscalation false", sc.get("allowPrivilegeEscalation") is False, str(sc))
+    check("override keeps pod runAsNonRoot", psc.get("runAsNonRoot") is True, str(psc))
+    check("override keeps pod seccompProfile",
+          (psc.get("seccompProfile") or {}).get("type") == "RuntimeDefault", str(psc))
+    for bad in (["--set", "worker.instances[0].securityContext.allowPrivilegeEscalation=true"],
+                ["--set", "worker.instances[0].securityContext.privileged=true"],
+                ["--set", "worker.instances[0].podSecurityContext.runAsNonRoot=false"],
+                ["--set", "worker.instances[0].podSecurityContext.seccompProfile.type=Unconfined"],
+                ["--set", "worker.instances[0].securityContext.capabilities.drop[0]=NET_RAW"]):
+        p = render(*w, *bad, ok=False)
+        check("refused: %s" % bad[1], p.returncode != 0 and "restricted" in p.stderr, p.stderr.strip()[-300:])
+
+
+TESTS = [test_box_admissions, test_worker_instance_security_context_overrides,
+         test_worker_instance_security_context_merges_and_stays_restricted, test_test_pods_kept_for_logs, test_no_generated_secrets, test_test_pods_hold_no_workspace_key, test_dns_egress_is_scoped, test_egress_closed_and_metadata_blocked, test_serve_ingress_excludes_foreign_pods,
          test_removed_values_refuse, test_secrets_are_files, test_single_writer_volumes,
          test_mcp_images_pinned, test_metadata_stays_blocked_when_internet_except_is_overridden,
          test_extra_env_cannot_override_secrets_or_sandbox, test_dockerfile_bases_pinned_by_digest,

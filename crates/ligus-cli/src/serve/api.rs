@@ -266,6 +266,39 @@ pub fn message_dto(chat: Uuid, m: &ChatMessage, viewer: Viewer) -> Value {
     v
 }
 
+/// A split of work between agents (fan-out), as the desktop shows it:
+/// `threadOf` on a worker's reply (the coordinator's message it answers in
+/// a thread under), and `fanOut` `{ workers: [{ agentName, task, status
+/// ("working" | "done" | "failed"), replyId }], expected }` on the
+/// coordinator's message that split it. Absent otherwise. `groups` is
+/// [`ligus_core::flow::fan_out::groups`] of `chat`, computed once per chat.
+pub fn add_fan_out(v: &mut Value, groups: &[ligus_core::flow::fan_out::Group<'_>], m: &ChatMessage) {
+    use ligus_core::flow::fan_out::thread_anchor_in;
+    if let Some(anchor) = thread_anchor_in(groups, m) {
+        v["threadOf"] = json!(anchor);
+    }
+    let Some(g) = groups.iter().find(|g| g.anchor == m.id) else { return };
+    let workers = g
+        .workers
+        .iter()
+        .map(|w| {
+            let failed = w.reply.and_then(|r| r.outcome.as_ref()).is_some_and(|o| o.status == ligus_core::outcome::ReplyStatus::Failed);
+            ligus_proto::FanOutWorkerDto {
+                agent_name: ligus_proto::names::clean_display_name(&w.card.to_name),
+                task: w.card.fan_out.as_ref().map(|f| f.task.clone()).unwrap_or_else(|| w.card.task.clone()),
+                status: match (w.reply, failed) {
+                    (None, _) => "working",
+                    (Some(_), true) => "failed",
+                    (Some(_), false) => "done",
+                }
+                .into(),
+                reply_id: w.reply.map(|r| r.id.to_string()),
+            }
+        })
+        .collect();
+    v["fanOut"] = json!(ligus_proto::FanOutDto { workers, expected: g.expected as u32 });
+}
+
 /// An agent reply that writes `@you`: who it addresses — `requester`
 /// `{ name, actorId, isYou }`, the person whose message started the turn —
 /// so the phone shows `@you` as `@<name>` and highlights it only for them.
@@ -710,6 +743,7 @@ fn as_principal(s: &Shared, mut ev: super::hub::SseEvent, who: &Principal) -> su
             let c = chat.as_ref().expect("found in it");
             let mut dto = message_dto(chat_id, m, who.viewer());
             add_requester(&mut dto, c, m, &who.me_in(c, &links));
+            add_fan_out(&mut dto, &ligus_core::flow::fan_out::groups(c), m);
             ev.data["message"] = dto;
         }
         return ev;
@@ -923,6 +957,15 @@ async fn auth(State(s): S, mut req: Request, next: Next) -> Response {
     if shared_token {
         note_shared_token_once();
     }
+    // A phone still on the plain direct path (its token in the clear): say
+    // so once, and mark the answer. It keeps working until it updates.
+    let plain_phone = match &caller {
+        Caller::Direct(pid) => {
+            note_plain_direct_once(&s, pid);
+            true
+        }
+        _ => false,
+    };
     let who = s.principal_for(&caller);
     req.extensions_mut().insert(Authorized(ok));
     let mut resp = generic_500(CALLER.scope(caller, PRINCIPAL.scope(who, next.run(req))).await).await;
@@ -931,7 +974,28 @@ async fn auth(State(s): S, mut req: Request, next: Next) -> Response {
         // tunnel; an older one keeps working, for workspace-wide items only.
         resp.headers_mut().insert(super::principal::DIRECT_CREDENTIAL_HEADER, axum::http::HeaderValue::from_static("shared"));
     }
+    if plain_phone {
+        // Informative: an app that knows it switches to `/v1/tunnel/local`.
+        resp.headers_mut().insert(DIRECT_DEPRECATED_HEADER, axum::http::HeaderValue::from_static("noise"));
+    }
     resp
+}
+
+/// On an answer to a phone's own direct-path token over plain HTTP: the
+/// encrypted direct path (`/v1/tunnel/local`, spec §9.1) replaces it.
+pub const DIRECT_DEPRECATED_HEADER: &str = "ligus-direct-deprecated";
+
+/// Say once per phone per process, in the box's log, that it still sends
+/// its token over the unencrypted direct path.
+fn note_plain_direct_once(s: &Shared, pid: &str) {
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> = std::sync::Mutex::new(None);
+    let first = SAID.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).insert(pid.to_string());
+    if first {
+        let name = s.tunnel.as_ref().and_then(|t| t.registry.get(pid)).map(|r| r.name).unwrap_or_else(|| "A phone".into());
+        println!(
+            "ligus serve: {name} still uses the unencrypted direct path (its token in plain HTTP). Update the Ligus app on it to encrypt the LAN path; the plain path will be removed in a later release."
+        );
+    }
 }
 
 /// Say once per process, in the box's log, that a phone still uses the
@@ -1010,6 +1074,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/chats/{id}/workspace-repo", put(super::workspace_repos_api::set_chat_repo))
         .route("/v1/chats/{id}/repo", get(super::repos_api::get_chat_repo).put(super::repos_api::put_chat_repo))
         .route("/v1/chats/{id}/repo/pull", post(super::repos_api::pull_chat_repo))
+        .route("/v1/chats/{id}/repo/sync-fork", get(super::repos_api::get_sync_fork).post(super::repos_api::sync_fork))
+        .route("/v1/chats/{id}/repo/sync-fork/schedule", put(super::repos_api::put_sync_fork_schedule))
         .route("/v1/chats/{id}/pr", post(super::repos_api::open_pr))
         .route("/v1/forges", get(super::forges_api::list).post(super::forges_api::add))
         .route("/v1/forges/{id}", delete(super::forges_api::remove))
@@ -1026,6 +1092,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/proposals/{id}/implement-plan", get(implement_plan))
         .route("/v1/chats/{id}/asks", get(list_asks))
         .route("/v1/asks/{id}/answer", post(answer_ask))
+        .route("/v1/access-grants", get(list_access_grants))
+        .route("/v1/access-grants/{id}", delete(drop_access_grant))
         .route("/v1/dashboard", get(dashboard_view))
         .route("/v1/lab/status", get(lab_status))
         .route("/v1/appearance", get(appearance))
@@ -1197,12 +1265,14 @@ async fn list_messages(State(s): S, Path(id): Path<String>, Query(page): Query<P
     let me = who.me_in(&chat, &links);
     // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
     let routes = Routes::load(&s);
+    let groups = ligus_core::flow::fan_out::groups(&chat);
     let list: Vec<Value> = slice
         .iter()
         .filter(|m| !m.superseded)
         .map(|m| {
             let mut v = linked_message_dto(&chat, m, &links, viewer);
             add_requester(&mut v, &chat, m, &me);
+            add_fan_out(&mut v, &groups, m);
             add_outcome(&mut v, m, &routes.facts.all, &s.host_id);
             if who.wrote(&me, m) {
                 routes.add(&mut v, &s, &chat, m, &links);
@@ -1214,7 +1284,8 @@ async fn list_messages(State(s): S, Path(id): Path<String>, Query(page): Query<P
 }
 
 /// A finished reply's `outcome` (workspace model v3, 8.1): `{status, harness,
-/// model, host}`, `host` by label ("this box" for this one). Absent while it
+/// model, host, sandbox?}`, `host` by label ("this box" for this one),
+/// `sandbox` only when its host reports the turn ran unsandboxed. Absent while it
 /// streams, on other messages and on replies from older builds without one.
 pub fn add_outcome(v: &mut Value, m: &ChatMessage, hosts: &[ligus_core::WorkspaceHost], this_host: &str) {
     let label = |h: &str| {
@@ -1749,6 +1820,32 @@ async fn list_asks(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Value>
     Ok(Json(json!({ "asks": asks.into_iter().take(50).map(|a| ask_card_dto(&svc, &chat, a, &me)).collect::<Vec<_>>() })))
 }
 
+/// `GET v1/access-grants`: Settings → Guards → "Access you've given
+/// agents" on the phone: the access grants the phone's person gave, and
+/// the ones this box holds (it runs the agents), newest first.
+async fn list_access_grants(State(s): S) -> ApiResult<Json<Value>> {
+    let me = viewer(&s);
+    let svc = s.lock();
+    let rows = svc.access_grants_for(None, ligus_core::flow::now_ms(), &me)?;
+    Ok(Json(json!({ "grants": rows })))
+}
+
+/// `DELETE v1/access-grants/{id}`: drop a grant this box holds, on this box
+/// (it writes nothing and never applies here again). Revoking a grant
+/// everywhere is the grantor's signed answer, from their own device.
+async fn drop_access_grant(State(s): S, Path(id): Path<String>) -> ApiResult<Json<Value>> {
+    let gid = parse_id(&id, "access grant")?;
+    let svc = s.lock();
+    let row = svc
+        .access_grants_for(None, ligus_core::flow::now_ms(), "")?
+        .into_iter()
+        .find(|r| r.held_here && r.grant_id == gid.to_string())
+        .ok_or_else(|| ApiError::not_found("access grant"))?;
+    let ws = Uuid::parse_str(&row.workspace_id).map_err(|_| ApiError::not_found("access grant"))?;
+    svc.drop_access_grant(ws, gid)?;
+    Ok(Json(json!({ "dropped": true })))
+}
+
 /// `POST v1/asks/{id}/answer`: gone (410). A person answers an agent's
 /// question with the `answer` phone action, signed by the phone's own key
 /// (the box's own answer would be a service member's, recorded as a human's).
@@ -2255,6 +2352,68 @@ mod responder_device_tests {
         assert_eq!(v["attachment"], serde_json::to_value(&offer).unwrap());
         assert_eq!(v["diffDigest"], json!(ligus_core::authz::votes::diff_digest(&p)));
         assert_ne!(v["diffDigest"], plain["diffDigest"]);
+    }
+}
+
+#[cfg(test)]
+mod fan_out_tests {
+    use super::{add_fan_out, message_dto, Viewer};
+    use ligus_core::flow::{fan_out::groups, FlowRecord, HandoffCard};
+    use ligus_core::{ChatMessage, ChatSession, MessageRole};
+    use uuid::Uuid;
+
+    /// A coordinator split work between two agents: its message carries the
+    /// workers (task, status, reply), the finished worker's reply says which
+    /// message it threads under, and other messages carry neither.
+    #[test]
+    fn a_split_reaches_the_phone_as_the_desktop_shows_it() {
+        let mut s = ChatSession::new("t", Uuid::new_v4(), "rt");
+        let (lead, a, b, group) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let reply = |agent: Uuid, to: Uuid, body: &str| {
+            let mut m = ChatMessage::new(MessageRole::Agent, "x", body);
+            (m.responder_id, m.reply_to_message_id) = (Some(agent), Some(to));
+            m
+        };
+        let ask = ChatMessage::new(MessageRole::User, "ana", "@lead split it");
+        let anchor = reply(lead, ask.id, "Splitting this.");
+        let anchor_id = anchor.id;
+        s.messages.extend([ask, anchor]);
+        for (to, name) in [(a, "scout"), (b, "tester")] {
+            let card: HandoffCard = serde_json::from_value(serde_json::json!({
+                "id": Uuid::new_v4(), "from": lead.to_string(), "to": to.to_string(), "fromName": "lead", "toName": name,
+                "messageId": anchor_id, "task": "part", "taskClass": "general", "via": "tool", "atMs": 1,
+                "fanOut": {"group": group, "workers": 2, "task": format!("the {name} part")}
+            }))
+            .unwrap();
+            s.flow.apply(&FlowRecord::Handoff(card));
+        }
+        let done = reply(a, anchor_id, "scout done");
+        let done_id = done.id;
+        s.messages.push(done);
+
+        let g = groups(&s);
+        let dto = |m: &ChatMessage| {
+            let mut v = message_dto(s.id, m, Viewer::default());
+            add_fan_out(&mut v, &g, m);
+            v
+        };
+        let lead_v = dto(&s.messages[1]);
+        assert_eq!(lead_v["fanOut"]["expected"], 2, "{lead_v}");
+        let workers = lead_v["fanOut"]["workers"].as_array().unwrap();
+        assert_eq!(workers.len(), 2);
+        assert_eq!(workers[0]["agentName"], "scout");
+        assert_eq!(workers[0]["task"], "the scout part");
+        assert_eq!(workers[0]["status"], "done");
+        assert_eq!(workers[0]["replyId"], done_id.to_string());
+        assert_eq!(workers[1]["status"], "working");
+        assert!(workers[1].get("replyId").is_none_or(|r| r.is_null()));
+        assert!(lead_v.get("threadOf").is_none());
+
+        let done_v = dto(&s.messages[2]);
+        assert_eq!(done_v["threadOf"], anchor_id.to_string(), "{done_v}");
+        assert!(done_v.get("fanOut").is_none());
+        let ask_v = dto(&s.messages[0]);
+        assert!(ask_v.get("threadOf").is_none() && ask_v.get("fanOut").is_none(), "{ask_v}");
     }
 }
 

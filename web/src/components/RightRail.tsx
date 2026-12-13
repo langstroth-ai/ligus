@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { waitsForHost } from "@/lib/sessionState";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SetupAction } from "@/components/setup/SetupAction";
@@ -39,6 +40,7 @@ import {
   listSkills,
   listVaults,
   listWorkspaceHosts,
+  listMyDevices,
   previewVault,
   removeAgent,
   setAgentAvatar,
@@ -63,13 +65,14 @@ import {
   type WorkspaceHostDto,
   type WorkspaceAgentDto,
   deleteMemberAttachments,
-  openExternal,
   workspaceRules4Status,
   runtimeEndpointMove,
   type EndpointRuntimeDto,
 } from "@/lib/ipc";
 import { AddAgentSheet, type AgentChange } from "@/components/setup/AddAgentSheet";
-import { docsUrl, PANE_DOCS } from "@/lib/docs";
+import { PANE_DOCS } from "@/lib/docs";
+import { helpUrl, openDocs, type HelpId } from "@/lib/helpLinks";
+import { helpTip } from "@/components/Tooltip";
 import { confirmDialog } from "@/components/Dialog";
 import { groupProposals, implementRefusal, isSettled, isVotable, myVote } from "@/lib/proposals";
 import { parseUnifiedDiff } from "@/lib/diff";
@@ -83,7 +86,8 @@ import { toast, errMsg } from "@/components/Toast";
 import { inviteError } from "@/lib/invites";
 import { confirmThen } from "@/lib/confirm";
 import { openSandboxForAgent, openSettingsTab } from "@/lib/nav";
-import { RelayMembershipLine } from "@/components/RelayMembershipLine";
+import { RelayMembershipLine, RelayMembershipTip, relayMembershipCopy } from "@/components/RelayMembershipLine";
+import { groupPeople, offersHint, roleLabel, runsHint, type BoxItem, type DeviceItem } from "@/lib/peopleGroups";
 import { useRowMenu, type RowAction } from "@/components/RowMenu";
 import { MoreMenu, type MoreMenuItem } from "@/components/MoreMenu";
 import { Sheet } from "@/components/kit/Sheet";
@@ -119,7 +123,9 @@ import { PANES, type UtilityPane } from "@/lib/panes";
 import { WorkflowsPane, WorkflowStages } from "@/components/WorkflowsPane";
 import { ProposalSets, useProposalSets } from "@/components/ProposalSets";
 import { withoutSetAlternatives } from "@/lib/proposalSets";
-import { FlowPane } from "@/components/flow/FlowPane";
+import { ReviewBacklogLine } from "@/components/work/ReviewBacklog";
+import { UnassignedWorkSection } from "@/components/work/UnassignedWork";
+import { WorkspaceNotesSection } from "@/components/work/WorkspaceNotes";
 import { ProposalBadges } from "@/components/ReviewBadges";
 import { ImplementPreview } from "@/components/ImplementPreview";
 import { AgentAsks } from "@/components/AgentAsks";
@@ -128,6 +134,7 @@ import { hostGatewaysLabel } from "@/components/settings/GatewayPicker";
 import { LIKELY_ME_HINT, likelyMeReason } from "@/lib/likelyMe";
 import { isIdleSince, leftLine, loadHiddenLeft, saveHiddenLeft } from "@/lib/lifecycle";
 import { openArchivedProposals, openSetup, requestDevices } from "@/lib/nav";
+import { FoundMcpList } from "@/components/FoundMcpList";
 
 // Re-exported from the shared pane source so existing
 // `import type { UtilityPane } from "@/components/RightRail"` keeps working.
@@ -241,7 +248,6 @@ export function RightRail({
         {pane === "vaults" && <VaultsPane sessionId={sessionId} />}
         {pane === "skills" && <SkillsPane sessionId={sessionId} />}
         {pane === "workflows" && <WorkflowsPane sessionId={sessionId} />}
-        {pane === "flow" && <FlowPane />}
         {pane === "memory" && <MemoryPane sessionId={sessionId} />}
         {pane === "context" && <ContextPane sessionId={sessionId} activeRuntimeId={activeRuntimeId} />}
         {pane === "activity" && <ActivityPane />}
@@ -250,7 +256,7 @@ export function RightRail({
   );
 }
 
-// Scroll offsets per rail pane, so flipping Review → Flow → Review returns you
+// Scroll offsets per rail pane, so flipping Review → Workflows → Review returns you
 // to where you were instead of the top (module-level: survives remounts).
 const railScroll = new Map<string, number>();
 
@@ -267,8 +273,8 @@ export function RailFrame({
   /// What the pane is for, in a sentence. Not shown on screen: it's the "?"
   /// link's tooltip and accessible name, so the pane opens on its content.
   about: string;
-  /// The docs page the "?" link opens (a path under the docs site).
-  docs: string;
+  /// The help link behind the title's "?" (lib/helpLinks.json).
+  docs: HelpId;
   children: ReactNode;
   /// Optional header controls, on the title row left of the close button.
   actions?: ReactNode;
@@ -335,21 +341,23 @@ export function RailFrame({
 }
 
 /// The one help affordance in every rail pane: a small "?" beside the title.
-/// Hover (or focus) shows what the pane is for; clicking opens its docs page.
-export function PaneHelpLink({ title, about, docs }: { title: string; about: string; docs: string }) {
-  const url = docsUrl(docs);
+/// Hover (or focus) shows what the pane is for, ending with "Learn more →";
+/// clicking opens its docs section.
+export function PaneHelpLink({ title, about, docs }: { title: string; about: string; docs: HelpId }) {
+  const url = helpUrl(docs);
   return (
     <a
       href={url}
       target="_blank"
       rel="noreferrer"
-      data-tip={`${about} Opens the docs.`}
+      {...helpTip(about, url)}
       aria-label={`About ${title}: ${about} Opens the docs.`}
       data-testid="pane-help"
+      data-help={docs}
       onClick={(e) => {
         // The desktop webview can't open a new window: hand it to the OS browser.
         e.preventDefault();
-        void openExternal(url).catch(() => window.open(url, "_blank", "noopener"));
+        openDocs(url);
       }}
       className="grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full border text-[11px] font-semibold leading-none text-ink-soft transition-colors hover:text-ink"
       style={{ borderColor: "var(--ligus-line)" }}
@@ -442,7 +450,7 @@ export function ToolsPane({
       primary={{ label: "Add an agent", onClick: () => openSetup("agent") }}
       more={[{ label: "Install an MCP server…", onSelect: () => setShowInstallMcp(true) }]}
     >
-      <Section title="Runtime" info="The runtime that answers untagged messages in this chat. Pick one here; it applies to this chat only. Manage runtimes in Settings → Models.">
+      <Section title="Runtime" help="chat.runtime" info="The runtime that answers untagged messages in this chat. Pick one here; it applies to this chat only. Manage runtimes in Settings → Models.">
         {runtimeList.length === 0 ? (
           <EmptyHint text="No runtime set for this chat yet: @ligus answers with this device's default" />
         ) : (
@@ -452,7 +460,7 @@ export function ToolsPane({
 
       <Section
         title="Agents"
-        info="Agents you can @mention. The roster belongs to the workspace: changes here apply in every chat. Each agent runs on a host: this device, or a worker (a headless box you enroll under People)."
+        help="chat.agents" info="Agents you can @mention. The roster belongs to the workspace: changes here apply in every chat. Each agent runs on a host: this device, or a worker (a headless box you enroll under People)."
         tag={<MetaTag>workspace</MetaTag>}
       >
         <RowList label="Agents">
@@ -500,11 +508,14 @@ export function ToolsPane({
 
       <Section
         title="MCP servers"
-        info="Servers stay inert until enabled. Only enabled servers give agents external tools. The list belongs to the workspace."
+        help="tools.mcp" info="Servers stay inert until enabled. Only enabled servers give agents external tools. The list belongs to the workspace."
         tag={<MetaTag>workspace</MetaTag>}
       >
         {mcpList.length === 0 ? (
-          <EmptyHint text="No MCP servers" action={<SetupAction flow="tool" />} />
+          <>
+            <EmptyHint text="No MCP servers" action={<SetupAction flow="tool" />} />
+            <FoundMcpList />
+          </>
         ) : (
           <RowList label="MCP servers">
             {mcpList.map((server) => (
@@ -711,12 +722,25 @@ export function EndpointNotice({
   return (
     <div className="flex items-center gap-1.5 px-1 pb-1 text-[11.5px]" style={{ color: "var(--ligus-ink-soft)" }} data-testid={`endpoint-notice-${agentName}`}>
       <span className="min-w-0 truncate">Its model server's address is visible to every member.</span>
-      <InfoTip label="Model server address" text={why} />
+      <InfoTip help="rules.model-server-addresses" label="Model server address" text={why} />
       {endpoint.movableHere && (
         <LinkButton disabled={move.isPending} onClick={() => move.mutate()}>
           Move it to this computer
         </LinkButton>
       )}
+    </div>
+  );
+}
+
+/// One calm line under an agent placed where its harness can't run (agy on
+/// a Mac or a Landlock-only Linux host): why behind the ?, and Move it…
+/// when this person may move it.
+export function PlacementNotice({ agentName, note, onMove }: { agentName: string; note: string; onMove?: () => void }) {
+  return (
+    <div className="flex items-center gap-1.5 px-1 pb-1 text-[11.5px]" style={{ color: "var(--ligus-ink-soft)" }} data-testid={`placement-notice-${agentName}`}>
+      <span className="min-w-0 truncate">Can't run where it's placed.</span>
+      <InfoTip label={`Where @${agentName} runs`} help="agent.placement" text={note} />
+      {onMove && <LinkButton onClick={onMove}>Move it…</LinkButton>}
     </div>
   );
 }
@@ -837,6 +861,9 @@ function AgentRosterRow({
       </div>
       {rm.menu}
       {endpoint && agent.canManageAccess && <EndpointNotice endpoint={endpoint} agentName={agent.name} rules={rules} onMoved={onChanged} />}
+      {agent.placementNote && (
+        <PlacementNotice agentName={agent.name} note={agent.placementNote} onMove={agent.canManageAccess ? () => setChange("runs-on") : undefined} />
+      )}
       {accessOpen && (
         <Sheet title={`Access for @${agent.name}`} side="center" width={440} onClose={() => setAccessOpen(false)}>
           <AgentAccessEditor sessionId={sessionId} agent={agent} />
@@ -897,9 +924,22 @@ function RuntimeRow({
 /// ("OFFLINE → queued"), device/unknown = neutral. All tints route through
 /// --ligus-* tokens (R1).
 function HostStatusBadge({ item }: { item: QueuedWorkDto }) {
+  // The host said it won't run this agent: that, not its online dot.
+  if (item.refusal) {
+    return (
+      <Badge tone="warn" title={item.refusal}>
+        {item.hostLabel ? `can't run · ${item.hostLabel}` : "can't run"}
+      </Badge>
+    );
+  }
   switch (item.hostStatus) {
     case "online":
-      return <Badge tone="success">{item.hostLabel ? `online · ${item.hostLabel}` : "online"}</Badge>;
+      // Its host is up but hasn't answered: not queued, and not "all fine".
+      return (
+        <Badge title={item.hostLabel ? `${item.hostLabel} is online but hasn't answered yet` : undefined}>
+          {item.hostLabel ? `no reply yet · ${item.hostLabel}` : "no reply yet"}
+        </Badge>
+      );
     case "offline":
       return (
         <Badge tone="warn" title={item.hostLabel ? `${item.hostLabel} is offline` : undefined}>
@@ -966,11 +1006,12 @@ function QueuedWorkRow({
   workers: WorkspaceHostDto[];
   onReassign: (agentId: string, hostId: string) => void;
 }) {
-  const needsHandoff = item.hostStatus === "offline" || item.hostStatus === "device";
+  const needsHandoff = !item.refusal && (item.hostStatus === "offline" || item.hostStatus === "device");
   return (
     <ListRow
       title={`@${item.agentName}`}
       meta={`in ${item.chatTitle || "Untitled chat"}`}
+      tip={item.refusal ? `${item.hostLabel || "Its host"} won't run @${item.agentName}: ${item.refusal}` : undefined}
       trailing={
         <>
           <HostStatusBadge item={item} />
@@ -982,7 +1023,13 @@ function QueuedWorkRow({
           )}
         </>
       }
-    />
+    >
+      {item.refusal && (
+        <div className="mt-0.5 text-[11.5px] leading-snug" style={{ color: "var(--ligus-ink-soft)" }}>
+          {item.hostLabel || "Its host"} won't run it: {item.refusal}
+        </div>
+      )}
+    </ListRow>
   );
 }
 
@@ -1009,7 +1056,7 @@ function QueuedWorkSection() {
   // Nothing queued: no section at all, rather than an empty box.
   if (items.length === 0) return null;
   return (
-    <Section title="Queued work">
+    <Section title={items.some(waitsForHost) ? "Queued work" : "Not answered yet"}>
       <RowList label="Queued work">
         {items.map((item) => (
           <QueuedWorkRow
@@ -1776,6 +1823,8 @@ function ReviewPane({ sessionId }: { sessionId: string }) {
   // proposals leave the pane for the Archived proposals view (⋯); nothing is
   // deleted.
   const [showSettled, setShowSettled] = useState(false);
+  // "Leave a note…" (⋯): a Working on / Don't touch / Please review note on a file.
+  const [leavingNote, setLeavingNote] = useState(false);
 
   // Alternatives of a proposal set render inside their set, not on their own.
   const sets = useProposalSets(sessionId);
@@ -1823,15 +1872,18 @@ function ReviewPane({ sessionId }: { sessionId: string }) {
   return (
     <RailFrame
       title="Review"
-      about="Pending decisions and proposal quorum for this chat."
+      about="Pending decisions and proposal quorum for this chat, plus what waits in the whole workspace: unassigned work and notes on files."
       docs={PANE_DOCS.review}
       more={[
         {
           label: "Archived proposals",
           onSelect: openArchivedProposals,
         },
+        { label: "Leave a note…", onSelect: () => setLeavingNote(true) },
       ]}
     >
+      <ReviewBacklogLine />
+      <UnassignedWorkSection sessionId={sessionId} />
       <AgentAsks sessionId={sessionId} />
       <QueuedWorkSection />
       {failed && (
@@ -1882,6 +1934,7 @@ function ReviewPane({ sessionId }: { sessionId: string }) {
           </FormDisclosure>
         </Section>
       )}
+      <WorkspaceNotesSection adding={leavingNote} onAdding={setLeavingNote} />
 
 
           </>
@@ -1917,6 +1970,9 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
     queryFn: listWorkspaceHosts,
     refetchInterval: sync.data?.relayConfigured ? 5000 : false,
   });
+  // Your devices (nested under You) and the agents each host runs.
+  const myDevices = useQuery({ queryKey: ["my-devices"], queryFn: listMyDevices, refetchInterval: 15_000 });
+  const agentsQ = useQuery({ queryKey: ["agents", sessionId], queryFn: () => listAgents(sessionId) });
 
   // The People list shows *collaborators*, never yourself: you're in the
   // identity card, and a self row would offer Remove / Remove & revoke on
@@ -2155,6 +2211,21 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
   // team workspace, a desktop holding your account key).
   const canLinkComputers = Boolean(activeRoom && profile.data?.safetyCode);
   const openInvites = (invites.data ?? []).filter((i) => !i.revoked);
+  // One list grouped by owner: you and your devices, each box once, other
+  // people and their devices (lib/peopleGroups).
+  const groups = groupPeople({
+    members: collaborators,
+    hosts: hosts.data ?? [],
+    myDevices: myDevices.data ?? [],
+    agents: agentsQ.data ?? [],
+    selfActorId: selfMember?.actorId,
+  });
+  // A team: someone other than you (boxes don't count) is a member.
+  const team = everyone.some((m) => m.kind !== "service");
+  // The name your profile shows (the roster can still carry the name you
+  // joined with).
+  const myName = profile.data?.displayName || selfMember?.displayName || "You";
+  const relayAction = relayOn && relayMembership.data ? (relayMembershipCopy(relayMembership.data)?.action ?? null) : null;
 
   return (
     <RailFrame
@@ -2164,12 +2235,24 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
       primary={{ label: "Invite", onClick: () => setInviteOpen(true) }}
       more={[
         { label: "Membership history", onSelect: () => setSheet("history") },
+        { label: "Add a box…", onSelect: () => openSetup("box") },
+        ...(relayAction === "claim"
+          ? [{ label: "Claim this workspace on the relay…", onSelect: claim, disabled: claimMutation.isPending }]
+          : relayAction === "token"
+            ? [{ label: "Add a relay token…", onSelect: () => openSettingsTab("team-sync") }]
+            : []),
         ...(relayOn ? [{ label: "Add a remote agent…", onSelect: () => setSheet("agent") }] : []),
       ]}
     >
       <Section
         title="Members"
-        tag={relayEnforced ? <MetaTag>relay enforced</MetaTag> : undefined}
+        tag={
+          relayEnforced ? (
+            <MetaTag>relay enforced</MetaTag>
+          ) : relayOn ? (
+            <RelayMembershipTip status={relayMembership.data} team={team} />
+          ) : undefined
+        }
       >
         {error && (
           <div className="text-xs" style={{ color: "var(--ligus-danger-ink)" }}>
@@ -2182,57 +2265,98 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
             your own, re-create it; identity is stable going forward.
           </div>
         )}
-        {relayOn && relayMembership.data && (
-          <RelayMembershipLine
-            status={relayMembership.data}
-            claiming={claimMutation.isPending}
-            onClaim={claim}
-            onToken={() => openSettingsTab("team-sync")}
-            scope={activeRoom?.id}
-          />
+        {relayOn && relayMembership.data && <RelayMembershipLine status={relayMembership.data} />}
+        {selfMember && (
+          <MemberGroup label="You">
+            <MemberRow
+              member={{ ...selfMember, displayName: myName }}
+              self
+              online
+              presenceKnown={false}
+              dup={false}
+              relayRole={relayByMember.get(selfMember.id)?.role}
+              onRole={() => {}}
+              onRemove={() => {}}
+              onRegrant={() => {}}
+              onRevoke={() => {}}
+            >
+              <DeviceRows devices={groups.you} mine />
+            </MemberRow>
+          </MemberGroup>
         )}
-        <RowList label="Members">
-          {selfMember && (
-            <ListRow
-              leading={<Avatar name={selfMember.displayName} url={selfMember.avatarUrl} kind="human" size={22} />}
-              title={selfMember.displayName}
-              meta={`you · ${selfMember.role}`}
-              trailing={relayByMember.has(selfMember.id) ? <RelayMark role={relayByMember.get(selfMember.id)!.role} /> : undefined}
-            />
-          )}
-          {collaborators.map((member) => {
-            const relay = relayByMember.get(member.id);
-            return (
-              <MemberRow
-                key={member.id}
-                member={member}
-                online={onlineActors.has(member.actorId)}
-                presenceKnown={relayOn}
-                dup={(nameCounts.get(member.displayName) ?? 0) > 1 && member.index > 0}
-                relayRole={relay?.role}
-                onRole={(role) => setRoleMutation.mutate({ id: member.id, role })}
-                onRemove={() =>
-                  confirmThen("Remove this member from the roster?", () => removeMutation.mutate(member.id))
-                }
-                onRegrant={() => regrantMutation.mutate(member.id)}
-                onRevoke={() =>
-                  confirmThen(
-                    `Remove ${member.displayName} and revoke their access? The workspace key will be rotated so they can't read new messages.`,
-                    () => revokeMutation.mutate(member.id),
-                  )
-                }
-                onRemoveFromRelay={relay ? () => removeFromRelay(relay, member.displayName) : undefined}
-                hiddenHere={hiddenHere(member)}
-                onHideHere={member.leftAt ? (hide) => setHiddenLeftOne(member.id, hide) : undefined}
-                onLinkComputer={
-                  canLinkComputers && selfMember && likelyMeReason(member, selfMember.displayName, hosts.data ?? [])
-                    ? () => requestDevices({ open: "computer", member: { memberId: member.id, displayName: member.displayName } })
-                    : undefined
-                }
-              />
-            );
-          })}
-        </RowList>
+        {groups.boxes.length > 0 && (
+          <MemberGroup label="Boxes">
+            {groups.boxes.map((box) => {
+              const m = box.member;
+              const relay = m ? relayByMember.get(m.id) : undefined;
+              return (
+                <BoxRow
+                  key={box.key}
+                  box={box}
+                  relayRole={relay?.role}
+                  onRole={m ? (role) => setRoleMutation.mutate({ id: m.id, role }) : undefined}
+                  onRemove={m ? () => confirmThen(`Remove ${box.label} from the member list?`, () => removeMutation.mutate(m.id)) : undefined}
+                  onRevoke={
+                    m
+                      ? () =>
+                          confirmThen(
+                            `Remove ${box.label} and revoke its access? The workspace key will be rotated so it can't read new messages.`,
+                            () => revokeMutation.mutate(m.id),
+                          )
+                      : undefined
+                  }
+                  onRemoveFromRelay={relay ? () => removeFromRelay(relay, box.label) : undefined}
+                />
+              );
+            })}
+          </MemberGroup>
+        )}
+        {groups.people.length > 0 && (
+          <MemberGroup label="Other people">
+            {groups.people.map((person) => {
+              const member = person.member;
+              if (!member) {
+                return (
+                  <OwnerlessRow key={`owner:${person.devices[0]?.id}`} name={person.name}>
+                    <DeviceRows devices={person.devices} />
+                  </OwnerlessRow>
+                );
+              }
+              const relay = relayByMember.get(member.id);
+              return (
+                <MemberRow
+                  key={member.id}
+                  member={member}
+                  online={onlineActors.has(member.actorId)}
+                  presenceKnown={relayOn}
+                  dup={(nameCounts.get(member.displayName) ?? 0) > 1 && member.index > 0}
+                  relayRole={relay?.role}
+                  onRole={(role) => setRoleMutation.mutate({ id: member.id, role })}
+                  onRemove={() =>
+                    confirmThen("Remove this member from the roster?", () => removeMutation.mutate(member.id))
+                  }
+                  onRegrant={() => regrantMutation.mutate(member.id)}
+                  onRevoke={() =>
+                    confirmThen(
+                      `Remove ${member.displayName} and revoke their access? The workspace key will be rotated so they can't read new messages.`,
+                      () => revokeMutation.mutate(member.id),
+                    )
+                  }
+                  onRemoveFromRelay={relay ? () => removeFromRelay(relay, member.displayName) : undefined}
+                  hiddenHere={hiddenHere(member)}
+                  onHideHere={member.leftAt ? (hide) => setHiddenLeftOne(member.id, hide) : undefined}
+                  onLinkComputer={
+                    canLinkComputers && selfMember && likelyMeReason(member, selfMember.displayName, hosts.data ?? [])
+                      ? () => requestDevices({ open: "computer", member: { memberId: member.id, displayName: member.displayName } })
+                      : undefined
+                  }
+                >
+                  <DeviceRows devices={person.devices} />
+                </MemberRow>
+              );
+            })}
+          </MemberGroup>
+        )}
         {hiddenCount > 0 && (
           <button
             type="button"
@@ -2243,13 +2367,13 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
             {showHiddenLeft ? "Leave removed ones out" : `${hiddenCount} removed from view · Show`}
           </button>
         )}
-        {collaborators.length === 0 && hiddenCount === 0 && <EmptyHint text="No other members yet" />}
+        {groups.people.length === 0 && hiddenCount === 0 && <EmptyHint text="No other members yet" />}
       </Section>
 
       {relayOnly.length > 0 && (
         <Section
           title="Relay only"
-          info="Accounts the relay accepts writes from that match no member here (for example a box that never joined)."
+          help="people.relay-only" info="Accounts the relay accepts writes from that match no member here (for example a box that never joined)."
         >
           <RowList label="Relay only">
             {relayOnly.map((m) => {
@@ -2291,16 +2415,6 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
         </Section>
       )}
 
-      <Section title="Workers & hosts">
-        {(hosts.data ?? []).length === 0 ? (
-          <EmptyHint text="No hosts yet" action={<SetupAction flow="box" />} />
-        ) : (
-          <RowList label="Workers and hosts">
-            {(hosts.data ?? []).map((host) => <HostRow key={host.id} host={host} />)}
-          </RowList>
-        )}
-      </Section>
-
       {inviteOpen && (
         <Sheet
           title="Invite someone"
@@ -2314,7 +2428,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
             <Hint className="px-0">Single-use. Send it over a channel you trust.</Hint>
             <InfoTip
               label="invite links"
-              text="The link carries your safety code so they can check it came from you. To invite someone you already share another workspace with, use People."
+              help="invites.check-sender" text="The link carries your safety code so they can check it came from you. To invite someone you already share another workspace with, use People."
             />
           </div>
           <Button variant="primary" disabled={!activeRoom || inviteMutation.isPending} onClick={() => inviteMutation.mutate()}>
@@ -2337,7 +2451,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
                   <Hint className="px-0">Joins at a set role; revocable.</Hint>
                   <InfoTip
                     label="relay invite codes"
-                    text="Share a code so someone can join at a set role. Codes are revocable, can expire, and can cap how many times they're used. 0 days = never expires; 0 uses = unlimited. The code shows once, on creation."
+                    help="invites.relay-codes" text="Share a code so someone can join at a set role. Codes are revocable, can expire, and can cap how many times they're used. 0 days = never expires; 0 uses = unlimited. The code shows once, on creation."
                   />
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -2428,7 +2542,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
             <Hint className="px-0">A one-paste command for a headless box.</Hint>
             <InfoTip
               label="remote agents"
-              text="Generate makes the one-paste command a developer runs on its box (installs the CLI, connects to this workspace, starts the worker). Your relay issuer key mints the agent's identity token locally; only the token travels to the box."
+              help="people.remote-agents" text="Generate makes the one-paste command a developer runs on its box (installs the CLI, connects to this workspace, starts the worker). Your relay issuer key mints the agent's identity token locally; only the token travels to the box."
             />
           </div>
           {!issuerKey.data ? (
@@ -2529,10 +2643,110 @@ function RelayMark({ role }: { role: string }) {
 
 export type RosterMember = import("@/bindings/WorkspaceMemberDto").WorkspaceMemberDto & { index: number };
 
-/// One workspace member as a single row; role changes and removal live in
-/// the row menu (right-click, the hover "⋯", or Shift+F10).
+/// A group's small heading in the Members list ("You", "Boxes", "Other people").
+function MemberGroup({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div data-testid={`member-group-${label.toLowerCase().replace(/\s+/g, "-")}`}>
+      <div className="px-1 pb-0.5 text-[11px] font-medium" style={{ color: "var(--ligus-ink-soft)" }}>
+        {label}
+      </div>
+      <RowList label={label}>{children}</RowList>
+    </div>
+  );
+}
+
+/// A member's actions (the row's "⋯" menu): role changes, a new passkey,
+/// removal, relay removal, and "remove from view" for one who left.
+function memberActions(
+  member: RosterMember,
+  h: {
+    onRole: (role: string) => void;
+    onRemove: () => void;
+    onRegrant?: () => void;
+    onRevoke: () => void;
+    onRemoveFromRelay?: () => void;
+    onLinkComputer?: () => void;
+    hiddenHere?: boolean;
+    onHideHere?: (hide: boolean) => void;
+  },
+): RowAction[] {
+  // The backend computes each refusal with the fold's own rules (an older
+  // backend sends none: everything stays offered).
+  const refusalOf = (r: string) => member.roleOptions?.find((o) => o.role === r)?.refusal ?? null;
+  const roleActions: RowAction[] = MEMBER_ROLES.filter((r) => r !== member.role).map((r) => ({
+    label: `Change role to ${r}`,
+    onSelect: () => h.onRole(r),
+    disabled: Boolean(refusalOf(r)),
+    title: refusalOf(r) ?? undefined,
+  }));
+  return [
+    ...(h.onLinkComputer
+      ? [
+          {
+            label: `${LIKELY_ME_HINT}…`,
+            onSelect: h.onLinkComputer,
+            title: "Opens Add a computer: make it one of your devices, then remove this member",
+          },
+        ]
+      : []),
+    ...roleActions,
+    ...(h.onRegrant
+      ? [
+          {
+            label: "Allow new passkey",
+            onSelect: h.onRegrant,
+            disabled: Boolean(member.regrantRefusal),
+            title:
+              member.regrantRefusal ??
+              "Under rules v2, let them register a first passkey (after theirs were removed). Confirmed with your passkey.",
+          },
+        ]
+      : []),
+    {
+      label: "Remove",
+      onSelect: h.onRemove,
+      danger: true,
+      disabled: Boolean(member.removeRefusal),
+      title: member.removeRefusal ?? "Remove from the member list only",
+    },
+    {
+      label: "Remove & revoke",
+      onSelect: h.onRevoke,
+      danger: true,
+      disabled: Boolean(member.removeRefusal),
+      title: member.removeRefusal ?? "Remove and rotate the key so they lose access (for a bad actor)",
+    },
+    ...(h.onRemoveFromRelay
+      ? [
+          {
+            label: "Remove from relay…",
+            onSelect: h.onRemoveFromRelay,
+            danger: true,
+            title: "Remove them on the relay and from the workspace, then rotate the key",
+          },
+        ]
+      : []),
+    ...(h.onHideHere
+      ? [
+          h.hiddenHere
+            ? { label: "Show in the list", onSelect: () => h.onHideHere!(false) }
+            : {
+                label: "Remove from view",
+                onSelect: () => h.onHideHere!(true),
+                title: "Hides them on this device only; they stay listed until an Admin removes them",
+              },
+        ]
+      : []),
+  ];
+}
+
+/// One person as a single row ("Maya · Backend · Admin"), with their devices
+/// nested under it (`children`). Role changes and removal live in the row
+/// menu (right-click, the hover "⋯", or Shift+F10). `self` is your own row:
+/// its menu opens your profile and devices, never Remove.
 export function MemberRow({
   member,
+  self = false,
   online,
   presenceKnown,
   dup,
@@ -2545,8 +2759,10 @@ export function MemberRow({
   onLinkComputer,
   hiddenHere,
   onHideHere,
+  children,
 }: {
   member: RosterMember;
+  self?: boolean;
   online: boolean;
   presenceKnown: boolean;
   dup: boolean;
@@ -2564,80 +2780,28 @@ export function MemberRow({
   hiddenHere?: boolean;
   /// Set for a member who asked to leave: remove from view here, or show again.
   onHideHere?: (hide: boolean) => void;
+  /// Their devices, nested under the row.
+  children?: ReactNode;
 }) {
   const left = Boolean(member.leftAt);
-  // The backend computes each refusal with the fold's own rules (an older
-  // backend sends none: everything stays offered).
-  const refusalOf = (r: string) => member.roleOptions?.find((o) => o.role === r)?.refusal ?? null;
-  const roleActions: RowAction[] = MEMBER_ROLES.filter((r) => r !== member.role).map((r) => ({
-    label: `Change role to ${r}`,
-    onSelect: () => onRole(r),
-    disabled: Boolean(refusalOf(r)),
-    title: refusalOf(r) ?? undefined,
-  }));
-  const rm = useRowMenu(`Actions for ${member.displayName}`, [
-    ...(onLinkComputer
-      ? [
-          {
-            label: `${LIKELY_ME_HINT}…`,
-            onSelect: onLinkComputer,
-            title: "Opens Add a computer: make it one of your devices, then remove this member",
-          },
-        ]
-      : []),
-    ...roleActions,
-    {
-      label: "Allow new passkey",
-      onSelect: onRegrant,
-      disabled: Boolean(member.regrantRefusal),
-      title:
-        member.regrantRefusal ??
-        "Under rules v2, let them register a first passkey (after theirs were removed). Confirmed with your passkey.",
-    },
-    {
-      label: "Remove",
-      onSelect: onRemove,
-      danger: true,
-      disabled: Boolean(member.removeRefusal),
-      title: member.removeRefusal ?? "Remove from the member list only",
-    },
-    {
-      label: "Remove & revoke",
-      onSelect: onRevoke,
-      danger: true,
-      disabled: Boolean(member.removeRefusal),
-      title: member.removeRefusal ?? "Remove and rotate the key so they lose access (for a bad actor)",
-    },
-    ...(onRemoveFromRelay
-      ? [
-          {
-            label: "Remove from relay…",
-            onSelect: onRemoveFromRelay,
-            danger: true,
-            title: "Remove them on the relay and from the workspace, then rotate the key",
-          },
-        ]
-      : []),
-    ...(onHideHere
-      ? [
-          hiddenHere
-            ? { label: "Show in the list", onSelect: () => onHideHere(false) }
-            : {
-                label: "Remove from view",
-                onSelect: () => onHideHere(true),
-                title: "Hides them on this device only; they stay listed until an Admin removes them",
-              },
-        ]
-      : []),
-  ]);
+  const actions: RowAction[] = self
+    ? [
+        { label: "Edit profile…", onSelect: () => openSettingsTab("account") },
+        { label: "My devices…", onSelect: () => requestDevices({ open: "list" }) },
+      ]
+    : memberActions(member, { onRole, onRemove, onRegrant, onRevoke, onRemoveFromRelay, onLinkComputer, hiddenHere, onHideHere });
+  const rm = useRowMenu(`Actions for ${self ? "you" : member.displayName}`, actions);
+  const role = roleLabel(member.role);
   return (
     <li className="px-1" {...rm.rowProps} data-testid={`member-${member.id}`} style={left ? { opacity: 0.6 } : undefined}>
       <div className="ligus-listrow flex items-center gap-2" data-tip={onLinkComputer ? LIKELY_ME_HINT : undefined}>
         <span className="relative shrink-0">
           <Avatar name={member.displayName} url={member.avatarUrl} kind="human" size={22} />
-          <span className="absolute -bottom-0.5 -right-0.5 inline-flex rounded-full" style={{ background: "var(--ligus-panel)" }}>
-            <StatusDot on={online} size={8} label={presenceKnown ? (online ? "Online" : "Offline") : "Presence needs a relay"} />
-          </span>
+          {!self && (
+            <span className="absolute -bottom-0.5 -right-0.5 inline-flex rounded-full" style={{ background: "var(--ligus-panel)" }}>
+              <StatusDot on={online} size={8} label={presenceKnown ? (online ? "Online" : "Offline") : "Presence needs a relay"} />
+            </span>
+          )}
         </span>
         <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
           <span className="shrink-0 truncate text-[13px] font-medium">{member.displayName}</span>
@@ -2647,7 +2811,7 @@ export function MemberRow({
             </span>
           )}
           <span className="min-w-0 flex-1 truncate text-[11.5px] text-ink-soft">
-            {member.title ? `${member.title} · ${member.role}` : member.role}
+            {member.title ? `${member.title} · ${role}` : role}
             {left && (
               <span data-testid="member-left" data-tip="They left on their own. Until an Admin removes them they're still a member and keep their keys">
                 {" "}
@@ -2659,33 +2823,152 @@ export function MemberRow({
           </span>
         </span>
         {member.isFounder && <Badge title="The workspace's founder: nobody can remove or demote them">founder</Badge>}
-        {member.kind === "service" && (
-          <Badge title="A box (ligus serve or a worker): its own member, at most Contributor">service</Badge>
-        )}
         {relayRole && <RelayMark role={relayRole} />}
         {rm.button}
       </div>
+      {children}
       {rm.menu}
     </li>
   );
 }
 
-/// A single registered device/worker: label, a kind chip, an online/offline
-/// status dot, and a relative "last seen".
-export function HostRow({ host }: { host: WorkspaceHostDto }) {
-  const gateways = hostGatewaysLabel(host);
-  const tip = [gateways ? `Gateways: ${gateways}` : "", host.build ? `Ligus ${host.build}` : ""].filter(Boolean).join(" · ");
-  // Idle: no beat for 30 days (workspace model v3, 10.1), shown grey.
-  const idle = !host.online && isIdleSince(host.lastSeen);
+/// Devices registered by an owner no listed member matches.
+function OwnerlessRow({ name, children }: { name: string; children: ReactNode }) {
   return (
-    <ListRow
-      leading={<StatusDot on={host.online} size={8} label={host.online ? "Online" : idle ? "Idle" : "Offline"} />}
-      title={<span style={idle ? { opacity: 0.6 } : undefined}>{host.label || "Unnamed host"}</span>}
-      meta={[host.kind, host.online ? "online" : idle ? "idle" : relativeAgo(host.lastSeen), host.readiness].filter(Boolean).join(" · ")}
-      tip={tip || undefined}
-    >
-      {host.kind === "worker" && host.build && host.upgradeTo ? <HostUpdateLine build={host.build} next={host.upgradeTo} /> : null}
-    </ListRow>
+    <li className="px-1">
+      <div className="ligus-listrow flex items-center gap-2">
+        <Avatar name={name} url={null} kind="human" size={22} />
+        <span className="min-w-0 truncate text-[13px] font-medium">{name}</span>
+      </div>
+      {children}
+    </li>
+  );
+}
+
+/// A host's details for a row's tooltip: readiness, gateways, build.
+function hostDetails(host: WorkspaceHostDto | undefined, lastSeen: string): string {
+  if (!host) return lastSeen;
+  const gateways = hostGatewaysLabel(host);
+  return [lastSeen, host.readiness, gateways ? `Gateways: ${gateways}` : "", host.build ? `Ligus ${host.build}` : ""]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+/// "online", "idle", "3m ago": a host's or device's presence in words.
+function presenceWords(online: boolean, lastSeen: string | null | undefined): string {
+  if (online) return "Online";
+  if (lastSeen && isIdleSince(lastSeen)) return "Idle";
+  return lastSeen ? `Last seen ${relativeAgo(lastSeen)}` : "Offline";
+}
+
+/// The small nested rows under a person: one per device, a status dot, its
+/// name, and "runs @agent" when agents run there. Details are in the
+/// tooltip; your own devices' "⋯" opens My devices (rename, revoke).
+export function DeviceRows({ devices, mine = false }: { devices: DeviceItem[]; mine?: boolean }) {
+  if (devices.length === 0) return null;
+  return (
+    <ul role="list" aria-label="Devices" className="pb-1 pl-[30px]">
+      {devices.map((d) => (
+        <DeviceRow key={d.id} d={d} mine={mine} />
+      ))}
+    </ul>
+  );
+}
+
+function DeviceRow({ d, mine }: { d: DeviceItem; mine: boolean }) {
+  const seen = d.host?.lastSeen || d.device?.lastSeen || null;
+  const words = d.device?.thisDevice ? "This device" : presenceWords(d.online, seen);
+  const pending = d.device?.state === "pending";
+  const runs = runsHint(d.runs);
+  const rm = useRowMenu(
+    `Actions for ${d.label}`,
+    mine ? [{ label: d.device?.thisDevice ? "My devices…" : "Rename or revoke…", onSelect: () => requestDevices({ open: "list" }) }] : [],
+  );
+  return (
+    <li {...rm.rowProps} data-testid={`device-${d.id}`} className="flex min-h-[24px] items-center gap-2 text-[12px]" style={pending ? { opacity: 0.6 } : undefined}>
+      <StatusDot on={d.online} size={7} label={pending ? "Not used yet" : words} />
+      <span className="flex min-w-0 flex-1 items-baseline gap-1.5" data-tip={hostDetails(d.host, pending ? "Not used yet" : words)}>
+        <span className="min-w-0 truncate">{d.label}</span>
+        {runs && (
+          <span className="shrink-0 whitespace-nowrap text-[11.5px] text-ink-soft" data-testid="runs-hint" data-tip={d.runs.map((n) => `@${n}`).join(", ")}>
+            {runs}
+          </span>
+        )}
+      </span>
+      {rm.button}
+      {rm.menu}
+    </li>
+  );
+}
+
+/// One box, once: its host record and its member are one row
+/// ("home-server · online · offers rdna"). Its member identity (a service
+/// member, at most Contributor) shows in the "⋯" menu, with the member
+/// actions.
+export function BoxRow({
+  box,
+  relayRole,
+  onRole,
+  onRemove,
+  onRevoke,
+  onRemoveFromRelay,
+}: {
+  box: BoxItem;
+  relayRole?: string;
+  onRole?: (role: string) => void;
+  onRemove?: () => void;
+  onRevoke?: () => void;
+  onRemoveFromRelay?: () => void;
+}) {
+  const host = box.host;
+  const m = box.member;
+  const idle = host ? !host.online && isIdleSince(host.lastSeen) : false;
+  const status = host ? (host.online ? "online" : idle ? "idle" : "offline") : "not seen yet";
+  // One offer and "+N" at most, so the line never cuts a name.
+  const offers = host ? offersHint(host, 1) : "";
+  const runs = runsHint(box.runs);
+  const who = m
+    ? `Member · ${roleLabel(m.role)}${relayRole ? " · on the relay" : ""}`
+    : host?.mine
+      ? "One of your devices"
+      : host?.ownerName
+        ? `Added by ${host.ownerName}`
+        : "";
+  const actions: RowAction[] = [
+    ...(who ? [{ label: who, onSelect: () => {}, disabled: true, title: m ? "A box is its own member, at most Contributor" : undefined }] : []),
+    ...(host?.readiness ? [{ label: host.readiness, onSelect: () => {}, disabled: true }] : []),
+    ...(host ? [{ label: "Copy box id", onSelect: () => void navigator.clipboard.writeText(host.id).catch(() => {}) }] : []),
+    ...(m && onRole && onRemove && onRevoke ? memberActions(m, { onRole, onRemove, onRevoke, onRemoveFromRelay }) : []),
+  ];
+  const rm = useRowMenu(`Actions for ${box.label}`, actions);
+  return (
+    <li className="px-1" {...rm.rowProps} data-testid={`box-${box.key}`}>
+      <div
+        className="ligus-listrow flex items-center gap-2"
+        data-tip={hostDetails(host, host && !host.online ? presenceWords(false, host.lastSeen) : "") || undefined}
+      >
+        <span className="grid w-[22px] shrink-0 place-items-center">
+          <StatusDot on={Boolean(host?.online)} size={8} label={host ? (host.online ? "Online" : idle ? "Idle" : "Offline") : "Not seen yet"} />
+        </span>
+        <span className="flex min-w-0 flex-1 items-baseline gap-1.5">
+          <span className="min-w-0 truncate text-[13px] font-medium" style={idle ? { opacity: 0.6 } : undefined}>
+            {box.label}
+          </span>
+          <span className="shrink-0 whitespace-nowrap text-[11.5px] text-ink-soft">
+            {status}
+            {offers ? ` · ${offers}` : ""}
+          </span>
+        </span>
+        {rm.button}
+      </div>
+      {runs && (
+        <div className="pl-[30px] text-[11.5px] text-ink-soft" data-testid="runs-hint" data-tip={box.runs.map((n) => `@${n}`).join(", ")}>
+          {runs}
+        </div>
+      )}
+      {host?.build && host.upgradeTo ? <HostUpdateLine build={host.build} next={host.upgradeTo} /> : null}
+      {rm.menu}
+    </li>
   );
 }
 
@@ -2694,11 +2977,11 @@ export function HostRow({ host }: { host: WorkspaceHostDto }) {
 export const HOST_UPGRADE_HOW =
   "On the box, run ligus-local upgrade. It upgrades the way Ligus was installed there (brew upgrade ligus for Homebrew), restarts the box and checks it. Ligus never upgrades a box on its own.";
 
-/// One grey line under a box or worker row: "0.4.1 → 0.5.0 available · how".
+/// One grey line under a box row: "0.4.1 → 0.5.0 available · how".
 export function HostUpdateLine({ build, next }: { build: string; next: string }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="pl-[18px] text-[11.5px]" style={{ color: "var(--ligus-ink-soft)" }} data-testid="host-update">
+    <div className="pl-[30px] text-[11.5px]" style={{ color: "var(--ligus-ink-soft)" }} data-testid="host-update">
       <span>
         {build} → {next} available ·{" "}
       </span>

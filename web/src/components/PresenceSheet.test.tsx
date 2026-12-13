@@ -29,6 +29,21 @@ describe("PresenceSheet", () => {
     expect(invoke).toHaveBeenCalledWith("presence_cancel");
     expect(screen.queryByRole("dialog")).toBeNull();
   });
+  // #376: asked for from Settings (a z-[900] modal), the sheet showed
+  // behind it. It stacks above every modal layer, confirm dialogs included.
+  it("opens above Settings and the other modals", async () => {
+    render(<PresenceSheet />);
+    await act(async () => {
+      handlers["presence://requested"]({ payload: { kind: "passkeyRegistered", summary: "Add a passkey", digestShort: "ab", op: "create" } });
+    });
+    let el: HTMLElement | null = screen.getByRole("dialog", { name: "Confirm with passkey" });
+    let z = 0;
+    for (; el; el = el.parentElement) {
+      const m = /\bz-\[(\d+)\]/.exec(el.className);
+      if (m) z = Math.max(z, Number(m[1]));
+    }
+    expect(z).toBeGreaterThan(990);
+  });
   it("closes when the browser finished", async () => {
     render(<PresenceSheet />);
     await act(async () => {
@@ -86,7 +101,7 @@ describe("PresenceSheet", () => {
         payload: { kind: "memberRemoved", summary: "Remove member bea", digestShort: "1a2b", op: "get", via: "dismissed" },
       });
     });
-    expect(screen.getByTestId("presence-native").textContent).toContain("closed the system passkey dialog");
+    expect(screen.getByTestId("presence-native").textContent).toContain("system passkey dialog closed or couldn't open");
     expect(screen.getByText("Use the browser instead")).toBeTruthy();
     expect(screen.getByText("Use recovery key")).toBeTruthy();
     expect(screen.getByText("Cancel")).toBeTruthy();

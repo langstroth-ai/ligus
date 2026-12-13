@@ -30,6 +30,16 @@ impl MarkKind {
         }
     }
 
+    /// The kind as people read it: "Working on", "Don't touch", "Please
+    /// review" (`as_str` is what agents read, next to the directive kinds).
+    pub fn label(self) -> &'static str {
+        match self {
+            MarkKind::Claim => "Working on",
+            MarkKind::UnderConstruction => "Don't touch",
+            MarkKind::NeedsReview => "Please review",
+        }
+    }
+
     /// Default lifetime: claims 4 h, locks 1 h, review markers until cleared.
     pub fn default_ttl_ms(self) -> Option<i64> {
         match self {
@@ -40,12 +50,7 @@ impl MarkKind {
     }
 
     pub fn parse(s: &str) -> Option<Self> {
-        match s
-            .trim()
-            .to_lowercase()
-            .replace(['-', '_', ' '], "")
-            .as_str()
-        {
+        match s.trim().to_lowercase().replace(['-', '_', ' '], "").as_str() {
             "claim" | "todo" => Some(MarkKind::Claim),
             "underconstruction" | "lock" | "wip" => Some(MarkKind::UnderConstruction),
             "needsreview" | "review" => Some(MarkKind::NeedsReview),
@@ -106,30 +111,50 @@ impl WorkspaceMark {
         }
     }
 
-    /// One line for an agent's context.
-    pub fn describe(&self) -> String {
-        let target = if !self.task_id.is_empty() {
+    /// What the mark is on: a path (with its lines) or a task.
+    fn target(&self) -> String {
+        if !self.task_id.is_empty() {
             format!("task {}", self.task_id)
         } else {
             match self.lines {
                 Some((a, b)) => format!("{}:{a}-{b}", self.path),
                 None => self.path.clone(),
             }
-        };
-        let note = if self.note.trim().is_empty() {
+        }
+    }
+
+    fn note_suffix(&self) -> String {
+        if self.note.trim().is_empty() {
             String::new()
         } else {
             format!(" — {}", self.note.trim())
+        }
+    }
+
+    /// One line for an agent's context.
+    pub fn describe(&self) -> String {
+        format!("[{}] {} by {}{}", self.kind.as_str(), self.target(), self.by, self.note_suffix())
+    }
+
+    /// One line for people: "src/x.rs: Working on, by @b — note".
+    pub fn describe_plain(&self) -> String {
+        format!("{}: {}, by {}{}", self.target(), self.kind.label(), self.by, self.note_suffix())
+    }
+
+    /// How a change touching this mark reads: "src/x.rs, which @b is
+    /// working on".
+    pub fn conflict_phrase(&self) -> String {
+        let what = match self.kind {
+            MarkKind::Claim => "is working on",
+            MarkKind::UnderConstruction => "asked not to touch",
+            MarkKind::NeedsReview => "asked to have reviewed",
         };
-        format!("[{}] {target} by {}{note}", self.kind.as_str(), self.by)
+        format!("{}, which {} {what}", self.target(), self.by)
     }
 }
 
 /// Active marks, newest first.
-pub fn active<'a>(
-    marks: impl IntoIterator<Item = &'a WorkspaceMark>,
-    now_ms: i64,
-) -> Vec<&'a WorkspaceMark> {
+pub fn active<'a>(marks: impl IntoIterator<Item = &'a WorkspaceMark>, now_ms: i64) -> Vec<&'a WorkspaceMark> {
     let mut v: Vec<_> = marks.into_iter().filter(|m| m.active(now_ms)).collect();
     v.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then(a.id.cmp(&b.id)));
     v
@@ -152,11 +177,7 @@ pub fn conflicts<'a>(
 
 /// The marks block put in an agent's context: what others are working on and
 /// what is locked. At most `max` lines.
-pub fn context_block<'a>(
-    marks: impl IntoIterator<Item = &'a WorkspaceMark>,
-    now_ms: i64,
-    max: usize,
-) -> Option<String> {
+pub fn context_block<'a>(marks: impl IntoIterator<Item = &'a WorkspaceMark>, now_ms: i64, max: usize) -> Option<String> {
     let act = active(marks, now_ms);
     if act.is_empty() {
         return None;
@@ -228,23 +249,35 @@ mod tests {
 
     #[test]
     fn context_block_lists_active_marks() {
-        let marks = [
-            mark(MarkKind::Claim, "src/a.rs", "coder", 5),
-            mark(MarkKind::Claim, "old.rs", "coder", -5 * 3_600_000),
-        ];
+        let marks = [mark(MarkKind::Claim, "src/a.rs", "coder", 5), mark(MarkKind::Claim, "old.rs", "coder", -5 * 3_600_000)];
         let b = context_block(&marks, 10, 10).unwrap();
         assert!(b.contains("[claim] src/a.rs by coder"));
         assert!(!b.contains("old.rs"));
         assert!(context_block(&marks[1..], 10, 10).is_none());
     }
 
+    /// People read plain words; agents keep the directive kinds.
+    #[test]
+    fn plain_wording_for_people() {
+        let mut claim = mark(MarkKind::Claim, "src/x.rs", "", 0);
+        claim.by = "@b".into();
+        claim.note = "fix the parser".into();
+        let mut lock = mark(MarkKind::UnderConstruction, "src/x.rs", "", 0);
+        lock.by = "Ana".into();
+        lock.note = String::new();
+        lock.lines = Some((10, 40));
+        assert_eq!((MarkKind::Claim.label(), MarkKind::UnderConstruction.label(), MarkKind::NeedsReview.label()), ("Working on", "Don't touch", "Please review"));
+        assert_eq!(claim.describe_plain(), "src/x.rs: Working on, by @b — fix the parser");
+        assert_eq!(lock.describe_plain(), "src/x.rs:10-40: Don't touch, by Ana");
+        assert_eq!(claim.conflict_phrase(), "src/x.rs, which @b is working on");
+        assert_eq!(lock.conflict_phrase(), "src/x.rs:10-40, which Ana asked not to touch");
+        assert!(claim.describe().starts_with("[claim] src/x.rs by @b"));
+    }
+
     #[test]
     fn kinds_parse_loosely() {
         assert_eq!(MarkKind::parse("lock"), Some(MarkKind::UnderConstruction));
-        assert_eq!(
-            MarkKind::parse("Under-Construction"),
-            Some(MarkKind::UnderConstruction)
-        );
+        assert_eq!(MarkKind::parse("Under-Construction"), Some(MarkKind::UnderConstruction));
         assert_eq!(MarkKind::parse("needs_review"), Some(MarkKind::NeedsReview));
         assert_eq!(MarkKind::parse("TODO"), Some(MarkKind::Claim));
         assert_eq!(MarkKind::parse("nope"), None);

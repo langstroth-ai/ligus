@@ -78,8 +78,20 @@ export function openAdmitBox() {
 /// pane's action); App owns the wizard.
 export const OPEN_SETUP_EVENT = "ligus:open-setup";
 
-export function openSetup(flow: string) {
+/// Inputs the next wizard of a flow starts with (a server found on this
+/// device), taken once by the wizard. Never a secret.
+let setupPrefill: { flow: string; inputs: Record<string, string> } | null = null;
+
+export function openSetup(flow: string, inputs?: Record<string, string>) {
+  setupPrefill = inputs ? { flow, inputs } : null;
   window.dispatchEvent(new CustomEvent<string>(OPEN_SETUP_EVENT, { detail: flow }));
+}
+
+/// The inputs `openSetup` left for `flow`, once.
+export function takeSetupPrefill(flow: string): Record<string, string> {
+  const p = setupPrefill;
+  setupPrefill = null;
+  return p && p.flow === flow ? p.inputs : {};
 }
 
 /// Open the Archived proposals view (Review ⋯, ⌘K) from anywhere; App owns it.

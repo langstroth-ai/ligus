@@ -67,23 +67,67 @@ const EXCERPT_CHARS: usize = 400;
 pub(crate) struct SessionBusyGuard {
     app: AppHandle,
     session_id: Uuid,
+    /// The slot's owner token: a guard frees only its own slot, never one a
+    /// later turn took after `reset_chat_dispatch` cleared this one.
+    token: u64,
+}
+
+/// Each slot's owner token.
+static NEXT_SLOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Take `session_id`'s slot in `slots`: its token, or `None` when it is held.
+fn claim_slot(slots: &mut std::collections::HashMap<Uuid, u64>, session_id: Uuid) -> Option<u64> {
+    if slots.contains_key(&session_id) {
+        return None;
+    }
+    let token = NEXT_SLOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    slots.insert(session_id, token);
+    Some(token)
+}
+
+/// Free `session_id`'s slot if `token` still owns it.
+fn release_slot(slots: &mut std::collections::HashMap<Uuid, u64>, session_id: Uuid, token: u64) {
+    if slots.get(&session_id) == Some(&token) {
+        slots.remove(&session_id);
+    }
 }
 
 impl SessionBusyGuard {
     pub(crate) fn acquire(app: &AppHandle, session_id: Uuid) -> Result<Self, String> {
         let state = app.state::<AppState>();
         let mut inflight = state.responding.lock().unwrap();
-        if !inflight.insert(session_id) {
+        let Some(token) = claim_slot(&mut inflight, session_id) else {
             return Err("another response or workflow is already running in this chat".into());
-        }
-        Ok(Self { app: app.clone(), session_id })
+        };
+        Ok(Self { app: app.clone(), session_id, token })
     }
 }
 
 impl Drop for SessionBusyGuard {
     fn drop(&mut self) {
         let state = self.app.state::<AppState>();
-        state.responding.lock().unwrap().remove(&self.session_id);
+        release_slot(&mut state.responding.lock().unwrap(), self.session_id, self.token);
+    }
+}
+
+#[cfg(test)]
+mod busy_slot_tests {
+    use super::*;
+
+    /// After a reset frees a wedged turn's slot and a second turn takes it,
+    /// the first turn's guard dropping late leaves the second's slot held.
+    #[test]
+    fn a_guard_frees_only_its_own_slot() {
+        let mut slots = std::collections::HashMap::new();
+        let chat = Uuid::new_v4();
+        let first = claim_slot(&mut slots, chat).expect("free");
+        assert!(claim_slot(&mut slots, chat).is_none(), "held");
+        slots.remove(&chat); // reset_chat_dispatch
+        let second = claim_slot(&mut slots, chat).expect("free again");
+        release_slot(&mut slots, chat, first);
+        assert_eq!(slots.get(&chat), Some(&second), "the first guard's drop leaves the second's slot");
+        release_slot(&mut slots, chat, second);
+        assert!(slots.is_empty());
     }
 }
 
@@ -370,7 +414,6 @@ async fn drive_run_inner(
                     PreparedStage::Remote { agent_author, prompt_message_id, host_id } => {
                         let wait = RemoteWait { host_id: &host_id, reference: format!("{run_id}:{node_id}") };
                         await_remote_stage(
-                            app,
                             state,
                             session_id,
                             run_id,
@@ -596,7 +639,6 @@ pub(crate) fn stage_owner_runs_here(local_actor_id: &str, owner_actor_id: &str) 
 ///      shape, and every single-remote-stage ready-set) is unaffected.
 #[allow(clippy::too_many_arguments)]
 async fn await_remote_stage(
-    app: &AppHandle,
     state: &State<'_, AppState>,
     session_id: Uuid,
     run_id: Uuid,
@@ -605,9 +647,7 @@ async fn await_remote_stage(
     agent_author: &str,
     wait: RemoteWait<'_>,
 ) -> Result<TurnOutcome, String> {
-    let started = Instant::now();
-    let deadline = started + REMOTE_STAGE_TIMEOUT;
-    let mut offered = false;
+    let deadline = Instant::now() + REMOTE_STAGE_TIMEOUT;
     loop {
         // Observe (don't consume) cancellation — the top-of-loop handler still
         // needs to see it to settle the run.
@@ -623,21 +663,6 @@ async fn await_remote_stage(
         {
             crate::flow::record_stage_wait(state, session_id, prompt_message_id, message_id, wait.host_id, wait.reference.clone());
             return Ok(TurnOutcome { message_id, body });
-        }
-        // Opt-in backpressure: a stage queued on a busy or offline host may
-        // be taken by this device when it is idle and can run the agent.
-        if !offered && started.elapsed() >= crate::flow::IDLE_OFFER_AFTER {
-            offered = true;
-            if let Some(responder) = crate::flow::offer_stage_here(state, session_id, prompt_message_id, agent_author) {
-                let workspace_id = state
-                    .service
-                    .lock()
-                    .unwrap()
-                    .workspace_of(session_id)
-                    .map_err(map_err)?
-                    .ok_or("unknown session")?;
-                return crate::run_turn_answering(app, state, session_id, workspace_id, &responder, Some(prompt_message_id)).await;
-            }
         }
         if Instant::now() >= deadline {
             return Err(format!(

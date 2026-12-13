@@ -28,18 +28,22 @@ use crate::provider::ChatTurn;
 mod agent_run;
 mod approval_check;
 pub use approval_check::WorkspaceApprovers;
+mod access;
+pub use access::{accept_from_others_env, GrantRow, ACCESS_GRANTS_ENV};
 mod asks;
 pub use asks::{answer_record, AskChoice, OutsidePrompt, OUTSIDE_AGENT_KEY};
 mod attachments;
 mod changes;
 mod computer_link;
 pub use computer_link::LinkPreview;
+mod device_privacy;
+pub use device_privacy::{DeviceStanding, PartlyRevoked};
 pub use leave::{leave_consequence, LeaveCheck, LEAVE_CONSEQUENCE, NOT_REVOKING};
 pub use changes::{ChangeFeed, ChangeOrigin, ChatChange, CHANGE_FEED_CAPACITY};
 mod facts;
 mod guards;
 mod identity;
-mod keys;
+pub mod keys;
 mod leave;
 mod links;
 mod memory;
@@ -51,13 +55,14 @@ mod phone_sign;
 mod presence;
 mod relay_removal;
 mod rules4_switch;
-pub use rules4_switch::{DeviceBuild, EndpointRuntime, Rules4Report, RULES4_CHANGES};
+mod turn_stop;
+pub use rules4_switch::{build_enforces, min_build_for, rules_changes, DeviceBuild, EndpointRuntime, Rules4Report, RULES4_CHANGES, RULES5_CHANGES, RULES6_CHANGES};
 pub use relay_removal::{RelayRemoval, RelayRemovalError, RelaySubject, BOX_SUBJECT_PREFIX};
 mod repos;
 pub use repos::canonical_from_input;
 pub use keys::RotationIssued;
 pub use phone_sign::{phone_label, PhoneDraft, BAD_CONSENT, RENAME_ON_DESKTOP, STALE_DRAFT};
-pub use presence::{summarize, summarize_with, MatchContext, PresenceDraft, PresenceProvider, PresenceRequest};
+pub use presence::{summarize, summarize_with, LocalPresence, MatchContext, PresenceDraft, PresenceProvider, PresenceRequest};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
@@ -95,6 +100,18 @@ pub(crate) fn test_account_for(actor_id: &str) -> Uuid {
     let mut b = [0u8; 16];
     b.copy_from_slice(&h[..16]);
     uuid::Builder::from_random_bytes(b).into_uuid()
+}
+
+/// Replies waiting to be completed at most ([`ChatService::defer_completion`]).
+const MAX_DEFERRED_COMPLETIONS: usize = 1024;
+
+/// A reply's completion that couldn't be written yet.
+#[derive(Debug, Clone)]
+struct DeferredCompletion {
+    session_id: Uuid,
+    workspace_id: Uuid,
+    body: String,
+    status: ligus_core::outcome::ReplyStatus,
 }
 
 pub struct ChatService {
@@ -182,11 +199,20 @@ pub struct ChatService {
     /// What runs each reply this process is streaming (harness, source,
     /// model, host), so its completion reports it (workspace model v3, 8.1).
     reply_runs: std::collections::HashMap<Uuid, ligus_core::outcome::ReplyOutcome>,
+    /// Replies whose completion this process couldn't write (a storage
+    /// error, retried once already): completed on a later sync
+    /// ([`ChatService::finish_deferred_completions`]), so they don't stay
+    /// streaming until the next restart.
+    deferred_completions: std::collections::HashMap<Uuid, DeferredCompletion>,
     /// The dispatcher's wait clock (design repos-and-checkouts 11.4): per
     /// claim key, the holder and epoch this device last saw and since when,
     /// so "how long has this holder been silent" restarts at every new
     /// holder whichever path asks (both gates, the watcher, the worker).
     dispatch_seen: std::collections::HashMap<Uuid, (Option<Uuid>, u32, std::time::Instant)>,
+    /// Contested turns this device holds and waits to see settled before it
+    /// runs them: per claim key, the store row its claim is at or below and
+    /// since when ([`ChatService::dispatch_turn`]).
+    settling: std::collections::HashMap<Uuid, (i64, std::time::Instant)>,
     /// Where every append is published ([`ChatService::subscribe`]).
     changes: ChangeFeed,
 }
@@ -256,7 +282,9 @@ impl ChatService {
             stream_hold: std::collections::HashMap::new(),
             chunk_flushed: std::collections::HashMap::new(),
             reply_runs: std::collections::HashMap::new(),
+            deferred_completions: std::collections::HashMap::new(),
             dispatch_seen: std::collections::HashMap::new(),
+            settling: std::collections::HashMap::new(),
             changes: ChangeFeed::default(),
         }
     }
@@ -1434,6 +1462,14 @@ impl ChatService {
         self.reply_runs.insert(message_id, run);
     }
 
+    /// The model that actually answered reply `message_id`, when the
+    /// runtime only named a router (`auto`): its outcome shows this instead.
+    pub fn note_reply_model(&mut self, message_id: Uuid, model: &str) {
+        if let Some(run) = self.reply_runs.get_mut(&message_id) {
+            run.model = model.to_string();
+        }
+    }
+
     /// Finish a streamed reply with `status` (`ok`, `failed`, `canceled`):
     /// its `MessageCompleted` carries the outcome, with what ran it when the
     /// turn said so ([`Self::note_reply_run`]).
@@ -1447,11 +1483,53 @@ impl ChatService {
     ) -> Result<()> {
         let body = self.redact_for_log(workspace_id, session_id, body.into());
         self.stream_hold.remove(&message_id);
-        let outcome = self.reply_runs.remove(&message_id).unwrap_or_default().with_status(status).sanitized();
+        // Kept until the append lands, so a retry still reports what ran it.
+        let outcome = self.reply_runs.get(&message_id).cloned().unwrap_or_default().with_status(status).sanitized();
         self.append_for_message(session_id, workspace_id, message_id, SessionEvent::MessageCompleted { message_id, body, outcome: Some(outcome) })?;
+        self.reply_runs.remove(&message_id);
         self.agent_messages.remove(&message_id);
         self.chunk_flushed.remove(&message_id);
+        self.deferred_completions.remove(&message_id);
         Ok(())
+    }
+
+    /// Remember that reply `message_id`'s completion couldn't be written,
+    /// to write it on a later sync ([`Self::finish_deferred_completions`]).
+    pub fn defer_completion(&mut self, session_id: Uuid, workspace_id: Uuid, message_id: Uuid, body: String, status: ligus_core::outcome::ReplyStatus) {
+        if self.deferred_completions.len() >= MAX_DEFERRED_COMPLETIONS && !self.deferred_completions.contains_key(&message_id) {
+            tracing::warn!(target: "dispatch", message = %message_id, "too many replies waiting to be completed; this one waits for the next restart");
+            return;
+        }
+        self.deferred_completions.insert(message_id, DeferredCompletion { session_id, workspace_id, body, status });
+    }
+
+    /// Complete the replies whose completion failed earlier
+    /// ([`Self::defer_completion`]), unless one was completed meanwhile (on
+    /// another device, or by a reset). One that fails again waits for the
+    /// next call. Returns how many were completed.
+    pub fn finish_deferred_completions(&mut self) -> usize {
+        let waiting: Vec<Uuid> = self.deferred_completions.keys().copied().collect();
+        let mut done = 0;
+        for message_id in waiting {
+            let Some(d) = self.deferred_completions.get(&message_id).cloned() else { continue };
+            let streaming = match self.load_in(d.workspace_id, d.session_id) {
+                Ok(Some(s)) => s.messages.iter().any(|m| m.id == message_id && m.is_streaming),
+                Ok(None) => false,
+                Err(e) => {
+                    tracing::debug!(target: "dispatch", message = %message_id, "deferred completion waits: {e}");
+                    continue;
+                }
+            };
+            if !streaming {
+                self.deferred_completions.remove(&message_id);
+                continue;
+            }
+            match self.complete_assistant_message_as(d.session_id, d.workspace_id, message_id, d.body, d.status) {
+                Ok(()) => done += 1,
+                Err(e) => tracing::debug!(target: "dispatch", message = %message_id, "deferred completion failed again: {e}"),
+            }
+        }
+        done
     }
 
     /// Startup sweep: clear stale `is_streaming` flags left by a hard quit
@@ -1481,6 +1559,16 @@ impl ChatService {
     pub fn clear_stale_streaming(&mut self) -> Result<usize> {
         let mut cleared = 0usize;
         for session_id in self.store.list_session_ids()? {
+            cleared += self.clear_stale_streaming_in(session_id)?;
+        }
+        Ok(cleared)
+    }
+
+    /// [`Self::clear_stale_streaming`] for one chat only: a chat's reset
+    /// never touches this device's live turns in other chats.
+    pub fn clear_stale_streaming_in(&mut self, session_id: Uuid) -> Result<usize> {
+        let mut cleared = 0usize;
+        {
             // Isolate per-session failures. `load` projects the workspace config
             // log on every call, so a single un-projectable session (e.g. leftover
             // events from a since-rotated device/founder identity) would otherwise
@@ -1489,10 +1577,10 @@ impl ChatService {
             // a session we can't load and keep going.
             let session = match self.load(session_id) {
                 Ok(Some(s)) => s,
-                Ok(None) => continue,
+                Ok(None) => return Ok(0),
                 Err(e) => {
                     eprintln!("clear stale streaming: skipping session {session_id}: {e}");
-                    continue;
+                    return Ok(0);
                 }
             };
             let workspace_id = session.workspace_id;
@@ -1812,9 +1900,49 @@ impl ChatService {
     /// chat's repo, how long it has waited and whether the holder is live
     /// on the presence channel. Whether the holder is gone (revoked, or no
     /// longer a member's) is read from the current roster here.
+    ///
+    /// A contested turn (`ctx.contested`: several hosts may claim it at once)
+    /// runs only once this device's claim has settled: the relay took it and
+    /// a pull after that still leaves this device the holder in the fold's
+    /// claim order. Until then it is a short [`Step::Wait`]
+    /// ([`Self::settling`] says so), at most
+    /// [`ligus_core::dispatch::SETTLE_TIMEOUT`].
+    ///
+    /// [`Step::Wait`]: ligus_core::dispatch::Step::Wait
     pub fn dispatch_turn(&mut self, session_id: Uuid, workspace_id: Uuid, trigger: Uuid, agent: Option<Uuid>, ctx: DispatchCtx) -> Result<ligus_core::dispatch::Step> {
-        use ligus_core::dispatch::{self as d, Step};
         let key = ligus_core::turn_claim_key(trigger, agent);
+        // Read before the fold: a pull that settled through it is in it.
+        let settled = crate::sync_service::settled_through(workspace_id);
+        let contested = ctx.contested;
+        let step = self.dispatch_step(session_id, workspace_id, trigger, key, ctx)?;
+        if !contested || step != ligus_core::dispatch::Step::Run {
+            self.settling.remove(&key);
+            return Ok(step);
+        }
+        if self.settling.len() >= 8192 {
+            self.settling.clear();
+        }
+        let now = std::time::Instant::now();
+        let (row, since) = match self.settling.get(&key) {
+            Some(x) => *x,
+            // The claim (written now, or before) is at or below this row.
+            None => *self.settling.entry(key).or_insert((self.store.max_row_id()?, now)),
+        };
+        if settled.is_some_and(|s| s >= row) || now.duration_since(since) >= ligus_core::dispatch::SETTLE_TIMEOUT {
+            self.settling.remove(&key);
+            return Ok(step);
+        }
+        Ok(ligus_core::dispatch::Step::Wait(SETTLE_POLL))
+    }
+
+    /// Whether this device holds the contested turn `trigger` (for `agent`)
+    /// and is waiting to see its claim settled before running it.
+    pub fn settling(&self, trigger: Uuid, agent: Option<Uuid>) -> bool {
+        self.settling.contains_key(&ligus_core::turn_claim_key(trigger, agent))
+    }
+
+    fn dispatch_step(&mut self, session_id: Uuid, workspace_id: Uuid, trigger: Uuid, key: Uuid, ctx: DispatchCtx) -> Result<ligus_core::dispatch::Step> {
+        use ligus_core::dispatch::{self as d, Step};
         let Some(session) = self.load_in(workspace_id, session_id)? else { return Ok(Step::StandDown) };
         // How long this device has watched the current holder (or, with no
         // holder, the unclaimed turn): the caller's word, or this service's
@@ -2343,7 +2471,8 @@ impl ChatService {
         // The host and the placement move together; an agent whose host was
         // gone is placed again.
         slot.place(host_id);
-        let agent = slot.clone();
+        let mut agent = slot.clone();
+        self.portable_for_move(workspace_id, &mut agent)?;
         self.ensure_own_host_record(workspace_id, host_id)?;
         self.refuse_unoffered_placement(workspace_id, &agent)?;
         let agent = self.agent_for_write(workspace_id, &agent);
@@ -2773,10 +2902,22 @@ impl ChatService {
     /// admission code only (`box_admission::with_redeem_key`); nothing here
     /// keeps it.
     pub fn issue_box_admission(&mut self, workspace_id: Uuid, ttl_ms: i64, request: Option<&crate::box_admission::JoinRequest>) -> Result<(Uuid, [u8; 32])> {
+        self.check_pq_admission(workspace_id, request)?;
         let (payload, id, seed) = box_admission_payload(ttl_ms, request)?;
         let config_id = self.ensure_workspace_config(workspace_id)?;
         self.append_signed(config_id, workspace_id, payload)?;
         Ok((id, seed))
+    }
+
+    /// Where the workspace requires quantum-safe key delivery, a box that
+    /// asked must offer an ML-KEM key: its code is sealed to the keys in its
+    /// request. A bearer code (no request) goes to a person, never through
+    /// the relay. Every admission path checks this before drafting.
+    pub fn check_pq_admission(&self, workspace_id: Uuid, request: Option<&crate::box_admission::JoinRequest>) -> Result<()> {
+        if request.is_some_and(|r| r.mlkem_public.is_none()) && self.pq_required(workspace_id)? {
+            return Err(ChatError::Unauthorized(keys::PQ_NEEDS_UPDATE.into()));
+        }
+        Ok(())
     }
 
     /// Close this workspace's box admissions that have settled (Phase B,
@@ -3316,6 +3457,51 @@ impl ChatService {
         Ok(self.trigger_chain(workspace_id, session_id, message_id, true)?.map(|c| c.lowest))
     }
 
+    /// The hosts a person linked in `message_id`, when it is their **own**
+    /// message: a human's chat message (not an agent's or a runtime's
+    /// output, not a workflow stage prompt), every event shaping it a
+    /// human's. `body` is the message as the turn sees it. Links in agent
+    /// output, or in anyone's earlier messages, never count; a person's
+    /// message only ever widens the turn it starts.
+    pub fn person_linked_hosts(&self, workspace_id: Uuid, session_id: Uuid, message_id: Uuid, body: &str) -> Vec<String> {
+        let Ok(envs) = self.store.list_copies_in(workspace_id, session_id) else { return Vec::new() };
+        let touching = touching_message(&envs, message_id);
+        if touching.is_empty() || touching.iter().any(|e| e.workspace_id != workspace_id) {
+            return Vec::new();
+        }
+        let appended: Vec<&ChatMessage> = touching
+            .iter()
+            .filter_map(|e| match &e.payload {
+                SessionEvent::MessageAppended { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        let human = !appended.is_empty()
+            && appended.iter().all(|m| {
+                m.role == MessageRole::User && m.responder_id.is_none() && m.workflow_run_id.is_none() && m.kind == ligus_core::TranscriptEventKind::Message
+            })
+            && touching.iter().all(|e| e.actor_stamp.as_ref().is_some_and(|s| s.actor.kind == ligus_core::ActorKind::Human && !s.runtime_effect && !s.actor.id.is_empty()));
+        if !human {
+            return Vec::new();
+        }
+        crate::egress::linked_hosts(body)
+    }
+
+    /// Whether a turn answering `message_id` may use this device's GitHub
+    /// login (its opt-in is on): on a person's device, every person behind
+    /// the turn is this device's own user (a teammate's message never acts
+    /// as them on GitHub); on a box (`ligus serve`, `ligus worker`), which
+    /// has no person of its own, every person behind it is a workspace
+    /// Owner. Unresolved fails closed.
+    pub fn trigger_may_use_github_login(&self, workspace_id: Uuid, session_id: Uuid, message_id: Uuid, box_host: bool) -> bool {
+        let Ok(Some(chain)) = self.trigger_chain(workspace_id, session_id, message_id, true) else { return false };
+        if box_host {
+            chain.lowest == WorkspaceRole::Owner
+        } else {
+            !chain.people.is_empty() && chain.people.iter().all(|p| *p == self.author.id)
+        }
+    }
+
     /// The signed sandbox grants in force for `workspace_id`
     /// (`WorkspaceSandboxSet` on its config log; none when it has none).
     pub fn sandbox_grants(&self, workspace_id: Uuid) -> ligus_core::sandbox::SandboxGrants {
@@ -3842,19 +4028,36 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
             continue;
         }
         let targets = crate::mentions::parse_mentions(&m.body, session);
+        let first = targets.agents.first().copied();
         for aid in &targets.agents {
             let Some(agent) = session.workspace_agents.iter().find(|a| &a.id == aid) else {
                 continue;
             };
+            let by_agent = |l: &ligus_core::ChatMessage| {
+                matches!(l.role, MessageRole::Assistant | MessageRole::Agent)
+                    && !l.superseded
+                    && (l.responder_id == Some(*aid) || (l.responder_id.is_none() && l.author == agent.name))
+            };
+            // A later-mentioned agent's turn is new: older devices answered
+            // only the first agent a message named. Once the chat has moved
+            // on (a person wrote again, or the agent has spoken since), that
+            // mention is history, so an upgraded host doesn't answer old
+            // "@a @b" messages across every chat.
+            if first != Some(*aid) && session.messages[i + 1..].iter().any(|l| l.role == MessageRole::User || by_agent(l)) {
+                continue;
+            }
             let answered = session.messages[i + 1..].iter().any(|later| {
-                if later.role != MessageRole::Assistant || later.superseded {
+                if !matches!(later.role, MessageRole::Assistant | MessageRole::Agent) || later.superseded {
                     return false;
                 }
+                // By this agent: with several agents mentioned, each is its
+                // own turn, and another agent's reply doesn't answer it.
+                let by_agent = later.responder_id == Some(*aid) || (later.responder_id.is_none() && later.author == agent.name);
                 match later.reply_to_message_id {
                     // Precise per-request match: this reply answers exactly this
                     // mention. Two concurrent tasks to the same agent no longer
                     // collapse — a reply to the *other* task won't clear this one.
-                    Some(answers) => answers == m.id,
+                    Some(answers) => answers == m.id && by_agent,
                     // Legacy reply with no request id (pre-dates the field): fall
                     // back to the old author-name heuristic so existing
                     // transcripts still resolve. This is the only remaining path
@@ -3873,12 +4076,13 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
             }
         }
     }
-    // Cross-device cascade: the trailing message is an agent reply that @mentions
-    // another agent (not itself). It's actionable work for that agent's worker,
-    // which — unlike the desktop's inline loop — otherwise never sees it. Bound by
-    // cascade depth so an A↔B chain across devices/workers can't loop forever.
-    if let Some(last) = session.messages.iter().rev().find(|m| m.role != MessageRole::System && !m.superseded) {
-        if let Some(agent) = cascade_target(session, last) {
+    // Cross-device cascade: the latest agent reply @mentions another agent (not
+    // itself) that hasn't answered it. It's actionable work for that agent's
+    // worker, which — unlike the desktop's inline loop — otherwise never sees
+    // it. Bound by cascade depth so an A↔B chain across devices/workers can't
+    // loop forever.
+    {
+        if let Some((last, agent)) = open_cascade(session) {
             out.retain(|p| p.agent_id != agent.id);
             out.push(PendingMention {
                 session_id: session.id,
@@ -3899,6 +4103,9 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
 /// hand-off starts its receiver wherever that agent runs, exactly once: a
 /// duplicate delivery folds to the same card, and the receiver's reply
 /// (stamped as answering the handing reply) clears it.
+/// How often a contested turn's claim is looked at while it settles.
+pub const SETTLE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// What only a dispatch site knows about a turn ([`ChatService::dispatch_turn`]).
 pub struct DispatchCtx<'a> {
     /// `turn_runs_here` at this gate (a local-only or solo device always is).
@@ -3909,13 +4116,17 @@ pub struct DispatchCtx<'a> {
     pub waited: std::time::Duration,
     /// Whether a device beats on the presence channel now.
     pub holder_live: &'a dyn Fn(Uuid) -> bool,
+    /// Several hosts may claim this turn at once (a pool agent, "Run here
+    /// this time"): run it only once the claim has settled over the relay.
+    /// `false` for an uncontested turn and a local-only workspace.
+    pub contested: bool,
 }
 
 impl<'a> DispatchCtx<'a> {
     /// An eligible device with no repo to cover, that hasn't waited, and
     /// sees every holder as live (so it never hands a turn over).
     pub fn plain(holder_live: &'a dyn Fn(Uuid) -> bool) -> Self {
-        Self { eligible: true, coverage: ligus_core::dispatch::Coverage::NoRepo, waited: std::time::Duration::ZERO, holder_live }
+        Self { eligible: true, coverage: ligus_core::dispatch::Coverage::NoRepo, waited: std::time::Duration::ZERO, holder_live, contested: false }
     }
 }
 
@@ -3928,11 +4139,7 @@ impl<'a> DispatchCtx<'a> {
 /// another host.
 pub fn claim_receiver(session: &ChatSession, pm: &PendingMention) -> Option<Uuid> {
     let Some(m) = session.messages.iter().find(|m| m.id == pm.message_id) else { return Some(pm.agent_id) };
-    if m.role != MessageRole::User {
-        return Some(pm.agent_id);
-    }
-    let first = crate::mentions::parse_mentions(&m.body, session).agents.first().copied();
-    (first != Some(pm.agent_id)).then_some(pm.agent_id)
+    crate::turn_dispatch::claim_receiver_of(session, m, Some(pm.agent_id))
 }
 
 pub fn pending_turns(session: &ChatSession) -> Vec<PendingMention> {
@@ -3944,15 +4151,28 @@ pub fn pending_turns(session: &ChatSession) -> Vec<PendingMention> {
         let (Some(agent_id), Some(trigger)) = (ligus_core::flow::agent_from_key(&card.to), card.message_id) else { continue };
         let Some(agent) = session.workspace_agents.iter().find(|a| a.id == agent_id) else { continue };
         let Some(at) = session.messages.iter().position(|m| m.id == trigger) else { continue };
-        // Any later reply by the receiver consumes the hand-off (an @mention
-        // cascade of the same reply may have answered it first).
-        let answered = session.messages[at + 1..]
-            .iter()
-            .any(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && m.responder_id == Some(agent_id) && !m.superseded);
+        // The hand-off's own answer consumes it: the receiver's reply to the
+        // handing reply (an @mention cascade of the same reply may have
+        // answered it first). Its reply to someone else's later message
+        // leaves the hand-off open.
+        let answered = session.messages[at + 1..].iter().any(|m| {
+            matches!(m.role, MessageRole::Assistant | MessageRole::Agent)
+                && m.responder_id == Some(agent_id)
+                && !m.superseded
+                && m.reply_to_message_id.is_some_and(|r| ligus_core::dispatch::trigger_of(session, r) == trigger)
+        });
         if !answered {
             out.retain(|p| p.agent_id != agent_id);
             out.push(PendingMention { session_id: session.id, message_id: trigger, agent_id, agent_name: agent.name.clone() });
         }
+    }
+    // A coordinator whose fan-out has finished gathers the results, once.
+    for j in ligus_core::flow::fan_out::pending_joins(session) {
+        let Some(agent) = session.workspace_agents.iter().find(|a| a.id == j.coordinator) else { continue };
+        if out.iter().any(|p| p.agent_id == j.coordinator) {
+            continue;
+        }
+        out.push(PendingMention { session_id: session.id, message_id: j.trigger, agent_id: j.coordinator, agent_name: agent.name.clone() });
     }
     out
 }
@@ -3968,12 +4188,29 @@ pub fn empty_reply_notice(runtime_label: &str) -> String {
     )
 }
 
+/// The hand-off the latest agent reply makes ([`cascade_target`]) while its
+/// receiver hasn't replied after it: judged on that reply, not on whatever
+/// message is last, so a teammate's message that syncs in after it neither
+/// drops nor redirects the hand-off.
+pub fn open_cascade(session: &ChatSession) -> Option<(&ChatMessage, &ligus_core::WorkspaceAgent)> {
+    let is_reply = |m: &ChatMessage| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded;
+    let at = session.messages.iter().rposition(|m| is_reply(m) && !m.is_streaming)?;
+    let reply = &session.messages[at];
+    let agent = cascade_target(session, reply)?;
+    let answered = session.messages[at + 1..].iter().any(|m| is_reply(m) && (m.responder_id == Some(agent.id) || m.author == agent.name));
+    (!answered).then_some((reply, agent))
+}
+
 /// The one agent an agent's reply hands the conversation to: the first
 /// roster agent it `@mentions` other than itself, within the cascade depth.
 /// One, not every agent named — a reply that lists agents ("I can do it, or
 /// hand it to @coder or @chat") used to wake each of them on its host, so a
 /// greeting drew a reply from every agent. The desktop's inline cascade and
 /// every host's queue use this same rule, so exactly one responder runs.
+///
+/// Never an agent already in this cascade ([`cascade_visited`]): an A→B→A
+/// ping-pong stops at B on every path (the inline loop, a sync-triggered
+/// turn, a host's queue), not only in the loop that started it.
 pub fn cascade_target<'a>(session: &'a ChatSession, reply: &ChatMessage) -> Option<&'a ligus_core::WorkspaceAgent> {
     if !matches!(reply.role, MessageRole::Assistant | MessageRole::Agent)
         || reply.superseded
@@ -3990,6 +4227,36 @@ pub fn cascade_target<'a>(session: &'a ChatSession, reply: &ChatMessage) -> Opti
         // The one named first in the reply (ties: roster order, which every
         // device shares).
         .min_by_key(|a| lower.find(&format!("@{}", a.name.to_lowercase())).unwrap_or(usize::MAX))
+        .filter(|a| !cascade_visited(session, reply).contains(&a.id))
+}
+
+/// The agents already in the cascade `reply` belongs to, read from the
+/// transcript so every device and path agrees: the agent of each reply on
+/// its `reply_to` chain back to the person's message (`reply` included),
+/// and every agent that message mentions (each answers it as its own turn).
+pub fn cascade_visited(session: &ChatSession, reply: &ChatMessage) -> Vec<Uuid> {
+    let agent_of = |m: &ChatMessage| match m.responder_id {
+        Some(id) => Some(id),
+        None => session.workspace_agents.iter().find(|a| a.name == m.author).map(|a| a.id),
+    };
+    let mut out = Vec::new();
+    let mut m = reply;
+    // Bounded by the chat's length, so a malformed chain can't loop.
+    for _ in 0..=session.messages.len() {
+        match m.role {
+            MessageRole::User => {
+                out.extend(crate::mentions::parse_mentions(&m.body, session).agents);
+                break;
+            }
+            MessageRole::Assistant | MessageRole::Agent => out.extend(agent_of(m)),
+            MessageRole::System => {}
+        }
+        let Some(to) = m.reply_to_message_id else { break };
+        let to = ligus_core::dispatch::trigger_of(session, to);
+        let Some(next) = session.messages.iter().find(|x| x.id == to) else { break };
+        m = next;
+    }
+    out
 }
 
 /// Resolve a workspace runtime's credential to a usable secret — where a
@@ -4483,7 +4750,7 @@ mod tests {
         fn silent(_: Uuid) -> bool {
             false
         }
-        let ctx = |waited, holder_live: &'static dyn Fn(Uuid) -> bool| DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited, holder_live };
+        let ctx = |waited, holder_live: &'static dyn Fn(Uuid) -> bool| DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited, holder_live, contested: false };
         assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(std::time::Duration::ZERO, &silent)).unwrap(), Step::Wait(_)));
         assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(CLAIM_TIMEOUT, &live)).unwrap(), Step::Wait(_)), "a live holder keeps it");
         assert_eq!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(CLAIM_TIMEOUT, &silent)).unwrap(), Step::Run);
@@ -4503,6 +4770,47 @@ mod tests {
         assert!(s.messages.iter().find(|m| m.id == late_id).unwrap().superseded);
         assert_eq!(s.turn_dispatch[&trigger].answer, Some(ours));
         assert_eq!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(CLAIM_TIMEOUT, &silent)).unwrap(), Step::StandDown);
+    }
+
+    /// A contested turn (a pool agent) runs only once this device's claim
+    /// has settled over the relay. Device A claimed at the same time and
+    /// its claim sorts first: once the pull brings it in, A runs it and
+    /// this device doesn't, though its own claim was folded first here.
+    #[test]
+    fn a_contested_claim_runs_only_once_it_has_settled() {
+        use ligus_core::dispatch::{Coverage, Step};
+        fn live(_: Uuid) -> bool {
+            true
+        }
+        let ctx = |contested| DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited: std::time::Duration::ZERO, holder_live: &live, contested };
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let chat = svc.create_chat("A", wid, "anthropic").unwrap();
+        // Alone: it waits for the round trip, then runs.
+        let first = svc.post_user_message(chat.id, wid, "@pool go").unwrap().id;
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, first, None, ctx(true)).unwrap(), Step::Wait(_)));
+        assert!(svc.settling(first, None));
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, first, None, ctx(true)).unwrap(), Step::Wait(_)), "not settled yet");
+        crate::sync_service::note_settled(wid, svc.store.max_row_id().unwrap());
+        assert_eq!(svc.dispatch_turn(chat.id, wid, first, None, ctx(true)).unwrap(), Step::Run);
+        assert!(!svc.settling(first, None));
+        // A race: A's claim, made before it saw ours, sorts first.
+        let trigger = svc.post_user_message(chat.id, wid, "@pool again").unwrap().id;
+        let (device_a, key_a) = (Uuid::new_v4(), SigningKeypair::generate().unwrap());
+        let mut env = svc.draft_signed(chat.id, wid, SessionEvent::TurnClaimed { trigger_id: trigger, device_id: device_a, epoch: 0, supersedes: None, repo_id: None }).unwrap();
+        env.event_id = Uuid::from_u128(1);
+        ligus_core::crypto::sign_envelope(&mut env, device_a, &key_a);
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(true)).unwrap(), Step::Wait(_)), "holds it here, but waits");
+        assert_eq!(svc.load(chat.id).unwrap().unwrap().turn_claims[&trigger], svc.device_id());
+        // The round trip brings A's claim in.
+        assert!(svc.store.ingest(&env).unwrap());
+        crate::sync_service::note_settled(wid, svc.store.max_row_id().unwrap());
+        assert_eq!(svc.load(chat.id).unwrap().unwrap().turn_claims[&trigger], device_a);
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(true)).unwrap(), Step::Wait(_)), "A runs it");
+        assert!(!svc.settling(trigger, None));
+        // Uncontested: today's fast path.
+        let plain = svc.post_user_message(chat.id, wid, "@host go").unwrap().id;
+        assert_eq!(svc.dispatch_turn(chat.id, wid, plain, None, ctx(false)).unwrap(), Step::Run);
     }
 
     /// A turn's takeover age is read from its trigger's signed envelope
@@ -4537,7 +4845,7 @@ mod tests {
             env.timestamp = ligus_core::Timestamp::from_unix_seconds(ligus_core::Timestamp::now().inner().unix_timestamp() - 30);
             ligus_core::crypto::sign_envelope(&mut env, device_a, &key_a);
             assert!(svc.store.ingest(&env).unwrap());
-            let ctx = DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited: CLAIM_TIMEOUT, holder_live: &silent };
+            let ctx = DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited: CLAIM_TIMEOUT, holder_live: &silent, contested: false };
             assert_eq!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx).unwrap(), expect, "envelope_old={envelope_old}");
         }
     }
@@ -4634,6 +4942,40 @@ mod tests {
     }
 
     #[test]
+    fn a_later_mentioned_agent_skips_a_mention_the_chat_has_moved_past() {
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let chat = svc.create_chat("A", wid, "anthropic").unwrap();
+        svc.add_agent(chat.id, wid, WorkspaceAgent::new("coder", "ws-claude")).unwrap();
+        svc.add_agent(chat.id, wid, WorkspaceAgent::new("reviewer", "ws-claude")).unwrap();
+
+        // Both are pending while the message is the latest thing in the chat.
+        let old = svc.post_user_message(chat.id, wid, "@coder @reviewer look at this").unwrap().id;
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert_eq!(pending_mentions(&s).len(), 2);
+        let order = crate::mentions::parse_mentions("@coder @reviewer look at this", &s).agents;
+        let name = |id: Uuid| s.workspace_agents.iter().find(|a| a.id == id).unwrap().name.clone();
+        let (first, later) = (order[0], order[1]);
+        let (first_name, later_name) = (name(first), name(later));
+
+        // An older device answered only the first agent; then the person moved on.
+        let r = svc.begin_assistant_message(chat.id, wid, &first_name, "ws-claude", Some(first), Some(old)).unwrap();
+        svc.complete_assistant_message(chat.id, wid, r, "done").unwrap();
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert!(pending_mentions(&s).iter().any(|p| p.agent_id == later && p.message_id == old), "still current");
+        svc.post_user_message(chat.id, wid, "thanks").unwrap();
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert!(pending_mentions(&s).is_empty(), "{:?}", pending_mentions(&s));
+
+        // The agent having spoken since also retires it.
+        let m = svc.post_user_message(chat.id, wid, "@coder @reviewer again").unwrap().id;
+        let r = svc.begin_assistant_message(chat.id, wid, &later_name, "ws-claude", Some(later), None).unwrap();
+        svc.complete_assistant_message(chat.id, wid, r, "on something else").unwrap();
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert!(!pending_mentions(&s).iter().any(|p| p.agent_id == later && p.message_id == m));
+    }
+
+    #[test]
     fn concurrent_same_agent_mentions_do_not_collapse() {
         // Two near-simultaneous tasks to the SAME agent (e.g. two channels / two
         // people). A reply to one must not mark the other answered — the bug the
@@ -4683,6 +5025,120 @@ mod tests {
             !pend.iter().any(|p| p.agent_name == "Scout"),
             "an agent's self-mention never re-triggers itself"
         );
+    }
+
+    /// A reply to `to` by `agent`.
+    fn reply_by(agent: &WorkspaceAgent, to: Uuid, body: &str) -> ligus_core::ChatMessage {
+        let mut m = ligus_core::ChatMessage::new(MessageRole::Agent, &agent.name, body);
+        m.responder_id = Some(agent.id);
+        m.reply_to_message_id = Some(to);
+        m
+    }
+
+    /// "@coder @reviewer …": @coder's reply doesn't answer @reviewer's turn.
+    #[test]
+    fn each_mentioned_agent_stays_queued_until_it_answers() {
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        let (coder, reviewer) = (WorkspaceAgent::new("coder", "r"), WorkspaceAgent::new("reviewer", "r"));
+        s.workspace_agents = vec![coder.clone(), reviewer.clone()];
+        let ask = ligus_core::ChatMessage::new(MessageRole::User, "ana", "@coder @reviewer have a look");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        assert_eq!(pending_mentions(&s).len(), 2);
+        s.messages.push(reply_by(&coder, ask_id, "looks fine"));
+        let pend = pending_mentions(&s);
+        assert_eq!(pend.iter().map(|p| (p.message_id, p.agent_id)).collect::<Vec<_>>(), vec![(ask_id, reviewer.id)]);
+        assert_eq!(claim_receiver(&s, &pend[0]), crate::turn_dispatch::claim_receiver_of(&s, &s.messages[0], Some(reviewer.id)));
+    }
+
+    /// A→B→A: B's reply @mentions A, who already ran in this cascade. No
+    /// path starts A again (the inline loop stopped there; a sync-triggered
+    /// turn and a host's queue read the same rule off the transcript).
+    #[test]
+    fn a_cascade_never_revisits_an_agent() {
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        let (a, b, c) = (WorkspaceAgent::new("alpha", "r"), WorkspaceAgent::new("beta", "r"), WorkspaceAgent::new("gamma", "r"));
+        s.workspace_agents = vec![a.clone(), b.clone(), c.clone()];
+        let ask = ligus_core::ChatMessage::new(MessageRole::User, "ana", "@alpha start");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        let a1 = reply_by(&a, ask_id, "@beta over to you");
+        let a1_id = a1.id;
+        s.messages.push(a1);
+        assert_eq!(open_cascade(&s).map(|(_, x)| x.id), Some(b.id), "a new agent: handed on");
+        s.messages.push(reply_by(&b, a1_id, "@alpha back to you"));
+        assert!(open_cascade(&s).is_none(), "alpha already ran in this cascade");
+        assert!(!pending_mentions(&s).iter().any(|p| p.agent_id == a.id));
+        assert!(cascade_target(&s, s.messages.last().unwrap()).is_none());
+        // A new agent further down the chain is still handed on.
+        s.messages.last_mut().unwrap().body = "@gamma your turn".into();
+        assert_eq!(open_cascade(&s).map(|(_, x)| x.id), Some(c.id));
+    }
+
+    /// A hand-off is consumed by its own answer (the receiver's reply to the
+    /// handing reply), not by the receiver answering someone else.
+    #[test]
+    fn only_its_own_answer_consumes_a_handoff() {
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        let (scout, nova) = (WorkspaceAgent::new("scout", "r"), WorkspaceAgent::new("nova", "r"));
+        s.workspace_agents = vec![scout.clone(), nova.clone()];
+        let ask = ligus_core::ChatMessage::new(MessageRole::User, "ana", "@scout start");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        let handing = reply_by(&scout, ask_id, "handing this on");
+        let handing_id = handing.id;
+        s.messages.push(handing);
+        s.flow.handoffs.push(ligus_core::flow::HandoffCard {
+            id: Uuid::new_v4(),
+            from: scout.id.to_string(),
+            to: nova.id.to_string(),
+            from_name: scout.name.clone(),
+            to_name: nova.name.clone(),
+            message_id: Some(handing_id),
+            task: "task".into(),
+            task_class: "general".into(),
+            branch: String::new(),
+            files: vec![],
+            quality: Default::default(),
+            via: "tool".into(),
+            parcel: None,
+            at_ms: 0,
+            fan_out: None,
+        });
+        let queued = |s: &ligus_core::ChatSession| pending_turns(s).iter().any(|p| p.agent_id == nova.id && p.message_id == handing_id);
+        assert!(queued(&s));
+        // Another person asks nova something else; nova answers them.
+        let other = ligus_core::ChatMessage::new(MessageRole::User, "ben", "@nova quick question");
+        let other_id = other.id;
+        s.messages.push(other);
+        s.messages.push(reply_by(&nova, other_id, "sure"));
+        assert!(queued(&s), "nova's reply to ben leaves the hand-off open");
+        s.messages.push(reply_by(&nova, handing_id, "on it"));
+        assert!(!queued(&s));
+    }
+
+    /// A teammate's message that lands after an agent's hand-off doesn't
+    /// drop it; the receiver's reply does.
+    #[test]
+    fn a_handoff_survives_a_later_teammate_message() {
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let sid = svc.create_chat("c", wid, "anthropic").unwrap().id;
+        let nova = WorkspaceAgent::new("Nova", "r");
+        let nova_id = nova.id;
+        svc.add_agent(sid, wid, WorkspaceAgent::new("Scout", "r")).unwrap();
+        svc.add_agent(sid, wid, nova).unwrap();
+        svc.post_user_message(sid, wid, "kick off").unwrap();
+        let m = svc.begin_assistant_message(sid, wid, "Scout", "r", None, None).unwrap();
+        svc.complete_assistant_message(sid, wid, m, "@Nova your turn").unwrap();
+        svc.post_user_message(sid, wid, "meanwhile, lunch?").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert_eq!(open_cascade(&s).map(|(r, a)| (r.id, a.id)), Some((m, nova_id)));
+        assert!(pending_mentions(&s).iter().any(|p| p.agent_id == nova_id && p.message_id == m));
+        let r = svc.begin_assistant_message(sid, wid, "Nova", "r", Some(nova_id), Some(m)).unwrap();
+        svc.complete_assistant_message(sid, wid, r, "on it").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert!(open_cascade(&s).is_none(), "answered");
     }
 
     /// Regression (an untagged "Hello"): the primary's greeting listed the
@@ -5524,7 +5980,7 @@ mod tests {
         let wid = Uuid::new_v4();
         svc.create_chat("A", wid, "anthropic").unwrap();
         svc.ensure_workspace_config(wid).unwrap();
-        let status = ligus_core::HostStatus { build: "0.5.0".into(), offers: vec![ligus_core::OfferStatus { name: "codex".into(), ready: true, models: vec!["gpt-5.3-codex".into()], ..Default::default() }], refuses: vec![], refused_agents: vec![] };
+        let status = ligus_core::HostStatus { build: "0.5.0".into(), offers: vec![ligus_core::OfferStatus { name: "codex".into(), ready: true, models: vec!["gpt-5.3-codex".into()], ..Default::default() }], refuses: vec![], refused_agents: vec![], ..Default::default() };
         crate::host_offers::set_local_status(Some(status.clone()));
         let beat = svc.signed_beat(wid, Vec::new());
         crate::host_offers::set_local_status(None);
@@ -6646,6 +7102,31 @@ mod tests {
         assert_eq!(turns_with_summary(&kept, None, "Ligus", Some("  ")), turns_from(&kept, None, "Ligus"));
     }
 
+    /// A reply whose completion couldn't be written is completed on a later
+    /// sync, with the body and status it ended with; one completed
+    /// meanwhile (elsewhere) is left as it is.
+    #[test]
+    fn a_deferred_completion_is_written_later() {
+        use ligus_core::outcome::ReplyStatus;
+        let (mut svc, _) = service();
+        let chat = svc.create_chat("Demo", Uuid::nil(), "anthropic").unwrap();
+        let (sid, wid) = (chat.id, chat.workspace_id);
+        svc.post_user_message(sid, wid, "hi").unwrap();
+        let mid = svc.begin_assistant_message(sid, wid, "Ligus", "anthropic", None, None).unwrap();
+        svc.defer_completion(sid, wid, mid, "the answer".into(), ReplyStatus::Ok);
+        let other = svc.begin_assistant_message(sid, wid, "Ligus", "anthropic", None, None).unwrap();
+        svc.complete_assistant_message_as(sid, wid, other, "done elsewhere", ReplyStatus::Ok).unwrap();
+        svc.defer_completion(sid, wid, other, "stale".into(), ReplyStatus::Failed);
+
+        assert_eq!(svc.finish_deferred_completions(), 1);
+        let s = svc.load(sid).unwrap().unwrap();
+        let m = s.messages.iter().find(|m| m.id == mid).unwrap();
+        assert!(!m.is_streaming && m.body == "the answer", "{m:?}");
+        assert_eq!(s.messages.iter().find(|m| m.id == other).unwrap().body, "done elsewhere");
+        assert_eq!(svc.finish_deferred_completions(), 0, "nothing waits");
+        assert!(svc.deferred_completions.is_empty());
+    }
+
     #[test]
     fn clear_stale_streaming_sweeps_a_ghost_message() {
         // Simulate a hard quit mid-stream: a placeholder is begun and chunked but
@@ -6716,6 +7197,21 @@ mod tests {
             let m = s.messages.iter().find(|m| m.id == mid).unwrap();
             assert!(!m.is_streaming, "ghost cleared in every session");
         }
+    }
+
+    #[test]
+    fn clear_stale_streaming_in_leaves_other_chats_alone() {
+        // A chat's reset sweeps that chat only: a live turn in another chat
+        // keeps streaming.
+        let (mut svc, _) = service();
+        let a = svc.create_chat("A", Uuid::nil(), "anthropic").unwrap();
+        let b = svc.create_chat("B", Uuid::nil(), "anthropic").unwrap();
+        let ga = svc.begin_assistant_message(a.id, a.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        let gb = svc.begin_assistant_message(b.id, b.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        assert_eq!(svc.clear_stale_streaming_in(a.id).unwrap(), 1);
+        let streaming = |svc: &ChatService, sid: Uuid, mid: Uuid| svc.load(sid).unwrap().unwrap().messages.iter().any(|m| m.id == mid && m.is_streaming);
+        assert!(!streaming(&svc, a.id, ga), "the reset chat's ghost is swept");
+        assert!(streaming(&svc, b.id, gb), "another chat's live turn keeps streaming");
     }
 
     #[test]

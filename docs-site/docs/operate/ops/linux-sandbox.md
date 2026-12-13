@@ -9,9 +9,11 @@ strongest, and `ligus doctor` prints it:
 ```console
 $ ligus doctor
 agent sandbox: landlock
-  Landlock (ABI 8) + seccomp, without namespaces, because bubblewrap can't create a user namespace: AppArmor restricts unprivileged user namespaces on this host (kernel.apparmor_restrict_unprivileged_userns=1) and there is no AppArmor profile for bwrap (Ubuntu 24.04 ships none; 24.10 and later do)
-  - to restore the bubblewrap tier, install the optional AppArmor profile for bwrap: https://docs.langstroth.ai/operate/ops/linux-sandbox/#apparmor-profile
+  Landlock (ABI 8) + seccomp, without namespaces, because bubblewrap can't create a user namespace: AppArmor restricts unprivileged user namespaces on this host (kernel.apparmor_restrict_unprivileged_userns=1) and there is no AppArmor profile for /usr/bin/bwrap (Ubuntu 24.04 ships none)
   - …
+  - agy needs the bubblewrap tier, which this host lacks: add the AppArmor profile for bwrap (https://docs.langstroth.ai/operate/ops/linux-sandbox/#apparmor-profile), then restart Ligus
+warn  AppArmor        AppArmor restricts user namespaces and no profile lets /usr/bin/bwrap create them, so bubblewrap can't run
+…
 ```
 
 | Tier | Needs | Agent turns |
@@ -73,7 +75,7 @@ writable paths, the same egress allow-list. They differ in how.
   limit agents notice most: a build or install that creates a new top-level
   directory (`cargo build` without `target/`, `npm install` without
   `node_modules/`) or a new top-level file fails with `Permission denied`.
-  Create those directories before the turn, or install the AppArmor
+  Create those directories before the turn, or add the AppArmor
   profile below to get the bubblewrap tier.
 - **The Ligus MCP server listens on a loopback TCP port** for the turn
   (there's no namespace to hide a forwarder in). Every connection must
@@ -82,49 +84,110 @@ writable paths, the same egress allow-list. They differ in how.
   Landlock ABI 9 nothing then limits which socket paths an agent connects
   to (no masks without mounts), so leave it off in this tier.
 
+## Running your own agents without the sandbox {#unsandboxed}
+
+A host's person can turn the sandbox off for their own agents' turns
+(`ligus sandbox off`; see
+[Running your own agents without the sandbox](../../ligus/concepts/security.md#unsandboxed)).
+What stays confined depends on the tier:
+
+- **bwrap**: the turn runs in bubblewrap with the whole file system
+  read-write and the host's network, and an empty tmpfs over Ligus's data
+  dir, the other turns' scratch dirs and `$XDG_RUNTIME_DIR` (the session bus
+  and the Secret Service), plus its own PID and IPC namespaces: Ligus's keys
+  and database stay out of reach.
+- **landlock** and **unconfined**: nothing. Landlock rules can only allow,
+  so "everything except the data dir" can't be expressed safely. The switch
+  is then refused while any workspace on the host has another member, and
+  it is one-off only (no `--keep`): an unconfined turn can reach the data
+  dir and could re-sign the setting, so a kept one reads as ended at the
+  next start.
+
+On any tier the turn still goes through the egress proxy's environment
+(`HTTPS_PROXY`), but without confinement that is cooperative, not enforced.
+A host started with `LIGUS_REQUIRE_SANDBOX=1` never runs a turn without the
+sandbox: `ligus sandbox off` exits 6 there and an existing setting is
+ignored. On a box only an Admin or Owner of every workspace on it may turn
+the sandbox off.
+
+So a box meant to run agents unsandboxed in a shared workspace needs the
+bwrap tier (on Ubuntu 24.04, the profile below).
+
 ## AppArmor profile {#apparmor-profile}
 
-Ubuntu 24.04 sets `kernel.apparmor_restrict_unprivileged_userns=1` and
-ships no AppArmor profile for `bwrap` (Ubuntu 24.10 and later ship
-`bwrap-userns-restrict`), so bubblewrap fails with
-`setting up uid map: Permission denied` and Ligus uses the landlock tier.
-To get the bubblewrap tier back, install the optional profile from the
-repository, [`deploy/linux/apparmor/ligus-bwrap`](https://github.com/langstroth-ai/ligus/blob/main/deploy/linux/apparmor/ligus-bwrap),
-modelled on Ubuntu 24.10's: it lets `/usr/bin/bwrap` create user namespaces
-and moves everything bwrap runs into a stacked profile without
-capabilities.
+Ubuntu 23.10 and later set `kernel.apparmor_restrict_unprivileged_userns=1`,
+and Ubuntu 24.04 ships no AppArmor profile for `bwrap` (later releases ship
+`bwrap-userns-restrict`), so bubblewrap fails with `setting up uid map:
+Permission denied` and Ligus uses the landlock tier. The bubblewrap tier
+gives each turn its own private network namespace, so **May run local
+servers** works safely (agents such as agy that need a `127.0.0.1` helper
+server); the landlock tier keeps refusing local servers.
+
+When bubblewrap fails, Ligus reads the sysctl, bwrap's error and the
+profiles in `/etc/apparmor.d` (nothing else, and it changes nothing), and
+`ligus doctor --sandbox` prints the fix for this host as the
+`sandbox.apparmor` check (in `--json`, its `fix` is one line). The desktop's
+**Settings → Set up** shows the same fix under **Sandbox → Show fix**. It is
+Ubuntu's documented form for one program that needs user namespaces: a
+profile attached to the bwrap binary alone (by its real path, symlinks
+resolved) that grants `userns` and nothing else. For `/usr/bin/bwrap`:
 
 ```console
-$ sudo install -m 0644 deploy/linux/apparmor/ligus-bwrap /etc/apparmor.d/ligus-bwrap
-$ sudo apparmor_parser -r /etc/apparmor.d/ligus-bwrap
+$ sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+abi <abi/4.0>,
+include <tunables/global>
+
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides. See local/README for details.
+  include if exists <local/bwrap>
+}
+EOF
+$ sudo apparmor_parser -r /etc/apparmor.d/bwrap
 $ systemctl --user restart ligus-serve   # or restart the desktop / worker
-$ ligus doctor
+$ ligus doctor --sandbox
 agent sandbox: bwrap
 ```
 
-To remove it:
+If a profile that grants bwrap `userns` is already in `/etc/apparmor.d` but
+bubblewrap still fails, it isn't loaded: the fix is then only `sudo
+apparmor_parser -r` on that file. To remove the profile:
 
 ```console
-$ sudo apparmor_parser -R /etc/apparmor.d/ligus-bwrap
-$ sudo rm /etc/apparmor.d/ligus-bwrap
+$ sudo apparmor_parser -R /etc/apparmor.d/bwrap
+$ sudo rm /etc/apparmor.d/bwrap
 ```
 
 Trade-offs:
 
-- **It applies to every user of `/usr/bin/bwrap`** on the host (Flatpak,
+- **It applies to every user of that `bwrap`** on the host (Flatpak,
   thumbnailers, other sandboxes), not only Ligus: they can create user
-  namespaces through bwrap again, as on a distro without the restriction or
-  with Ubuntu's own profile. Processes bwrap starts get no capabilities, not
-  even inside their own namespace, and can't create further namespaces.
-- **Don't install it next to another bwrap profile** (Ubuntu 24.10+, or one
-  you wrote): check `sudo aa-status | grep bwrap` first.
+  namespaces through bwrap again, as on a distro without the restriction.
+  No other program gains anything. Inside Ligus's sandbox, seccomp still
+  refuses agents any new user namespace.
+- **Don't install it next to another bwrap profile** (one Ubuntu ships, or
+  one you wrote): check `sudo aa-status | grep bwrap` first. Ligus looks for
+  one in `/etc/apparmor.d` before it suggests writing a new one.
 - It needs AppArmor 4.0 or later (`apparmor_parser --version`).
-- Ligus never installs it, and never asks for root.
+- Ligus never installs it, never runs `sudo` and never asks for root.
+
+**A stricter profile.** The repository's
+[`deploy/linux/apparmor/ligus-bwrap`](https://github.com/langstroth-ai/ligus/blob/main/deploy/linux/apparmor/ligus-bwrap),
+modelled on Ubuntu's `bwrap-userns-restrict`, also moves everything bwrap
+runs into a stacked profile without capabilities, so processes bwrap starts
+(for any program, not only Ligus) can't use capabilities even inside their
+own namespace. Install it instead of the profile above, not next to it:
+
+```console
+$ sudo install -m 0644 deploy/linux/apparmor/ligus-bwrap /etc/apparmor.d/ligus-bwrap
+$ sudo apparmor_parser -r /etc/apparmor.d/ligus-bwrap
+```
 
 Alternatives: setting `kernel.apparmor_restrict_unprivileged_userns=0`
-lifts the restriction for every program on the host (a much wider change),
-and the [container image](../deploy/kubernetes.md) ships `bwrap` for
-hosts where Ligus runs in a container.
+lifts the restriction for every program on the host (a much wider change,
+not recommended), and the [container image](../deploy/kubernetes.md) ships
+`bwrap` for hosts where Ligus runs in a container.
 
 ## Setuid bubblewrap and `NoNewPrivileges` {#setuid-bwrap}
 

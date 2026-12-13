@@ -26,9 +26,10 @@ import {
 } from "@/lib/ipc";
 import { Sheet } from "@/components/kit";
 import { Button, ErrorState, LoadingState, Switch, fieldStyle } from "@/components/ui";
-import { tip } from "@/components/Tooltip";
+import { helpTip } from "@/components/Tooltip";
+import { helpUrl, openDocs, type HelpId } from "@/lib/helpLinks";
 import { IconAlertTriangle, IconCheck, IconInfo } from "@/lib/icons";
-import { openAdmitBox, requestAddPhone } from "@/lib/nav";
+import { openAdmitBox, requestAddPhone, takeSetupPrefill } from "@/lib/nav";
 import { errMsg } from "@/components/Toast";
 
 /// Fields that change other fields' options (the models of a harness).
@@ -43,7 +44,8 @@ export function applies(f: SetupField, inputs: Record<string, string>): boolean 
 
 export function SetupWizard({ flow, workspaceId, onClose }: { flow: SetupFlowId; workspaceId?: string; onClose: () => void }) {
   const qc = useQueryClient();
-  const [inputs, setInputs] = useState<Record<string, string>>({});
+  // A server found on this device opens the wizard with its fields filled.
+  const [inputs, setInputs] = useState<Record<string, string>>(() => takeSetupPrefill(flow));
   // Masked values: a ref, so they are never in React state or a re-render.
   const secrets = useRef<Record<string, string>>({});
   const [secretNonce, setSecretNonce] = useState(0);
@@ -163,6 +165,7 @@ export function SetupWizard({ flow, workspaceId, onClose }: { flow: SetupFlowId;
           .map((f) => (
             <FieldView
               key={f.id}
+              help={SETUP_HELP[flow]}
               field={f}
               value={inputs[f.id] ?? ""}
               onChange={(v) => set(f.id, v)}
@@ -215,7 +218,7 @@ export function SetupWizard({ flow, workspaceId, onClose }: { flow: SetupFlowId;
   return (
     <Sheet
       title={title}
-      description={why ? <InfoTip text={why} label="What this sets up" /> : undefined}
+      description={why ? <InfoTip text={why} label="What this sets up" help={SETUP_HELP[flow]} /> : undefined}
       steps={labels}
       step={Math.min(screen, screens.length - 1)}
       onClose={close}
@@ -226,18 +229,52 @@ export function SetupWizard({ flow, workspaceId, onClose }: { flow: SetupFlowId;
   );
 }
 
-/// The explanation behind an (i): a small button with the text as its tip.
-export function InfoTip({ text, label }: { text: string; label: string }) {
+/// The docs section behind each setup flow's (i).
+export const SETUP_HELP: Record<SetupFlowId, HelpId> = {
+  agent: "setup.agent",
+  tool: "setup.tool",
+  folder: "setup.folder",
+  box: "setup.box",
+  phone: "setup.phone",
+  invite: "setup.invite",
+  relay: "setup.relay",
+};
+
+/// The explanation behind an (i): a small button with the text as its tip,
+/// ending with "Learn more →" to the flow's docs section (a click opens it).
+export function InfoTip({ text, label, help }: { text: string; label: string; help: HelpId }) {
+  const url = helpUrl(help);
   return (
     <span className="inline-flex items-center gap-1 text-[12px]">
-      <button type="button" aria-label={`${label}: ${text}`} {...tip(text)} className="ligus-press inline-flex h-5 w-5 items-center justify-center rounded-full" style={{ color: "var(--ligus-ink-soft)" }}>
+      <button
+        type="button"
+        aria-label={`${label}: ${text}`}
+        {...helpTip(text, url)}
+        data-help={help}
+        onClick={() => openDocs(url)}
+        className="ligus-press inline-flex h-5 w-5 items-center justify-center rounded-full"
+        style={{ color: "var(--ligus-ink-soft)" }}
+      >
         <IconInfo size={13} />
       </button>
     </span>
   );
 }
 
-export function FieldView({ field, value, onChange, onSecret }: { field: SetupField; value: string; onChange: (v: string) => void; onSecret: (v: string) => void }) {
+export function FieldView({
+  field,
+  value,
+  onChange,
+  onSecret,
+  help,
+}: {
+  field: SetupField;
+  value: string;
+  onChange: (v: string) => void;
+  onSecret: (v: string) => void;
+  /// The docs section behind the field's (i): its flow's.
+  help: HelpId;
+}) {
   const id = `setup-${field.id}`;
   const head = (
     <div className="mb-1.5 flex items-center gap-1">
@@ -245,7 +282,7 @@ export function FieldView({ field, value, onChange, onSecret }: { field: SetupFi
         {field.label}
         {!field.required && field.type !== "toggle" && <span className="font-normal"> (optional)</span>}
       </label>
-      {field.help && <InfoTip text={field.help} label={field.label} />}
+      {field.help && <InfoTip text={field.help} label={field.label} help={help} />}
     </div>
   );
   const input = "w-full rounded-lg border px-2.5 py-1.5 text-[13px] outline-none";
@@ -264,6 +301,7 @@ export function FieldView({ field, value, onChange, onSecret }: { field: SetupFi
                   role="radio"
                   aria-checked={on}
                   disabled={o.disabled}
+                  data-tip={o.disabled && o.fix ? o.fix : undefined}
                   onClick={() => onChange(o.value)}
                   className="ligus-press flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[13px] disabled:opacity-50"
                   style={{

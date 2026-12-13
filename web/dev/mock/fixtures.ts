@@ -95,6 +95,8 @@ const msg = (o: Partial<Record<string, unknown>> & { id: string; role: string; a
   responderName: o.responderName ?? null,
   runtimeId: o.runtimeId ?? null,
   runtimeLabel: o.runtimeLabel ?? null,
+  threadOf: o.threadOf ?? null,
+  fanOut: o.fanOut ?? null,
 });
 
 const messages = [
@@ -142,9 +144,26 @@ const messages = [
     runtimeId: "rt-codex",
     runtimeLabel: "gpt-5-codex",
     mins: 12,
-    body: "Added a temperature floor and filed the change for review. Handing the test pass to @scout.",
+    body: "Added a temperature floor and filed the change for review. Splitting the checks: @scout reviews the floor, @tester writes the cold-day tests.",
     toolCalls: [{ id: "tc3", name: "apply_patch", inputJson: '{"files":["src/scheduler.rs"]}', serverId: null }],
     toolResults: [{ callId: "tc3", content: "error: patch did not apply cleanly at src/scheduler.rs:41", isError: true }],
+    fanOut: {
+      expected: 2,
+      workers: [
+        { agentName: "scout", task: "Review the 15°C floor in src/scheduler.rs: is the comparison inclusive, and is the forecast in °C?", status: "done", replyId: "m4a" },
+        { agentName: "tester", task: "Write tests for cold days: 14°C skipped, 15°C allowed, a cold week falls back to the window end", status: "working", replyId: null },
+      ],
+    },
+  }),
+  msg({
+    id: "m4a",
+    role: "agent",
+    author: "scout",
+    runtimeId: "rt-claude",
+    runtimeLabel: "opus",
+    mins: 10,
+    threadOf: "m4",
+    body: "The floor is inclusive (`>= 15.0`), which matches the request. The forecast feed is already in °C. One nit: name the constant `MIN_INSPECTION_TEMP_C`.",
   }),
   msg({
     id: "m5",
@@ -233,6 +252,20 @@ export const agents = [
   { id: "ag-ligus", name: "ligus", runtimeId: "rt-ollama", role: "Default assistant", ownerActorId: "a-zaz", hostId: "", avatarUrl: null, avatarColorHex: null, ...access({ access: "everyone", canManageAccess: true, usdCentsPerDay: 500 }) },
 ];
 
+/// ?agy=1: an agy agent placed on a Mac before setup checked where agy runs.
+export const agyOnAMac = {
+  id: "ag-gem",
+  name: "gem",
+  runtimeId: "antigravity",
+  role: "Drafts with Gemini",
+  ownerActorId: "a-zaz",
+  hostId: "h-mac-mini",
+  avatarUrl: null,
+  avatarColorHex: "#7a5bd0",
+  ...access({ canManageAccess: true }),
+  placementNote: "agy can't run on macOS: the Mac's sandbox can't keep agy's helper server private to the turn. Place it on a Linux host with bubblewrap, or pick another harness.",
+};
+
 export const agentUsage = (agentId: string) => ({
   agentId,
   day: "2026-11-20",
@@ -252,6 +285,8 @@ export const members = [
   { id: "mem-theo", actorId: "a-theo", displayName: "Theo", role: "contributor", title: "Design", index: 3, isSelf: false, avatarUrl: null },
   { id: "mem-iris", actorId: "a-iris", displayName: "Iris", role: "viewer", title: "", index: 4, isSelf: false, avatarUrl: null },
   { id: "mem-ola", actorId: "a-ola", displayName: "Ola", role: "contributor", title: "", index: 5, isSelf: false, avatarUrl: null, leftAt: iso(60 * 24 * 3) },
+  // A box (ligus serve) is its own member; People lists it once, under Boxes.
+  { id: "a-box", actorId: "a-box", displayName: "home-server", role: "contributor", title: "", index: 6, isSelf: false, avatarUrl: null, kind: "service", regrantRefusal: "A box holds no passkey" },
 ];
 
 export const serverMembers = [
@@ -449,14 +484,14 @@ export const chatAttention = [
 ];
 export const queuedWork = [{ sessionId: "chat-2", chatTitle: "Relay reconnect backoff", agentId: "ag-builder", agentName: "builder", hostId: "h-box", hostLabel: "serve box", hostStatus: "offline" }];
 export const hosts = [
-  { id: "h-mac", kind: "desktop", label: "MacBook Pro", online: true, lastSeen: iso(0), ownerName: "Zaz", mine: true },
-  { id: "h-box", kind: "worker", label: "serve box", online: false, lastSeen: iso(95), ownerName: "Zaz", mine: true },
-  { id: "h-mara", kind: "device", label: "Mara's laptop", online: true, lastSeen: iso(0), ownerName: "Mara", mine: false },
+  { id: "h-mac", kind: "device", label: "MacBook Pro", online: true, lastSeen: iso(0), ownerName: "Zaz", mine: true, readiness: "claude-code ready", offers: [], modelGateways: [], build: "0.5.0", upgradeTo: "" },
+  { id: "h-box", kind: "worker", label: "home-server", online: false, lastSeen: iso(95), ownerName: "home-server", mine: false, readiness: "rdna ready", offers: [{ name: "rdna", kind: "gateway", harness: "", wire: "openai", ready: true, why: "", models: [], complete: true }], modelGateways: [{ name: "rdna", api: "openai" }], build: "0.4.1", upgradeTo: "0.5.0" },
+  { id: "h-maya", kind: "device", label: "Maya's laptop", online: true, lastSeen: iso(0), ownerName: "Maya", mine: false, readiness: "", offers: [], modelGateways: [], build: "", upgradeTo: "" },
 ];
 
 export const dearth = (enabled: boolean) => ({
   enabled,
-  reason: enabled ? "robbing season" : "",
+  reason: enabled ? "invite link leaked" : "",
   broodPaths: [".github/**", "Cargo.toml"],
   allowedMcpServers: ["fs"],
   setBy: "Zaz",
@@ -469,6 +504,7 @@ export const dearth = (enabled: boolean) => ({
     { name: "Devices", kind: "device", state: enabled ? "two approvals" : "open" },
     { name: "MCP network", kind: "mcp", state: enabled ? "allow-list" : "open" },
   ],
+  adminCount: 2,
 });
 
 export const lockdown = (active: boolean) => ({

@@ -215,15 +215,9 @@ export function DiffView({
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize changes list"
-        className="relative w-1.5 shrink-0 cursor-col-resize transition-colors hover:bg-[color:var(--ligus-overlay)]"
-        style={{ touchAction: "none" }}
+        className="col-grip"
         onPointerDown={startListResize}
-      >
-        <span
-          className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2"
-          style={{ background: "var(--ligus-line)" }}
-        />
-      </div>
+      />
 
       <div className="flex min-w-0 flex-1 flex-col">
         {active ? (

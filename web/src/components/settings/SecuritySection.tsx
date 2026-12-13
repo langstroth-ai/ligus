@@ -7,6 +7,7 @@ import {
   deviceConfirm,
   passkeyRegister,
   passkeyRemove,
+  quantumSafeDeliverySet,
   recoveryKeyCreate,
   rotateWorkspaceKey,
   securityStatus,
@@ -76,6 +77,18 @@ export function SecuritySection() {
     onError: (e) => toast.error(errMsg(e)),
   });
 
+  const pq = useMutation({
+    mutationFn: (on: boolean) => quantumSafeDeliverySet(on),
+    onSuccess: (n, on) => {
+      refresh();
+      toast.success(on ? `Quantum-safe key delivery is required. New key sealed to ${n} devices.` : "Quantum-safe key delivery is no longer required.");
+    },
+    onError: (e) => {
+      refresh();
+      toast.error(errMsg(e));
+    },
+  });
+
   const st = status.data;
   const passkeys = st?.passkeys.filter((p) => !p.recovery) ?? [];
   const hasRecovery = st?.passkeys.some((p) => p.recovery) ?? false;
@@ -100,7 +113,7 @@ export function SecuritySection() {
             Register a passkey
           </Button>
         }
-        info="A passkey confirms that you, not just your device, approved an admin action. Any passkey works: Touch ID and iCloud Keychain, Windows Hello, Google Password Manager, a phone, or a security key. Register at least two."
+        help="security.passkeys" info="A passkey confirms that you, not just your device, approved an admin action. Any passkey works: Touch ID and iCloud Keychain, Windows Hello, Google Password Manager, a phone, or a security key. Register at least two."
       >
         {status.isError && (
           <p role="alert" className="text-xs" style={{ color: "var(--ligus-danger-ink)" }}>
@@ -156,7 +169,7 @@ export function SecuritySection() {
           </Sheet>
         )}
       </Section>
-      <Section title="Recovery key" info="24 words that stand in for a lost passkey.">
+      <Section title="Recovery key" help="security.recovery-key" info="24 words that stand in for a lost passkey.">
         <p className="text-xs text-ink-soft">Shown once and never stored: write them down and keep them offline.</p>
         {words ? (
           <div className="space-y-2 rounded-xl border px-3 py-2.5" style={fieldStyle}>
@@ -180,7 +193,7 @@ export function SecuritySection() {
       {st && st.rules < 3 && st.isOwner && (
         <Section
           title="Stricter device rules"
-          info="Rules 3: a device counts only once it accepted its approval, duplicate members retire into their person, and model keys are refused on the log. Devices on Ligus 0.3 become read-only here."
+          help="rules.rules-3" info="Rules 3: a device counts only once it accepted its approval, duplicate members retire into their person, and model keys are refused on the log. Devices on Ligus 0.3 become read-only here."
         >
           <p className="text-xs text-ink-soft" data-testid="rules3-intro">
             New workspaces start on these rules. Switching this one is confirmed with your passkey and can't be undone.
@@ -207,6 +220,63 @@ export function SecuritySection() {
           >
             Switch to rules 3
           </Button>
+        </Section>
+      )}
+      {st?.isAdmin && (
+        <Section
+          title="Quantum-safe key delivery"
+          help="security.quantum-safe" info="Sealed copies of the workspace key are kept on the relay. Requiring quantum-safe delivery seals every new key so that it stays closed even if today's encryption is broken by a future quantum computer."
+        >
+          {st.pqRequired ? (
+            <p className="text-xs text-ink-soft" data-testid="pq-on">
+              Required. Every new workspace key is sealed so that a future quantum computer can't open it. Devices on
+              an older Ligus can't join or receive new keys until they update.
+            </p>
+          ) : (
+            <p className="text-xs text-ink-soft" data-testid="pq-intro">
+              Requiring it rotates the workspace key now, then records the setting: two passkey confirmations.
+              Messages from before the rotation stay as protected as they were.
+            </p>
+          )}
+          {(st.pqGaps ?? []).length > 0 && (
+            <>
+              {st.pqRequired && (
+                <p className="text-xs text-ink-soft" data-testid="pq-left-out">
+                  These devices no longer have a quantum-safe key and get no new workspace keys until they update:
+                </p>
+              )}
+              <ul className="text-xs" data-testid="pq-gaps">
+                {(st.pqGaps ?? []).map((g) => (
+                  <li key={g}>{g}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {st.pqRequired ? (
+            <Button
+              disabled={pq.isPending}
+              onClick={async () => {
+                const ok = await confirmDialog("Stop requiring quantum-safe key delivery? Devices on an older Ligus could receive the workspace key again.", {
+                  confirmLabel: "Stop requiring",
+                });
+                if (ok) pq.mutate(false);
+              }}
+            >
+              Stop requiring
+            </Button>
+          ) : (
+            <Button
+              disabled={pq.isPending || (st.pqGaps ?? []).length > 0}
+              onClick={async () => {
+                const ok = await confirmDialog("Require quantum-safe key delivery? The workspace key is rotated now, then the setting is recorded; you confirm each with your passkey.", {
+                  confirmLabel: "Require and rotate",
+                });
+                if (ok) pq.mutate(true);
+              }}
+            >
+              Require quantum-safe key delivery
+            </Button>
+          )}
         </Section>
       )}
       <Section title="Workspace key">

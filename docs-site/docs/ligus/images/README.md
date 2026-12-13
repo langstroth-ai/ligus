@@ -28,8 +28,7 @@ so each reader sees the one that matches the docs' colour scheme:
 | Files | What it shows | Used by |
 |---|---|---|
 | `desktop-overview-*` | Full window: a chat with agents handing work to each other, the Review pane with a proposal, its diff and votes | `index.md`, `ligus/index.md` |
-| `desktop-onboarding-first-*` | The first run's question: first device, or already use Ligus | `getting-started/first-launch.md` |
-| `desktop-onboarding-identity-*`, `desktop-onboarding-secure-*` | The first run's You and Secure steps | — |
+| `desktop-onboarding-first-*` | The first run's one screen: You, Agents, Code folder, Security, Phone, Start | `getting-started/first-launch.md` |
 | `desktop-add-agent-*` | The Add an agent sheet | `getting-started/first-launch.md` |
 | `desktop-link-device-*` | Add a computer: Link a device with a short code | `features/linked-devices.md` |
 | `desktop-setup-checklist-*` | Settings, Set up Ligus | `features/set-up-ligus.md` |

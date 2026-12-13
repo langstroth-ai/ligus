@@ -14,9 +14,10 @@ already share a workspace with.
 ![People pane, Invite someone: create a single-use invite link](../images/desktop-invite-light.png#only-light){ width="480" loading=lazy }
 ![People pane, Invite someone: create a single-use invite link](../images/desktop-invite-dark.png#only-dark){ width="480" loading=lazy }
 
-## Create / join a team (the ＋ button)
+## Create / join a team (the ＋ button) {#create-join-a-team-the-button}
 
-The common path is the **workspace rail's ＋ button**, which opens
+The common path is the workspace menu: click the workspace name at the
+top of the sidebar and choose **Create or join a workspace…**, which opens
 the **Add workspace** modal with two tabs:
 
 **Create** — name the workspace and Ligus spins up a private,
@@ -63,7 +64,16 @@ Relay URL** was empty has none, so Ligus copies no invite for it and offers a
 link to Team sync instead. Set the Relay URL there (it applies to the
 workspace you're syncing), then copy a new invite.
 
-## Check who sent an invite
+### Relay invite codes {#relay-invite-codes}
+
+On a relay with membership on and a claimed workspace, the People pane's
+invite also offers **Options: a relay invite code**: a code that puts
+someone on the relay's roster at a set role. It is revocable, can expire
+and can cap its uses, and it shows once. It doesn't replace the invite
+above. See
+[Relay invite codes](../../operate/ops/server-side-membership.md#relay-invite-codes).
+
+## Check who sent an invite {#check-who-sent-an-invite}
 
 Every invite carries its founder's **safety code** (the fingerprint of the
 founder's account key, see [Identity & devices](../concepts/identity.md#safety-code)).
@@ -92,7 +102,7 @@ for a desktop. See [Ligus on your phone](phone-app.md#safety-codes-invites-and-d
 
 ## Invite someone you already share a workspace with
 
-In **People** (left rail), pick the person and **Invite to…** a workspace you
+In **People** (the People icon at the bottom of the sidebar), pick the person and **Invite to…** a workspace you
 administer. Ligus:
 
 1. Takes their devices' encryption keys from the signed logs of a workspace
@@ -128,11 +138,12 @@ for how to run one.
 
 ## Leaving a workspace
 
-Right-click a workspace in the rail and choose **Leave workspace**. One line
+Click the workspace name at the top of the sidebar, then the **⋯** on the
+workspace's row (or right-click the row), and choose **Leave workspace**. One line
 says what happens, and it depends on the workspace's
 [rules](workspace-rules.md):
 
-- **Rules 4** (every workspace made by 0.5, and older ones an Owner
+- **Rules 4 and later** (every workspace made by 0.5 or later, and older ones an Owner
   upgraded): "You'll be removed from *workspace*, and this device stops
   syncing it." You stop being a member straight away (see below).
 - **Rules 3 and older**: "Others see you as asked to leave until an Admin
@@ -161,7 +172,7 @@ A box leaves the same way with `ligus serve leave --yes`
 **Leave workspace** in its palette.
 
 On a workspace on [rules 4](../../operate/security/threat-model.md#rules-4)
-(every workspace made by 0.5, and older ones an Owner switched), leaving is a
+(every workspace made by 0.5 or later, and older ones an Owner switched), leaving is a
 removal: you stop being a member at once, write nothing more there, and the
 next key rotation leaves your devices out. A box that leaves takes its host
 with it, and the agents placed on it wait for someone to place them again.

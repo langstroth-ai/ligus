@@ -10,7 +10,7 @@ headless Admin. The box then joins by itself, with no person at the box.
 | | A box (service member) |
 |---|---|
 | Role | At most **Contributor**. Raising it higher is refused on every device. |
-| Votes | Count at its role, but **never** as a person's approval: a human gate (dearth mode, a locked-down chat, an agent's own proposal) still needs a person. |
+| Votes | Count at its role, but **never** as a person's approval: a human gate (Guarded mode, a locked-down chat, an agent's own proposal) still needs a person. |
 | Passkeys | It holds none and never carries presence, so nothing that needs a passkey can come from it. |
 | Membership | It removes, demotes and admits no one, and revokes no device but its own. |
 | Applying | Only to fulfil a person's apply request naming it ([Apply on a host](serve-box.md#apply-on-a-host)), once. There is no auto-apply. |
@@ -127,7 +127,7 @@ appears in the box's output and in `--json` (a `match-code` check). It is good
 for one attempt and for 5 minutes after the Admin opens the request. A
 request waits in the mailbox for 15 minutes.
 
-### When the codes don't match
+### When the codes don't match {#when-the-codes-dont-match}
 
 Whichever side says so (**Don't match** on the desktop, `N` at the box), the
 request ends. Nothing is granted and nothing is written to any log. The box
@@ -261,8 +261,8 @@ account) shows a different fingerprint.
 
 On the desktop, open the workspace menu (the workspace name at the top of the
 sidebar) and choose **Admit a box… → From the box's join request**. The same
-entry is in the command palette (⌘K, "Admit a box") and on the right-click
-menu of the workspace in the rail. Paste the request, choose **Check**,
+entry is in the command palette (⌘K, "Admit a box") and on the **⋯** menu
+of each team workspace in that same workspace menu. Paste the request, choose **Check**,
 compare the fingerprint with the one the box printed, then choose **Admit this
 box** and confirm with your passkey. You need to be an Admin.
 

@@ -46,6 +46,8 @@ const FOLD_ENV_DENYLIST: &[(&str, &str, &str)] = &[
     ("name", "LIGUS_SANDBOX_EGRESS_PRESETS", "opt-in egress presets for a turn's proxy"),
     ("name", "LIGUS_SANDBOX_WRITE_ALLOW", "extra sandbox write paths for a turn"),
     ("name", "LIGUS_SANDBOX_READ_ALLOW", "extra sandbox read paths for a turn"),
+    ("\"LIGUS_SANDBOX_GITHUB_LOGIN\"", "LIGUS_SANDBOX_GITHUB_LOGIN", "whether this box lends its GitHub login to an Owner's turns (device-local host policy, never the fold)"),
+    ("ACCESS_GRANTS_ENV", "LIGUS_ACCESS_GRANTS", "whether this box applies access-card grants from people other than its own person (device-local host policy; which answers count is the fold's, without it)"),
     ("\"LIGUS_ACP_INIT_TIMEOUT_SECS\"", "LIGUS_ACP_INIT_TIMEOUT_SECS", "how long an ACP agent may take to answer initialize"),
     ("\"LIGUS_ACP_ASK_TIMEOUT_SECS\"", "LIGUS_ACP_ASK_TIMEOUT_SECS", "how long an ACP permission escalation waits for a person"),
     ("\"LIGUS_CLI_HOME\"", "LIGUS_CLI_HOME", "whether CLI agents get a per-turn home (C-9)"),
@@ -54,6 +56,7 @@ const FOLD_ENV_DENYLIST: &[(&str, &str, &str)] = &[
     ("k", "LIGUS_MCP_MAX_PROPOSALS", "per-turn Ligus tool budget (device-local host policy)"),
     ("k", "LIGUS_MCP_MAX_HANDOFFS", "per-turn Ligus tool budget (device-local host policy)"),
     ("k", "LIGUS_MCP_MAX_ASKS", "per-turn Ligus tool budget (device-local host policy)"),
+    ("\"LIGUS_MCP_MAX_FAN_OUT\"", "LIGUS_MCP_MAX_FAN_OUT", "workers one fan-out may start on this host (device-local tool limit; which fan-outs count is the fold's, bounded by MAX_WORKERS)"),
     ("k", "LIGUS_MCP_MAX_READ_MESSAGES", "per-turn Ligus tool budget (device-local host policy)"),
     ("\"LIGUS_MCP_MAX_SPEND_USD\"", "LIGUS_MCP_MAX_SPEND_USD", "per-turn Ligus spend budget (device-local host policy)"),
     ("\"LIGUS_SECRET_BACKEND\"", "LIGUS_SECRET_BACKEND", "which OS secret store keeps this device's secrets (B2)"),
@@ -67,6 +70,7 @@ const FOLD_ENV_DENYLIST: &[(&str, &str, &str)] = &[
     ("name", "LIGUS_AGENT_MAX_LINE_BYTES", "cap on one line of an agent's output"),
     ("name", "LIGUS_AGENT_MAX_OUTPUT_BYTES", "cap on an agent turn's output"),
     ("GRANTS_ENV", "LIGUS_SANDBOX_GRANTS", "whether this host applies the workspace's signed sandbox grants (device-local)"),
+    ("\"LIGUS_REQUIRE_SANDBOX\"", "LIGUS_REQUIRE_SANDBOX", "whether this host refuses the device-local sandbox off-switch (host policy, never the fold)"),
 ];
 
 fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {

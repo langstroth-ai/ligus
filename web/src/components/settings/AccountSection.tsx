@@ -26,8 +26,9 @@ import {
   listMyDevices,
   renameDevice,
   listDeviceRequests,
-  revokeMyDevice,
   listDeviceRevocations,
+  deviceNamesStatus,
+  setDeviceNamesShown,
   listDevicePairings,
   retryDeviceRevocation,
   getShareTyping,
@@ -38,11 +39,12 @@ import {
   type MyDeviceDto,
   type RevocationStep,
 } from "@/lib/ipc";
-import { deviceName, pairingLine, revokeConfirmText } from "@/lib/myDevices";
+import { deviceName, pairingLine, revokeDetail } from "@/lib/myDevices";
+import { RevokeEverywhereSheet } from "@/components/settings/RevokeEverywhereSheet";
 import { deviceState } from "@/lib/lifecycle";
-import { confirmDialog, promptDialog } from "@/components/Dialog";
+import { promptDialog } from "@/components/Dialog";
 import { Button, Hint, InfoTip, ListRow, RowList, Section, Switch, fieldStyle } from "@/components/ui";
-import { Row } from "@/components/settings/FlowSection";
+import { Row } from "@/components/settings/shared";
 import { toast, errMsg } from "@/components/Toast";
 import { Avatar } from "@/components/Avatar";
 import { fileToAvatarDataUrl } from "@/lib/avatar";
@@ -89,7 +91,7 @@ export function PrivacySection() {
     <Section title="Privacy">
       <Row
         label="Share typing status"
-        hint="Show people in a chat when you're typing. Only that you're typing is shared, encrypted for the workspace; never what you type."
+        help="privacy.share-typing" hint="Show people in a chat when you're typing. Only that you're typing is shared, encrypted for the workspace; never what you type."
       >
         <Switch
           on={share.data ?? true}
@@ -103,9 +105,10 @@ export function PrivacySection() {
           }}
         />
       </Row>
+      <DeviceNamesRow />
       <Row
         label="Let members use @ligus on this device"
-        hint="In a chat with other people, @ligus runs on this device and your account. Off: it answers only you, and other members are told to use their own agents."
+        help="privacy.ligus-for-members" hint="In a chat with other people, @ligus runs on this device and your account. Off: it answers only you, and other members are told to use their own agents."
         note="Runs on this device and your account."
       >
         <Switch
@@ -124,6 +127,36 @@ export function PrivacySection() {
   );
 }
 
+/// "Show my device names here", for the workspace the view shows. Off:
+/// your device names stay on your devices, and other members see "one of
+/// <you>'s devices". Unset, it's on while you're the only person here.
+function DeviceNamesRow() {
+  const qc = useQueryClient();
+  const st = useQuery({ queryKey: ["device-names"], queryFn: deviceNamesStatus });
+  if (!st.data || st.data.local) return null;
+  const d = st.data;
+  const hint = d.shown
+    ? "Your devices' names go on this workspace, so your other devices here show them too, and so does everyone else in it."
+    : "Your devices' names stay on your devices. Other members here see “one of your devices”.";
+  const note = d.choice === null ? (d.alone ? "On while you're the only person here." : "Off once anyone else is here.") : undefined;
+  return (
+    <Row label="Show my device names here" help="privacy.device-names" hint={`${hint} Names used before stay in older history.`} note={note}>
+      <Switch
+        on={d.shown}
+        label="Show my device names here"
+        onChange={(v) => {
+          void setDeviceNamesShown(v)
+            .then((next) => {
+              qc.setQueryData(["device-names"], next);
+              void qc.invalidateQueries({ queryKey: ["my-devices"] });
+            })
+            .catch((e) => toast.error(errMsg(e)));
+        }}
+      />
+    </Row>
+  );
+}
+
 /// Your safety code: the fingerprint of your account key, as eight groups of
 /// four. People compare it out of band (in person, on a call) with the code
 /// their invite or People list shows for you.
@@ -133,7 +166,7 @@ export function SafetyCodeSection() {
   return (
     <Section
       title="Safety code"
-      info="Read this to someone you're inviting, or compare it with the code they see for you. If the codes match, the invite really is from you."
+      help="account.safety-code" info="Read this to someone you're inviting, or compare it with the code they see for you. If the codes match, the invite really is from you."
     >
       <Hint>Compare it with the code they see for you.</Hint>
       {code ? (
@@ -269,7 +302,7 @@ function IdentitySection() {
         </label>
         <InfoTip
           label="Git email"
-          text="Used to credit you as the commit author when an agent does work you asked for, even if it runs on a teammate's machine. Members of your workspaces can see it."
+          help="account.git-email" text="Used to credit you as the commit author when an agent does work you asked for, even if it runs on a teammate's machine. Members of your workspaces can see it."
         />
       </div>
       <input
@@ -346,7 +379,8 @@ export function DevicesSection() {
 
   async function rename(d: MyDeviceDto) {
     const current = deviceName(d, pairings.data ?? []);
-    const next = await promptDialog("Every member sees this name.", {
+    const shown = qc.getQueryData<{ shown: boolean }>(["device-names"])?.shown ?? (await deviceNamesStatus().catch(() => null))?.shown;
+    const next = await promptDialog(shown ? "Your devices and everyone in this workspace see this name." : "Kept on this computer. Other members here see “one of your devices”.", {
       title: "Rename device",
       defaultValue: d.named ? current : "",
       placeholder: current,
@@ -360,18 +394,9 @@ export function DevicesSection() {
     }
   }
 
-  async function revoke(d: MyDeviceDto) {
-    const label = deviceName(d, pairings.data ?? []);
-    const ok = await confirmDialog(revokeConfirmText(d, pairings.data ?? []), { danger: true });
-    if (!ok) return;
-    try {
-      await revokeMyDevice(d.deviceId);
-      toast.success(`${label} was revoked.`);
-      refresh();
-    } catch (e) {
-      toast.error(`Couldn't revoke: ${errMsg(e)}`);
-    }
-  }
+  // Revoke everywhere: one sheet, one passkey per workspace.
+  const [revoking, setRevoking] = useState<MyDeviceDto | null>(null);
+  const revoke = (d: MyDeviceDto) => setRevoking(d);
 
   const toggleRevoked = () => {
     setRevokedOpen((v) => {
@@ -429,7 +454,7 @@ export function DevicesSection() {
     <Section
       id="my-devices"
       title="My devices"
-      info="Devices that act as you in this workspace. Using Ligus on another computer? Add it here instead of inviting yourself, so it's you and not a second member."
+      help="account.my-devices" info="Devices that act as you in this workspace. Using Ligus on another computer? Add it here instead of inviting yourself, so it's you and not a second member."
       action={
         <div className="flex items-center gap-1.5">
           <Button
@@ -479,6 +504,15 @@ export function DevicesSection() {
             />
           </Sheet>
         )}
+        {revoking && (
+          <RevokeEverywhereSheet
+            deviceId={revoking.deviceId}
+            name={nameOf(revoking)}
+            detail={revokeDetail(revoking, pairs)}
+            onClose={() => setRevoking(null)}
+            onChanged={refresh}
+          />
+        )}
         <RowList label="My devices">
           {groups.active.map((d) => {
             const pl = pairingLine(d, pairs) ?? "";
@@ -504,15 +538,29 @@ export function DevicesSection() {
                       </span>
                     )}
                     <span className="font-mono">{d.fingerprint}</span>
+                    {d.classicalKeys && (
+                      <span data-testid={`device-classical-${d.deviceId}`} data-tip="It gets the workspace key without quantum protection. Update Ligus on it.">
+                        {" "}
+                        · update for quantum-safe keys
+                      </span>
+                    )}
                   </span>
                 }
                 tip={pl || undefined}
                 actionsLabel={`Actions for ${nameOf(d)}`}
                 actions={[
                   { label: "Rename…", onSelect: () => void rename(d) },
-                  ...(!d.thisDevice ? [{ label: quiet || d.neverWritten ? "Remove" : "Revoke", danger: true, onSelect: () => void revoke(d) }] : []),
+                  ...(!d.thisDevice ? [{ label: quiet || d.neverWritten ? "Remove…" : "Revoke everywhere…", danger: true, onSelect: () => revoke(d) }] : []),
                 ]}
               >
+                {d.revokedIn && d.revokedIn.length > 0 && (
+                  <div className="flex items-center gap-2 px-1 text-[11px]" style={{ color: "var(--ligus-warn-ink)" }} data-testid={`device-partly-${d.deviceId}`}>
+                    <span>Revoked in {d.revokedIn.join(", ")}, still active here.</span>
+                    <button type="button" className="underline" onClick={() => revoke(d)}>
+                      Finish revoking
+                    </button>
+                  </div>
+                )}
                 {d.note && (
                   <div className="px-1 text-[11px] text-ink-soft" data-testid={`device-note-${d.deviceId}`}>
                     {d.note}
@@ -521,6 +569,28 @@ export function DevicesSection() {
               </ListRow>
             );
           })}
+          {groups.unfinished.map((d) => (
+            <ListRow
+              key={d.deviceId}
+              testId={`device-${d.deviceId}`}
+              title={<span style={{ opacity: 0.7 }}>{nameOf(d)}</span>}
+              meta={
+                <span style={{ color: "var(--ligus-warn-ink)" }} role="status" data-testid={`device-partly-${d.deviceId}`}>
+                  revoked here · still active in {(d.activeIn ?? []).join(", ")}
+                </span>
+              }
+              tip={d.fingerprint}
+              trailing={
+                <Button size="sm" onClick={() => revoke(d)}>
+                  Finish revoking
+                </Button>
+              }
+              actionsLabel={`Actions for ${nameOf(d)}`}
+              actions={[detailsAction(d)]}
+            >
+              {detailsOf(d)}
+            </ListRow>
+          ))}
           {groups.attention.map((d) => {
             const left = unfinishedCleanup(d.deviceId, reports);
             return (
@@ -583,6 +653,7 @@ export function DevicesSection() {
                       testId={`device-${d.deviceId}`}
                       title={<span style={{ opacity: 0.55 }}>{nameOf(d)}</span>}
                       meta={`revoked${on ? ` ${on}` : ""}${isHidden ? " · hidden" : ""}`}
+
                       tip={d.fingerprint}
                       actionsLabel={`Actions for ${nameOf(d)}`}
                       actions={[

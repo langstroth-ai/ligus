@@ -241,6 +241,8 @@
 .tt-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .tt-name { font-weight: 600; font-size: 14px; color: var(--ligus-ink); }
 .tt-handle { font-weight: 600; font-size: 14px; color: var(--tn); }
+/* Design C: every name in ink at 500, on a slightly smaller header line. */
+.chat-col .tt-name, .chat-col .tt-handle { font-weight: 500; font-size: 13.5px; color: var(--ligus-ink); }
 .tt-model { font-size: 11px; color: var(--ligus-ink-soft); font-family: var(--ligus-mono); }
 .tt-spacer { flex: 1; }
 .tt-time { font-size: 12px; color: var(--ligus-ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -263,7 +265,7 @@
 @keyframes blip { 0%, 100% { opacity: 0.25; } 50% { opacity: 1; } }
 .tt-caret { display: inline-block; width: 2px; height: 14px; background: var(--tr); margin-left: 2px; vertical-align: -2px; animation: cblink 1s steps(1) infinite; }
 @keyframes cblink { 50% { opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .tt-caret, .tt-tag.live i { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .tt-caret, .tt-tag.live i, .tcall-st.running { animation: none; } }
 
 /* avatars: human = circle, agent = rounded square (kept from the shared Avatar
    component; the badge overlay for owned/shared agents rides the turn). */
@@ -271,20 +273,31 @@
 .av.human { border-radius: 50%; }
 .av.agent { border-radius: 30%; }
 
-/* Tool-call activity — one dim line at rest, expands to its output. */
-.tcall { margin-top: 8px; border: 1px solid var(--ligus-line); border-radius: 8px; background: var(--ligus-mist); overflow: hidden; }
+/* A turn's tool calls: one quiet line at rest ("Read 3 files, ran 2
+   commands"), opening to a row per call; a row opens to its output. */
+.work { margin-top: 8px; }
+.work summary { list-style: none; }
+.work summary::-webkit-details-marker { display: none; }
+.work-h { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ligus-ink-soft); cursor: pointer; padding: 2px 0; }
+.work-h:hover { color: var(--ligus-ink); }
+.work-bad { color: var(--ligus-danger-ink); }
+.work-now { color: var(--ligus-ink); }
+.work-chev, .tcall-chev { display: inline-flex; transition: transform 0.16s; color: var(--ligus-ink-faint); }
+.work[open] > .work-h .work-chev { transform: rotate(90deg); }
+.work-steps { list-style: none; margin: 6px 0 0; padding: 0 0 0 2px; display: flex; flex-direction: column; gap: 2px; }
 .tcall summary { list-style: none; }
 .tcall summary::-webkit-details-marker { display: none; }
-.tcall-chev { display: inline-flex; transition: transform 0.16s; color: var(--ligus-ink-faint); }
-.tcall[open] > .tcall-h .tcall-chev { transform: rotate(90deg); }
-.tcall-h { display: flex; align-items: center; gap: 8px; width: 100%; font: inherit; font-size: 12px; color: var(--ligus-ink-soft); background: none; border: 0; padding: 7px 10px; cursor: pointer; text-align: left; }
+.tcall-h { display: flex; align-items: center; gap: 8px; width: 100%; font: inherit; font-size: 12.5px; color: var(--ligus-ink-soft); padding: 3px 6px; border-radius: 6px; cursor: pointer; }
 .tcall-h:hover { background: var(--ligus-hover); }
-.tcall-n { font-family: var(--ligus-mono); font-size: 11.5px; color: var(--ligus-ink); }
-.tcall-a { font-family: var(--ligus-mono); font-size: 11px; color: var(--ligus-ink-soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tcall-badge { margin-left: auto; font-family: var(--ligus-mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; border-radius: 4px; padding: 2px 5px; flex: none; }
-.tcall-badge.ok { color: var(--ligus-success-ink); background: color-mix(in srgb, var(--ligus-success) 14%, transparent); }
-.tcall-badge.bad { color: var(--ligus-danger-ink); background: color-mix(in srgb, var(--ligus-danger) 14%, transparent); }
-.tcall-o { margin: 0; padding: 10px 12px; border-top: 1px solid var(--ligus-line); font-family: var(--ligus-mono); font-size: 11px; line-height: 1.65; color: var(--ligus-ink-soft); white-space: pre-wrap; overflow-x: auto; background: var(--ligus-panel); }
+.tcall-st { width: 12px; flex: none; text-align: center; font-weight: 600; }
+.tcall-st.ok { color: var(--ligus-success-ink); }
+.tcall-st.failed { color: var(--ligus-danger-ink); }
+.tcall-st.running { color: var(--ligus-ink); animation: blip 1.2s ease-in-out infinite; }
+.tcall-st.unknown { color: var(--ligus-ink-faint); }
+.tcall-v { color: var(--ligus-ink); flex: none; }
+.tcall-n { margin: 4px 0 0 26px; font-family: var(--ligus-mono); font-size: 11px; color: var(--ligus-ink-soft); }
+.tcall-a { font-family: var(--ligus-mono); font-size: 11.5px; color: var(--ligus-ink-soft); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tcall-o { margin: 4px 0 6px 26px; padding: 10px 12px; border: 1px solid var(--ligus-line); border-radius: 8px; font-family: var(--ligus-mono); font-size: 11px; line-height: 1.65; color: var(--ligus-ink-soft); white-space: pre-wrap; overflow-x: auto; background: var(--ligus-mist); }
 .tcall-o.bad { color: var(--ligus-danger-ink); background: color-mix(in srgb, var(--ligus-danger) 7%, transparent); }
 
 /* Streaming / interrupted note under a turn. */
@@ -320,7 +333,7 @@
 /* Icon + filled buttons (composer + card actions). */
 .ib { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; border: 0; background: none; color: var(--ligus-ink-soft); cursor: pointer; }
 .ib:hover { background: var(--ligus-hover); color: var(--ligus-ink); }
-.send { width: 30px; height: 30px; border-radius: 9px; border: 0; background: var(--ligus-accent-fill); color: var(--ligus-on-accent); display: grid; place-items: center; cursor: pointer; }
+.send { width: 32px; height: 32px; border-radius: 50%; border: 0; background: var(--ligus-accent-fill); color: var(--ligus-on-accent); display: grid; place-items: center; cursor: pointer; }
 .send:disabled { background: var(--ligus-mist); color: var(--ligus-ink-faint); cursor: default; }
 
 /* Composer footer hint line ("Live — type @ or / …") with keycaps. */
@@ -328,17 +341,31 @@
 
 /* Route pill (composer): the resolved recipient / default @route. */
 .rp-wrap { position: relative; }
-.rp { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px; border-radius: 8px; font: inherit; font-size: 12px; cursor: pointer; color: var(--ligus-ink); background: var(--tint-cool); border: 1px solid var(--tint-cool-line); }
-.rp:hover, .rp.on { background: color-mix(in srgb, var(--ligus-accent-cool) 20%, transparent); }
-.rp b { font-weight: 620; font-size: 12px; color: var(--ligus-accent-fill); }
-.rp-ar { color: var(--ligus-accent-fill); font-family: var(--ligus-mono); }
+.rp { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; font: inherit; font-size: 12.5px; cursor: pointer; color: var(--ligus-ink-soft); background: none; border: 0; }
+.rp:hover, .rp.on { background: var(--ligus-hover); color: var(--ligus-ink); }
+.rp b { font-weight: 560; font-size: 12.5px; color: var(--ligus-ink); }
+.rp-ar { color: var(--ligus-ink-soft); }
 .rp-sep { color: var(--ligus-ink-soft); }
 .rp-via { color: var(--ligus-ink-soft); }
 .route-glyph { width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; background: var(--tint-cool); color: var(--ligus-accent-cool); flex: none; }
 
 /* Popover (route runtime picker). Anchored above the pill. */
-.pop { position: absolute; bottom: calc(100% + 7px); left: 0; z-index: 50; min-width: 262px; background: var(--ligus-panel); border: 1px solid var(--ligus-line); border-radius: 11px; box-shadow: var(--ligus-shadow-pop); padding: 5px; max-height: 340px; overflow: auto; }
-.pop-h { font-family: var(--ligus-mono); font-size: 11px; letter-spacing: 0.1em; text-transform: uppercase; color: var(--ligus-ink-soft); padding: 7px 9px 4px; }
+.pop { position: absolute; bottom: calc(100% + 7px); left: 0; z-index: 50; min-width: 262px; max-width: min(440px, calc(100vw - 32px)); background: var(--ligus-panel); border: 1px solid var(--ligus-line); border-radius: 11px; box-shadow: var(--ligus-shadow-pop); padding: 5px; max-height: 340px; overflow: auto; }
+.worker-strip { margin: 2px 12px 6px 53px; border-left: 2px solid var(--ligus-line); padding: 2px 0 2px 10px; font-size: 12.5px; }
+.worker-strip-h { color: var(--ligus-ink-soft); font-size: 12px; padding: 2px 0 4px; }
+.worker-row { display: flex; width: 100%; align-items: center; gap: 7px; padding: 3px 6px; border-radius: 6px; text-align: left; color: var(--ligus-ink); }
+.worker-row:not(:disabled):hover, .worker-row.open { background: var(--ligus-overlay); }
+.worker-row:disabled { cursor: default; }
+.worker-row b { font-weight: 550; flex: none; }
+.worker-task { min-width: 0; flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ligus-ink-soft); }
+.worker-status { flex: none; font-size: 11.5px; color: var(--ligus-ink-soft); }
+.worker-status.done { color: var(--ligus-success-ink); }
+.worker-status.failed { color: var(--ligus-danger-ink); }
+.worker-reply { margin: 2px 0 6px 29px; font-size: 13px; }
+.pop-sep { height: 1px; margin: 4px 6px; background: var(--ligus-line); }
+.pop-h { font-size: 12px; color: var(--ligus-ink-soft); padding: 7px 9px 4px; }
+/* The route pill sits at the composer's right edge: open its menu leftwards. */
+.rp-wrap > .pop { left: auto; right: 0; min-width: 330px; }
 .pop-i { display: flex; align-items: center; gap: 9px; width: 100%; font: inherit; font-size: 12.5px; color: var(--ligus-ink); background: none; border: 0; border-radius: 8px; padding: 6px 9px; cursor: pointer; text-align: left; }
 .pop-i:hover { background: var(--ligus-hover); }
 .pop-i.sel { background: var(--tint-cool); }
@@ -584,3 +611,72 @@ select optgroup {
 /* Horizontal scrollers (segmented tabs) without a heavy scrollbar. */
 .ligus-scroll-x { scrollbar-width: none; }
 .ligus-scroll-x::-webkit-scrollbar { display: none; }
+
+/* The chat's context card (design C) and who's in the chat (design D):
+   bordered cards floating at the top of a column beside the transcript. */
+.ctx-col { width: 268px; flex-shrink: 0; padding: 14px 16px 14px 0; display: flex; flex-direction: column; gap: 8px; overflow-y: auto; font-size: 13px; color: var(--ligus-ink); }
+.ctx-card { border: 1px solid var(--ligus-line); border-radius: 12px; background: var(--ligus-panel); padding: 6px; display: flex; flex-direction: column; }
+.ctx-row { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 0 9px; border-radius: 8px; text-align: left; color: var(--ligus-ink); }
+button.ctx-row:hover { background: var(--ligus-hover); }
+.ctx-row > svg { flex-shrink: 0; color: var(--ligus-ink-soft); }
+.ctx-branch { font-family: var(--font-mono, ui-monospace, monospace); font-size: 11.5px; min-width: 0; }
+.ctx-val { font-variant-numeric: tabular-nums; color: var(--ligus-ink-soft); font-size: 12.5px; }
+.ctx-wait { background: color-mix(in srgb, var(--ligus-accent-warm) 12%, transparent); margin: 4px 0 2px; }
+.ctx-wait:hover { background: color-mix(in srgb, var(--ligus-accent-warm) 18%, transparent) !important; }
+.ctx-rule { height: 1px; background: var(--ligus-line); margin: 4px -6px; }
+.ctx-dots { display: inline-flex; gap: 3px; }
+.ctx-people { padding: 10px 6px 8px; }
+.ctx-people-h { display: flex; align-items: center; justify-content: space-between; padding: 0 9px; font-weight: 600; font-size: 12.5px; }
+.ctx-people-h button { color: var(--ligus-ink-soft); padding: 3px; border-radius: 4px; }
+.ctx-people-h button:hover { background: var(--ligus-hover); color: var(--ligus-ink); }
+.ctx-people-sub { padding: 3px 9px 0; font-size: 12px; color: var(--ligus-ink-soft); }
+.ctx-group { margin-top: 10px; }
+.ctx-group-h { padding: 0 9px 4px; font-size: 12px; color: var(--ligus-ink-soft); }
+.ctx-person { display: flex; align-items: center; gap: 9px; padding: 6px 9px; border-radius: 8px; font-size: 13px; }
+.ctx-person.waiting { background: color-mix(in srgb, var(--ligus-accent-warm) 12%, transparent); }
+.ctx-person b { font-weight: 600; }
+.ctx-soft { color: var(--ligus-ink-soft); font-size: 12px; }
+.ctx-av { position: relative; display: inline-flex; flex-shrink: 0; }
+.ctx-av .ctx-dot { position: absolute; right: -2px; bottom: -2px; box-shadow: 0 0 0 2px var(--ligus-panel); }
+.ctx-state { font-size: 12px; color: var(--ligus-ink-soft); white-space: nowrap; }
+.ctx-state.working, .ctx-state.typing { color: var(--ligus-success-ink, var(--ligus-success)); }
+.ctx-approve { font-size: 12px; font-weight: 600; color: var(--ligus-accent-ink); white-space: nowrap; }
+.ctx-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; border: 1.5px solid var(--ligus-ink-soft); box-sizing: border-box; }
+.ctx-dot.working { background: var(--ligus-success); border-color: var(--ligus-success); animation: blip 1.2s ease-in-out infinite; }
+.ctx-dot.waiting { background: var(--ligus-accent-warm); border-color: var(--ligus-accent-warm); }
+.ctx-dot.typing, .ctx-dot.online, .ctx-dot.you, .ctx-dot.done { background: var(--ligus-success); border-color: var(--ligus-success); }
+.ctx-dot.offline { background: transparent; }
+@media (prefers-reduced-motion: reduce) { .ctx-dot.working { animation: none; } }
+
+/* A chat's state as one dot before its title in the sidebar (design C). */
+.chat-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+.chat-dot.none { background: transparent; }
+.chat-dot.unread { background: var(--ligus-accent-cool); }
+.chat-dot.needsYou { background: var(--ligus-state-needs-you, var(--ligus-accent-warm)); }
+.chat-dot.working { background: var(--ligus-state-working, var(--ligus-accent-cool)); animation: blip 1.2s ease-in-out infinite; }
+.chat-dot.queued { border: 1.5px dashed var(--ligus-state-queued, var(--ligus-warn)); width: 8px; height: 8px; }
+.chat-dot.done { background: var(--ligus-state-done, var(--ligus-success)); }
+.chat-dot.failed { background: var(--ligus-state-failed, var(--ligus-danger)); }
+.chat-dot.paused { border: 1.5px solid var(--ligus-state-paused, var(--ligus-ink-soft)); }
+@media (prefers-reduced-motion: reduce) { .chat-dot.working { animation: none; } }
+.chat-crumb-title { font-size: 14px; }
+
+/* Design C's transcript: no box around it, one centred column for the turns
+   and the composer; name · runtime · time on one line; people's words in a
+   soft bubble; a turn's work summary sits above its reply. */
+.chat-col { padding: 4px 24px 16px; }
+.chat-col .chat-scroll > *,
+.chat-col .cmp, .chat-col [data-testid="ask-reply-chip"] { max-width: 780px; width: 100%; margin-left: auto; margin-right: auto; }
+.tt-meta { font-size: 12.5px; color: var(--ligus-ink-soft); }
+.tt-head .tt-time { font-size: 12.5px; }
+.tt.human .tt-text { width: fit-content; max-width: min(100%, 620px); margin-top: 6px; padding: 8px 14px; border-radius: 12px; background: var(--ligus-mist); }
+.tt-body > .work { margin: 4px 0 2px; }
+/* The jump-to-latest button floats on a fade of the canvas, not on text. */
+.chat-jump { position: absolute; left: 0; right: 0; bottom: 0; height: 56px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 10px; pointer-events: none; background: linear-gradient(to bottom, transparent, var(--ligus-canvas) 70%); }
+.chat-jump > button { pointer-events: auto; }
+/* A column resize handle with no width of its own: the pane beside it draws
+   the border, and the grab area straddles that border. */
+.col-grip { position: relative; width: 0; flex: none; z-index: 5; touch-action: none; }
+.col-grip::before { content: ""; position: absolute; top: 0; bottom: 0; left: -4px; width: 8px; cursor: col-resize; transition: background-color 0.12s; }
+.col-grip:hover::before, .col-grip:active::before { background: var(--ligus-overlay); }
+.ctx-note { display: block; padding: 0 16px 6px 39px; font-size: 12px; color: var(--ligus-ink-soft); }

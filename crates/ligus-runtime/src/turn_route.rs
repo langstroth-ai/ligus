@@ -173,6 +173,7 @@ pub struct Names<'a> {
 pub fn reason_code(route: &TurnRoute) -> &'static str {
     match route {
         TurnRoute::Queued { .. } => "waiting",
+        TurnRoute::NotPickedUp { .. } => "notPickedUp",
         TurnRoute::Unrunnable(Why::HostGone { reason, .. }) => reason.code(),
         TurnRoute::Unrunnable(w) => w.code(),
         TurnRoute::RunsHere | TurnRoute::RunsOn { .. } => "",
@@ -193,6 +194,7 @@ pub fn line(route: &TurnRoute, n: &Names<'_>) -> String {
             }
             None => format!("{who} answers from {owners_devices}. It will answer when one of them is online."),
         },
+        TurnRoute::NotPickedUp { host, .. } => format!("{who} runs on {}, which is online but hasn't picked this up yet.", (n.host)(host)),
         TurnRoute::Unrunnable(why) => match why {
             Why::HostGone { host, reason } => {
                 let host = (n.host)(host);
@@ -254,16 +256,41 @@ pub fn pending_route(
     if crate::turn_dispatch::user_turn_answered(session, trigger.id) {
         return None;
     }
-    let agent = match crate::turn_dispatch::dispatch_target(&trigger.body, session, local_only, links)? {
-        crate::turn_dispatch::DispatchTarget::Agent(id) => Some(session.workspace_agents.iter().find(|a| a.id == id)?.clone()),
-        crate::turn_dispatch::DispatchTarget::Primary => None,
-    };
-    if session.turn(trigger.id, None).is_some_and(|t| t.state != ligus_core::turn::TurnState::Queued) {
-        return None;
+    // Each agent the message mentions is its own turn: the row is the first
+    // one still waiting.
+    crate::turn_dispatch::dispatch_targets(&trigger.body, session, local_only, links).into_iter().find_map(|t| {
+        let agent = match t {
+            crate::turn_dispatch::DispatchTarget::Agent(id) => Some(session.workspace_agents.iter().find(|a| a.id == id)?.clone()),
+            crate::turn_dispatch::DispatchTarget::Primary => None,
+        };
+        let agent_id = agent.as_ref().map(|a| a.id);
+        if !crate::turn_dispatch::turn_still_open_for(session, trigger.id, agent_id) {
+            return None;
+        }
+        let receiver = crate::turn_dispatch::claim_receiver_of(session, trigger, agent_id);
+        if session.turn(trigger.id, receiver).is_some_and(|t| t.state != ligus_core::turn::TurnState::Queued) {
+            return None;
+        }
+        let at = trigger.appended_at();
+        let claimed = |key| session.turn_claims.contains_key(&key);
+        let taken = claimed(ligus_core::turn_claim_key(trigger.id, receiver)) || agent.as_ref().is_some_and(|a| claimed(ligus_core::turn_claim_key(trigger.id, Some(a.id))));
+        let route = not_picked_up(route(agent.as_ref(), &here(agent.as_ref()), hosts, at, now), taken, at, now);
+        row_due(&route, at, now).then_some(PendingRoute { agent, route })
+    })
+}
+
+/// A turn whose host is online but that nobody has claimed past the claim
+/// timeout ([`OWNER_GRACE_SECS`]): the host may be on a build that doesn't
+/// take it, or stuck. It reads [`TurnRoute::NotPickedUp`] instead of
+/// "runs on" so the sender sees a line (and "Run here this time"), never
+/// silence. A live host claims well within the timeout.
+fn not_picked_up(route: TurnRoute, taken: bool, at: Timestamp, now: Timestamp) -> TurnRoute {
+    match route {
+        TurnRoute::RunsOn { host } if !taken && now.inner().unix_timestamp() - at.inner().unix_timestamp() >= OWNER_GRACE_SECS => {
+            TurnRoute::NotPickedUp { host, since: at }
+        }
+        other => other,
     }
-    let at = trigger.appended_at();
-    let route = route(agent.as_ref(), &here(agent.as_ref()), hosts, at, now);
-    row_due(&route, at, now).then_some(PendingRoute { agent, route })
 }
 
 /// Whether "Run here this time" may run the turn of `agent` on this device
@@ -302,7 +329,9 @@ pub fn run_here_allowed(
 pub fn route_dto(route: &TurnRoute, names: &Names<'_>, run_here: bool, use_claude_code: bool) -> Option<ligus_proto::TurnRouteDto> {
     let state = route.state()?;
     let since = match route {
-        TurnRoute::Queued { since, .. } => Some(since.inner().format(&time::format_description::well_known::Rfc3339).unwrap_or_default()),
+        TurnRoute::Queued { since, .. } | TurnRoute::NotPickedUp { since, .. } => {
+            Some(since.inner().format(&time::format_description::well_known::Rfc3339).unwrap_or_default())
+        }
         _ => None,
     };
     Some(ligus_proto::TurnRouteDto {
@@ -314,6 +343,17 @@ pub fn route_dto(route: &TurnRoute, names: &Names<'_>, run_here: bool, use_claud
         run_here,
         use_claude_code,
     })
+}
+
+/// The text a reader shows for `m`: a failed reply without its stored
+/// "[error] " marker or an older reply's raw "subprocess error: " prefix
+/// (its Failed footer says it failed); anything else as it is.
+pub fn shown_body(m: &ligus_core::ChatMessage) -> String {
+    let failed = m.outcome.as_ref().is_some_and(|o| o.status == ligus_core::outcome::ReplyStatus::Failed);
+    match m.body.strip_prefix("[error] ") {
+        Some(rest) if failed => crate::turn_engine::plain_failure(rest).to_string(),
+        _ => m.body.clone(),
+    }
 }
 
 /// The outcome a reader shows for a finished reply, with its host by label.
@@ -333,6 +373,7 @@ pub fn outcome_dto(m: &ligus_core::ChatMessage, host_label: &dyn Fn(&str) -> Str
         harness: some(&o.harness),
         model: some(&o.model),
         host: some(&o.host).map(|h| host_label(&h)),
+        sandbox: some(&o.sandbox),
     })
 }
 
@@ -385,6 +426,36 @@ mod tests {
         a.owner_actor_id = "ana".into();
         a.place(host_id);
         a
+    }
+
+    /// "@coder @reviewer": each agent is its own turn, so once @coder has
+    /// answered, the row is @reviewer's (it used to vanish with the first
+    /// answer).
+    #[test]
+    fn the_row_follows_each_mentioned_agents_own_turn() {
+        let w = World::new(&Uuid::new_v4().to_string());
+        let (mut coder, mut reviewer) = (agent_on(&w.hosts[0].id), agent_on(&w.hosts[0].id));
+        coder.name = "coder".into();
+        reviewer.name = "reviewer".into();
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        s.workspace_agents = vec![coder.clone(), reviewer.clone()];
+        let trigger = ligus_core::ChatMessage::new(ligus_core::MessageRole::User, "ana", "@coder @reviewer have a look");
+        s.messages.push(trigger.clone());
+        let online = |_: &WorkspaceHost| false;
+        let status = |_: &str| None;
+        let view = HostsView { all: &w.hosts, revoked: &w.revoked, members: &w.members, online: &online, status: &status };
+        let here = |_: Option<&WorkspaceAgent>| away();
+        let now = Timestamp::from_unix_seconds(trigger.appended_at().inner().unix_timestamp() + 5);
+        let links = ligus_core::DeviceLinks::default();
+        let row = |s: &ligus_core::ChatSession| pending_route(s, &trigger, &links, false, &here, &view, now).and_then(|p| p.agent).map(|a| a.id);
+        let first = row(&s).expect("a row");
+        let mut answer = ligus_core::ChatMessage::new(ligus_core::MessageRole::Agent, "x", "done");
+        answer.reply_to_message_id = Some(trigger.id);
+        answer.responder_id = Some(first);
+        s.messages.push(answer);
+        let second = row(&s).expect("the other agent still waits");
+        assert_ne!(first, second);
+        assert!([coder.id, reviewer.id].contains(&second));
     }
 
     /// H3: an agent on an offline host is queued, then the host reads as
@@ -452,6 +523,19 @@ mod tests {
         assert_eq!(w.route(&a, &Here { eligible: true, resolves: Ok(()) }, 0), TurnRoute::RunsHere);
         // Another person's agent on their own devices: queued, never here.
         assert!(matches!(w.route(&a, &away(), 0), TurnRoute::Queued { on, .. } if on.is_empty()));
+    }
+
+    /// A failed reply reads as its plain sentence: no "[error] " marker
+    /// and no raw "subprocess error: " prefix, since the footer says it
+    /// failed. A reply that only quotes the marker is left alone.
+    #[test]
+    fn a_failed_reply_shows_the_plain_sentence() {
+        let mut m = ligus_core::ChatMessage::new(ligus_core::MessageRole::Assistant, "Ligus", "[error] subprocess error: claude exited with exit status 1: OAuth token refresh failed");
+        m.outcome = Some(ligus_core::outcome::ReplyOutcome { status: ligus_core::outcome::ReplyStatus::Failed, ..Default::default() });
+        assert_eq!(shown_body(&m), "claude exited with exit status 1: OAuth token refresh failed");
+        m.outcome = None;
+        assert_eq!(shown_body(&m), m.body, "only a failed reply");
+        assert_eq!(crate::turn_engine::plain_failure("subprocess error: x"), "x");
     }
 
     #[test]

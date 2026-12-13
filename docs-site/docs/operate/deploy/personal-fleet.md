@@ -37,7 +37,7 @@ Skip this if you already have one. The simplest place is the home server
 itself, in Docker:
 
 ```sh
-docker build -t langstroth-relay https://github.com/langstroth-ai/langstroth-relay.git#v0.5.0
+docker build -t langstroth-relay https://github.com/langstroth-ai/langstroth-relay.git#v0.6.0
 docker run -d --name langstroth-relay --restart unless-stopped \
   -p 127.0.0.1:8443:8443 -v langstroth-relay:/data \
   -e LANGSTROTH_RELAY_DATA_DIR=/data \
@@ -73,7 +73,8 @@ curl -s https://relay.example.ts.net/v1/tunnel/info
 1. Install the desktop app ([Solo laptop](solo.md#1-install)).
 2. **Settings → Team sync**: set **Relay URL** (and **Relay access token** if
    your relay is gated). Save.
-3. In the workspace rail, **Add workspace → Create**, give it a name,
+3. Click the workspace name at the top of the sidebar, then **Create or
+   join a workspace… → Create**, give it a name,
    **Create workspace**. Ligus picks a random room and a random workspace key
    and shows an **Invite code** (`hivews1:…`). **Copy invite**.
 
@@ -81,15 +82,16 @@ The invite contains the relay URL, the room **and the workspace key**.
 Anyone holding it can read the workspace. Move it only over a channel you
 trust (SSH, a password manager), never chat or email.
 
-Expected result: the sync item in the status bar at the foot of the window
-reads **Live**, with a lock for end-to-end encrypted.
+Expected result: **Settings → Team sync** reads **Live**, with **encrypted**
+and a lock for end-to-end encryption. (The status bar at the foot of the
+window stays hidden while sync is live and nothing else needs a glance.)
 
 ## 3. Install `ligus` on the home server
 
 ```sh
 brew install langstroth-ai/ligus/ligus      # macOS or Linux with Homebrew
 ligus --version
-# ligus 0.5.0
+# ligus 0.8.2
 ```
 
 Or build the container image (`deploy/container/Dockerfile`) and run
@@ -222,7 +224,8 @@ $L stop   --role serve --data-dir ~/.ligus-serve --launchd   # unload it and del
 
 ## 6. Check the server's membership
 
-The laptop's **People** list shows the server as a service member. Phone
+The laptop's **People** list shows the server once, under **Boxes**; it is
+its own service member, and its role is in the row's **⋯** menu. Phone
 messages show under the server's name, and its votes never count as yours:
 approve changes that need a person on the laptop. Details:
 [Running ligus serve](../ops/serve-box.md).
@@ -234,7 +237,7 @@ curl -s http://192.0.2.10:8787/v1/health \
   -H "Authorization: Bearer $(cat ~/.ligus-serve/serve.token)"
 # On the server itself (loopback), the operator uses its own token:
 # curl -s http://127.0.0.1:8787/v1/health -H "Authorization: Bearer $(cat ~/.ligus-serve/serve.operator.token)"
-# {…,"identity":{…,"mode":"member"},"ok":true,"version":"0.5.0",…}
+# {…,"identity":{…,"mode":"member"},"ok":true,"version":"0.8.2",…}
 ```
 
 ## 7. Bind a repository
@@ -332,7 +335,7 @@ it. From a terminal on the laptop, the same step is
 
 ## Verify the whole thing
 
-- [ ] laptop status bar reads **Live**, with the lock (encrypted)
+- [ ] laptop's **Settings → Team sync** reads **Live**, with the lock (encrypted)
 - [ ] `ligus chats` on the server lists the laptop's chats
 - [ ] `/v1/health` with the token shows `"mode":"member"`
 - [ ] the laptop's People list shows the server as a service member
@@ -358,7 +361,7 @@ it. From a terminal on the laptop, the same step is
   the unit with `$L start --systemd` instead (it runs the `ligus` on your
   `PATH`), or the upgrade won't change what runs.
 - When a newer release is out, the desktop says so under the box in
-  **People** > **Workers & hosts** with one grey line, "0.4.1 → 0.5.0
+  **People** > **Boxes** with one grey line, "0.4.1 → 0.5.0
   available · how", and the phone's Health shows the same line. The box's
   version comes from its signed presence beat; the latest release is the
   one the desktop's own update check reads from the docs site's

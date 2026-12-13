@@ -34,6 +34,9 @@ export type NeedsYouKind =
   | "trust"
   /// The workspace's sandbox grants changed since you last looked.
   | "sandbox"
+  /// Your agents have run without the sandbox on this device for 7 days
+  /// ("Keep it off"): the weekly reminder.
+  | "unsandboxed"
   /// An agent's question to someone else (shown only when nothing else
   /// waits; never counted).
   | "waiting";
@@ -134,6 +137,7 @@ const ORDER: Record<NeedsYouKind, number> = {
   approval: 1,
   approvalFact: 2,
   sandbox: 3,
+  unsandboxed: 3,
   trust: 4,
   ask: 5,
   vote: 6,
@@ -157,6 +161,9 @@ export interface NeedsYouSources {
   trustWaiting?: number;
   /// The sandbox grants changed and nobody reviewed it here yet.
   sandboxChanged?: boolean;
+  /// This device's kept "without the sandbox" switch is due its weekly
+  /// reminder.
+  unsandboxedReminder?: boolean;
   /// Code-match requests this device can approve.
   approvals?: readonly ApprovalRef[];
   /// Your phones a box unpaired, or that forgot a box.
@@ -212,8 +219,10 @@ export function needsYouItems(s: NeedsYouSources): NeedsYouItem[] {
       // its chat (nothing is answered from the Inbox).
       for (const q of a.asks) {
         const row = { askId: q.askId, chatId: a.sessionId, chatTitle: titleOf(a.sessionId) };
-        if (q.eligible) out.push({ key: `ask:${q.askId}`, kind: "ask", title: `${q.agentName} asks you`, count: 1, ...row });
-        else waitingOnOthers.push({ key: `waiting:${q.askId}`, kind: "waiting", title: `${q.agentName} asks ${q.audience}`, ...row });
+        // An access card reads "@coder needs access", in Ligus's words.
+        const access = q.kind === "access";
+        if (q.eligible) out.push({ key: `ask:${q.askId}`, kind: "ask", title: access ? `${q.agentName} needs access` : `${q.agentName} asks you`, count: 1, ...row });
+        else waitingOnOthers.push({ key: `waiting:${q.askId}`, kind: "waiting", title: access ? `${q.agentName} needs access from ${q.audience}` : `${q.agentName} asks ${q.audience}`, ...row });
       }
     } else if (a.openAsks > 0) {
       out.push({
@@ -244,6 +253,9 @@ export function needsYouItems(s: NeedsYouSources): NeedsYouItem[] {
   }
   if (s.sandboxChanged) {
     out.push({ key: "sandbox", kind: "sandbox", title: "This workspace's sandbox grants changed" });
+  }
+  if (s.unsandboxedReminder) {
+    out.push({ key: "unsandboxed", kind: "unsandboxed", title: "Your agents still run without the sandbox on this device" });
   }
   if ((s.trustWaiting ?? 0) > 0) {
     const n = s.trustWaiting!;

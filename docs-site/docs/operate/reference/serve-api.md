@@ -111,7 +111,7 @@ setup` and lt, for the person behind the calling phone (never the box's own).
 | `GET /v1/agents` | | agents with runtime and host labels, and `ownerActorId` when the agent has an owner (who, besides the box's person, may grant its permission requests) |
 | `PUT /v1/agents/:id/host` | `{hostId}` (`""` = the owner's device) | moves an agent to another host: an Admin's act, so a box (a service member, at most Contributor) is refused; rebind from the desktop |
 | `GET /v1/hosts` | | hosts, with `isThis` and `online` |
-| `GET /v1/guards` | | dearth mode, pending members, locked chats (`lockedChats: [{chatId, chatTitle, signals: [{signal, detail, raisedAt, messageId?, raiseEventId}]}]`; a lockdown clear names each signal by its `raiseEventId`), coordinator lease. Read-only |
+| `GET /v1/guards` | | Guarded mode (`dearth`), pending members, locked chats (`lockedChats: [{chatId, chatTitle, signals: [{signal, detail, raisedAt, messageId?, raiseEventId}]}]`; a lockdown clear names each signal by its `raiseEventId`), coordinator lease. Read-only |
 
 A message object carries `id`, `chatId`, `author`, `role`, `body`,
 `createdAt` and `streaming`; `agentId` on a named agent's reply; `actorId`
@@ -131,6 +131,16 @@ since, runHere, useClaudeCode}`. `state` is `queued`, `hostGone` or
 `noKeyHere`; `text` is the one line to show. A phone runs nothing, so
 `runHere` and `useClaudeCode` are always false there. A request the box can't
 place on a person gets no `route`.
+
+When an agent splits work between agents (fan-out), the coordinator's message
+that split it carries `fanOut`: `{workers: [{agentName, task, status,
+replyId}], expected}`, where `status` is `working`, `done` or `failed`,
+`replyId` is the worker's reply once it has one, and `expected` counts the
+workers the split started (some may not have synced to this box yet). A
+worker's reply to that message carries `threadOf`: the coordinator message's
+id, so a client can show it in a thread under that message, as the desktop
+does. Both are left out on every other message, and both reach
+`message.created` and `message.done` events too.
 
 #### Typing {#typing}
 
@@ -293,8 +303,8 @@ the box doesn't know is refused before anything is drafted (400 or 422).
 | `kind` | Fields | Event signed | Log | Presence |
 |---|---|---|---|---|
 | `post` | `chatId`, `text` (not blank, at most 16 000 characters) | `messageAppended`, a user message | the chat | never |
-| `vote` | `chatId`, `proposalId`, `diffDigest` (64 lowercase hex), `approved` | `proposalVoteCast`, bound to `diffDigest` | the chat | when the proposal is a workflow proposal or human-gated (a lockdown, dearth-mode brood paths) |
-| `answer` | `chatId`, `askId`, `answer` (not blank, unless `text` or `decline`), `optionIndex?`, and for a 0.4 decision card `askDigest` (64 lowercase hex, computed by the phone from `signed`, below), `text?` (free text, at most 1000 characters, where the card allows it), `decline?` (Not now) | `flowRecorded` / `humanAnswered` | the chat | when the card is a grant whose effect needs the person's passkey (`card.effect.presenceRequired`) |
+| `vote` | `chatId`, `proposalId`, `diffDigest` (64 lowercase hex), `approved` | `proposalVoteCast`, bound to `diffDigest` | the chat | when the proposal is a workflow proposal or human-gated (a lockdown, Guarded mode's protected paths) |
+| `answer` | `chatId`, `askId`, `answer` (not blank, unless `text` or `decline`), `optionIndex?`, and for a 0.4 decision card `askDigest` (64 lowercase hex, computed by the phone from `signed`, below), `text?` (free text, at most 1000 characters, where the card allows it), `decline?` (Not now), and for an [access card](../../ligus/concepts/security.md#access-requests) (`card.kind: access`) `grantV: 1` once the phone drew it from `signed` (without it the answer counts for nothing) | `flowRecorded` / `humanAnswered` | the chat | when the card is a grant whose effect needs the person's passkey (`card.effect.presenceRequired`) |
 | `clearLockdown` | `chatId`, `raises` (the `raiseEventId` of each lockdown to lift, as `GET /v1/guards` lists them; at least one, at most 16, each once) | `chatLockdownCleared`, naming those raises | the workspace config log | always |
 | `requestApply` | `chatId`, `proposalId`, `diffDigest`, `hostDeviceId`, `expectedBaseCommit?` (40/64 hex), `repoId?` | `proposalApplyRequested` ("Apply on ‹host›") | the chat | when the proposal is human-gated |
 | `withdrawApply` | `chatId`, `proposalId`, `requestId` | `proposalApplyWithdrawn` | the chat | never |
@@ -391,7 +401,9 @@ voter's account, so they never act as the person (see
 | `POST /v1/proposals/:id/comments` | `{text, requestChanges?}` | a Viewer gets 403 |
 | `POST /v1/proposals/:id/request-changes` | `{note?}` | sends the proposal back to its agent (or the default agent). 409 if already revised or applied |
 | `GET /v1/proposals/:id/implement-plan` | | exactly what Implement does: `{plan: {kind, argv?, cwd?, instruction?, targetAgentId?, targetName, legacyCommand}}` |
-| `GET /v1/chats/:id/asks` | | agents' questions in the chat, newest first: `{asks: [{id, agentName, kind, question, options, open, answer?, answeredBy?, postedBy?, expiresAtMs, card, signed}]}`. `kind` is `question` (an agent's question) or `permission` (an ACP permission escalation, which only the host's person or the agent's owner can grant, posted by the host that runs the turn). `postedBy` names whoever posted an ask that isn't the agent's or its host's; such an ask is always a `question`. 0.4 adds `card` (the [decision card](../../ligus/addons/ligus-mcp.md#asks) every surface draws: `v`, `kind`, the cleaned plain-text `question` and `options` (a grant's are Ligus's labels by index), `allowText`, `audience` `{kind: people\|room, memberIds?, names?, minRole?}`, `quorum`, `eligible` (whether the caller's person may answer), `effect?` `{kind, tool, title, detail, cwd, hostDeviceId, hostLabel, presenceRequired, standing, tooLarge}`, `origin?`, `tally`, `live`, `declined`, `answer?`, `answerText?`, `answeredBy` `[{memberId, name, deviceId, atMs}]`, `olderAnswerUncounted`) and `signed` `{preimage, signature, signerDeviceId, askDigest}`: the hive-envelope-v3 preimage (base64url) exactly as the asking envelope signs it. A phone draws the card from the preimage's payload (its fourth length-prefixed field), never from the other fields, and computes `askDigest = hex(SHA-256("ligus-ask-digest-v1\0" ‖ askId (16 bytes) ‖ canonical JSON of the payload))` itself (keys sorted by UTF-16 code units, no whitespace, RFC 8785 string escapes, integers in decimal); `signed` is always the envelope the fold credits with the ask (golden vectors: `crates/ligus-core/tests/golden/ask_digest_v1.json`). Opening this list also lifts the box's question push cap |
+| `GET /v1/chats/:id/asks` | | agents' questions in the chat, newest first: `{asks: [{id, agentName, kind, question, options, open, answer?, answeredBy?, postedBy?, expiresAtMs, card, signed}]}`. `kind` is `question` (an agent's question) or `permission` (an ACP permission escalation, which only the host's person or the agent's owner can grant, posted by the host that runs the turn). `postedBy` names whoever posted an ask that isn't the agent's or its host's; such an ask is always a `question`. 0.4 adds `card` (the [decision card](../../ligus/addons/ligus-mcp.md#asks) every surface draws: `v`, `kind`, the cleaned plain-text `question` and `options` (a grant's are Ligus's labels by index), `allowText`, `audience` `{kind: people\|room, memberIds?, names?, minRole?}`, `quorum`, `eligible` (whether the caller's person may answer), `effect?` `{kind, tool, title, detail, cwd, hostDeviceId, hostLabel, presenceRequired, standing, tooLarge, access?}` (0.6: `kind: access` with `access` `{items: [{kind, line, host?, site?, agentFound, risks?}], chatScope, chatDays, workspaceLink}`, Ligus's words; `title` is then the agent's reason, to quote), `granted?` (`turn`\|`chat`, an allowed access card), `revokedBy?`, `origin?`, `tally`, `live`, `declined`, `answer?`, `answerText?`, `answeredBy` `[{memberId, name, deviceId, atMs}]`, `olderAnswerUncounted`) and `signed` `{preimage, signature, signerDeviceId, askDigest}`: the hive-envelope-v3 preimage (base64url) exactly as the asking envelope signs it. A phone draws the card from the preimage's payload (its fourth length-prefixed field), never from the other fields, and computes `askDigest = hex(SHA-256("ligus-ask-digest-v1\0" ‖ askId (16 bytes) ‖ canonical JSON of the payload))` itself (keys sorted by UTF-16 code units, no whitespace, RFC 8785 string escapes, integers in decimal); `signed` is always the envelope the fold credits with the ask (golden vectors: `crates/ligus-core/tests/golden/ask_digest_v1.json`). Opening this list also lifts the box's question push cap |
+| `GET /v1/access-grants` | | Settings → Guards → Access you've given agents on the phone: `{grants: [{workspaceId, chatId, chatTitle, grantId, agentName, scope: turn\|chat, items, grantorId, grantorName, hostDeviceId, givenAtMs, expiresAtMs, inForce, ended?, heldHere, mine}]}`, newest first: the [access-card](../../ligus/concepts/security.md#access-requests) grants the caller's person gave (`mine`) and the ones this box applies (`heldHere`). `items` are Ligus's words ("Reach docs.rs"); `ended` says why one no longer applies (revoked, dropped on its host, expired, a lockdown or Guarded mode, …) |
+| `DELETE /v1/access-grants/:id` | | stops applying a grant this box holds, on this box (writes nothing; it never applies here again): `{dropped: true}`. 404 for a grant this box doesn't hold. Revoking a grant everywhere is the grantor's own signed answer, from the desktop or `ligus access revoke` |
 | `POST /v1/asks/:id/answer` | | **410 Gone**: only a person answers an agent's question; the phone answers with the `answer` [phone action](#phone-actions), or answer from the desktop |
 | `GET /v1/proposals/:id/file` | `?path=<relative>&side=old\|new` | one whole file before or after the diff, rebuilt in a scratch dir. 400 bad path, 404, 409 base moved, 413 over 512 KiB, 415 not UTF-8 |
 
@@ -412,6 +424,9 @@ voter's account, so they never act as the person (see
 | `GET /v1/chats/:id/repo` | | the chat's checkout, branch, ahead/behind, PR branch |
 | `PUT /v1/chats/:id/repo` | `{repo?}` | Contributor, owner. Binds a checkout under the repos dir; `null`/`""` = workspace default |
 | `POST /v1/chats/:id/repo/pull` | | Contributor. Fast-forward-only pull; 409 if dirty or diverged |
+| `GET /v1/chats/:id/repo/sync-fork` | | `{fork: {upstream, fork, branch} \| null, schedule: {everyHours, lastRun, lastResult}}`: whether the chat's checkout is a fork, and its Sync my fork schedule. No network |
+| `POST /v1/chats/:id/repo/sync-fork` | `{dryRun?}` | Contributor and the box **owner**. Sync my fork: fast-forwards the fork's default branch on the code host (`origin/<default>`) to `upstream/<default>`; never forced, never pushed to upstream. `{state, upstream, fork, branch, before, after, behind, dryRun, schedule}`, `state` one of `upToDate`, `updated`, `wouldUpdate`, `forkAhead`. 409 if not a fork, a branch is missing, the fork diverged, or origin pushes to the parent; 502 if fetching failed |
+| `PUT /v1/chats/:id/repo/sync-fork/schedule` | `{everyHours}` | Contributor and the box **owner**. Runs Sync my fork every so many hours from this box (`fork-sync.toml`, device-local); `0` off, at most 720 (400 above); 409 if not a fork |
 | `POST /v1/chats/:id/pr` | `{title, body?, draft?}` | Contributor. Pushes `ligus/chat/<id>` (never forced, never to upstream) and opens a pull or merge request on the checkout's code host. The answer adds `kind` (`pr` or `mr`) and `forge` |
 
 ### Workspace repositories
@@ -494,7 +509,7 @@ events), then streams live, with a keep-alive every 15 s. Event names:
 agent's question or permission request, the same `Ask` as `GET
 /v1/chats/:id/asks` with `card.eligible` for the stream's person; pushed
 only to the people it asks and never for an ask a member posted under an agent's name, as "Builder asks you · ‹chat›", "asks Admins"
-or "asks the room", cut to 80 characters, never with its options or
+or "asks the room" (an access card as "Builder needs access · ‹chat›", never with the agent's reason), cut to 80 characters, never with its options or
 actions, one per ask, collapsed per chat, at most 10 an hour and then one
 "Several agents are asking" until the questions are opened), and `typing` (`{chatId, typing: [{actorId, name}]}`, the full
 list of other people typing in that chat, an empty list when they stop; you
@@ -507,13 +522,25 @@ that phone.
 
 ### Tunnel-only
 
-These answer 404 on the direct path.
+These answer 404 to a bearer token on the plain direct path. They work
+through the relay tunnel and through the encrypted direct session.
 
 | Method + path | Request | Notes |
 |---|---|---|
 | `POST /v1/tunnel/credential` | | renews this phone's `hpc1` credential (90 days) → `{credential, exp}` |
 | `PUT /v1/tunnel/push` | `{enabled, previews?, kinds?}` | this phone's push preferences |
 | `DELETE /v1/tunnel/pairing` | | the phone forgets this box (Forget host): pushes stop, the pairing and its push registration are cut, and the phone's person is asked on their desktop whether to remove the device → `{unpaired: true}` |
+
+### Encrypted direct session
+
+`GET /v1/tunnel/local` (0.6) upgrades to a WebSocket (subprotocol
+`hive-tunnel.1`, no bearer) and runs the relay tunnel's Noise session
+straight to the box: every route above then works inside it as through the
+relay. It answers 404 on a box with remote access off, 426 without the
+subprotocol and 503 beyond 16 sessions. The wire format is in
+[relay-tunnel.md](https://github.com/langstroth-ai/ligus/blob/main/docs/relay-tunnel.md)
+§9.1. A phone's own token on plain HTTP still works and is answered with
+`ligus-direct-deprecated: noise`.
 
 ## Bind address
 

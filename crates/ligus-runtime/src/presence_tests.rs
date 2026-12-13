@@ -139,7 +139,7 @@ fn second_passkey_needs_existing_presence() {
 /// (nobody has a credential yet); governance needs the founder's passkey
 /// from the first event on; there is no rules v1 to switch to.
 #[test]
-fn a_new_workspace_is_on_rules_v2_from_its_seed_and_v4_from_its_first_passkey() {
+fn a_new_workspace_is_on_rules_v2_from_its_seed_and_the_newest_from_its_first_passkey() {
     let (mut svc, wid) = founder();
     svc.set_founding_rules(ligus_core::authz::RULES_NEW_WORKSPACE);
     let cfg = workspace_config_session_id(wid);
@@ -157,7 +157,7 @@ fn a_new_workspace_is_on_rules_v2_from_its_seed_and_v4_from_its_first_passkey() 
     // The founder's first passkey registers with the seed's grant.
     let key = Arc::new(SoftAuthenticator::es256());
     register(&mut svc, wid, &key, None).unwrap();
-    assert_eq!(svc.load(cfg).unwrap().unwrap().authz.rules, 4, "the founder's first passkey moves it to rules 4, with presence (D11)");
+    assert_eq!(svc.load(cfg).unwrap().unwrap().authz.rules, ligus_core::authz::RULES_NEW_WORKSPACE, "the founder's first passkey moves it to the newest rules, with presence (D11)");
     assert!(!svc.workspace_secured(wid).unwrap(), "a passkey without a recovery key isn't secured yet");
     let rec = RecoveryKey::generate().unwrap();
     let k = key.clone();
@@ -905,14 +905,14 @@ fn a_new_device_is_confirmed_explicitly_never_from_a_background_publication() {
     let chat = desk.create_chat("c", wid, "anthropic").unwrap().id;
     laptop.ensure_self_member(chat, wid).unwrap();
     let ka = ligus_core::e2ee::KeyAgreementKeypair::generate().unwrap();
-    assert!(laptop.publish_key_agreement(wid, ka.public_key_bytes()).is_err(), "an unconfirmed device publishes no key");
+    assert!(laptop.publish_key_agreement(wid, &ka).is_err(), "an unconfirmed device publishes no key");
     assert!(!laptop.device_confirmed(wid).unwrap());
 
     // Confirming it is an explicit act, with the passkey.
     laptop.set_presence_provider(Some(Arc::new(Soft(key))));
     assert!(laptop.confirm_device(wid).unwrap());
     assert!(laptop.device_confirmed(wid).unwrap());
-    assert!(laptop.publish_key_agreement(wid, ka.public_key_bytes()).unwrap());
+    assert!(laptop.publish_key_agreement(wid, &ka).unwrap());
 }
 
 /// While the person confirms a passkey-gated action, this device writes

@@ -85,6 +85,7 @@ pub fn syncable(env: &SessionEventEnvelope) -> Result<()> {
 mod agent_usage;
 mod blob_renewals;
 mod held;
+mod access_drops;
 mod hidden_proposals;
 pub(crate) mod local_tables;
 #[cfg(test)]
@@ -906,6 +907,7 @@ impl EventStore {
         local_tables::init(conn)?;
         held::init(conn)?;
         hidden_proposals::init(conn)?;
+        access_drops::init(conn)?;
         agent_usage::init(conn)?;
         blob_renewals::init(conn)?;
         // B1: the key epoch each relay body arrived sealed under (device-local,
@@ -1384,6 +1386,19 @@ impl EventStore {
     /// Whether this workspace already carries a device certificate binding
     /// `device_id` to `account_id` — so identity publication stays idempotent
     /// (and re-publishes once when the account id changes, e.g. GitHub sign-in).
+    /// Every workspace this device's log holds an event of.
+    pub fn workspace_ids(&self) -> Result<Vec<Uuid>> {
+        let mut stmt = self.conn.prepare("SELECT DISTINCT workspace_id FROM events ORDER BY workspace_id")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            if let Ok(id) = Uuid::parse_str(&row?) {
+                out.push(id);
+            }
+        }
+        Ok(out)
+    }
+
     /// Workspaces where some device published its key-agreement key (B1).
     pub fn workspaces_with_ka_publications(&self) -> Result<Vec<Uuid>> {
         let mut stmt = self.conn.prepare("SELECT DISTINCT workspace_id FROM events WHERE kind = 'deviceKeyAgreementPublished' ORDER BY workspace_id")?;

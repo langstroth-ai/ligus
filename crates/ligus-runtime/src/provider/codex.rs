@@ -94,6 +94,8 @@ pub async fn stream_reply(
     let mut child = cmd
         .spawn()
         .map_err(|e| ProviderError::Subprocess(format!("spawn {program}: {e}")))?;
+    // Dropped on Stop or any return: ends what codex started too.
+    let mut group = crate::executor::ProcessGroup::of(&child);
 
     let stdout = child
         .stdout
@@ -124,15 +126,15 @@ pub async fn stream_reply(
         .wait()
         .await
         .map_err(|e| ProviderError::Subprocess(format!("wait: {e}")))?;
+    // The CLI is done: end what it left running, which may hold stderr
+    // open, and wait for the rest of stderr only briefly.
+    group.end();
     let stderr = match stderr_task {
-        Some(task) => task.await.unwrap_or_default(),
+        Some(task) => tokio::time::timeout(crate::executor::GROUP_KILL_GRACE, task).await.ok().and_then(Result::ok).unwrap_or_default(),
         None => String::new(),
     };
     if !status.success() {
-        return Err(ProviderError::Subprocess(format!(
-            "{program} exited with {status}: {}",
-            stderr.trim()
-        )));
+        return Err(super::subprocess::exit_error(program, &status, &stderr, &assembled));
     }
     Ok(assembled)
 }
@@ -144,10 +146,10 @@ mod tests {
     #[test]
     fn user_codex_config_only_with_opt_in_and_open_egress() {
         use super::super::claude_code::Confine;
-        let c = Confine { egress_open: true, user_config: false, writes_allowed: true, connectors: false, shell: true };
-        assert_eq!(confine_args(c), vec!["--ignore-user-config"]);
-        assert!(confine_args(Confine { user_config: true, ..c }).is_empty());
-        assert_eq!(confine_args(Confine { user_config: true, egress_open: false, ..c }), vec!["--ignore-user-config"]);
+        let c = Confine { egress_open: true, user_config: false, writes_allowed: true, connectors: false, shell: true, ..Default::default() };
+        assert_eq!(confine_args(c.clone()), vec!["--ignore-user-config"]);
+        assert!(confine_args(Confine { user_config: true, ..c.clone() }).is_empty());
+        assert_eq!(confine_args(Confine { user_config: true, egress_open: false, ..c.clone() }), vec!["--ignore-user-config"]);
     }
 
     #[test]

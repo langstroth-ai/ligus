@@ -45,6 +45,7 @@ mod app_cmd;
 mod approvals_cmd;
 #[cfg(test)]
 mod approvals_cmd_tests;
+mod access_cmd;
 mod asks_cmd;
 mod auth;
 mod checks;
@@ -74,6 +75,7 @@ mod rules_cmd;
 mod rules_cmd_tests;
 mod repos;
 mod repos_cmd;
+mod sandbox_cmd;
 mod scratch_cmd;
 mod secret_arg;
 mod secrets_cmd;
@@ -459,18 +461,23 @@ async fn cmd_join(cfg: &Config, code: &str) -> Result<()> {
 }
 
 /// The name a new box identity starts with: its label (`--label` /
-/// `LIGUS_SERVE_LABEL`), else the machine's host name.
-pub(crate) fn box_name(label: Option<String>, hostname: Option<String>) -> String {
+/// `LIGUS_SERVE_LABEL`), else what the machine is ("Linux box", "Mac"),
+/// never its host name: host names are often a person's ("michaels-mbp").
+pub(crate) fn box_name(label: Option<String>) -> String {
     label
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
-        .or(hostname)
-        .unwrap_or_else(|| "Ligus box".into())
+        .unwrap_or_else(|| ligus_runtime::device_names::generic_computer_name().into())
+}
+
+/// A box's default label: `LIGUS_SERVE_LABEL`, else what the machine is.
+pub(crate) fn default_box_label() -> String {
+    box_name(env_opt("LIGUS_SERVE_LABEL"))
 }
 
 /// This data dir's identity, created on first use with [`box_name`].
 pub(crate) fn bootstrap_identity(identity: &IdentityStore<impl ligus_runtime::KeyVault>) -> Result<ligus_runtime::StoredIdentity> {
-    let name = box_name(env_opt("LIGUS_SERVE_LABEL"), ligus_runtime::machine_hostname());
+    let name = default_box_label();
     Ok(identity.bootstrap(&name, &name, &name)?)
 }
 
@@ -481,7 +488,8 @@ pub(crate) fn bootstrap_identity(identity: &IdentityStore<impl ligus_runtime::Ke
 pub(crate) fn adopt_box_name(identity: &IdentityStore<impl ligus_runtime::KeyVault>, name: &str, auto: Option<&str>) -> Result<Option<String>> {
     let name = name.trim();
     let current = bootstrap_identity(identity)?;
-    let unchosen = auto.is_some_and(|a| current.account.display_name == a);
+    // Created under the host name (before 0.6) or a generic name: nobody chose it.
+    let unchosen = auto.is_some_and(|a| current.account.display_name == a) || ligus_runtime::device_names::is_generic(&current.account.display_name);
     if !unchosen || name.is_empty() || name == current.account.display_name {
         return Ok(None);
     }
@@ -715,7 +723,7 @@ fn key_source(cfg: &Config) -> Result<ligus_runtime::keyring::KeySource> {
 fn publish_key_agreement(cfg: &Config, svc: &mut ChatService) {
     let identity = IdentityStore::new(&cfg.data_dir, StoreKeyVault::for_data_dir(&cfg.data_dir));
     let Ok(ka) = identity.key_agreement(svc.device_id()) else { return };
-    match svc.publish_key_agreement(uuid_of_room(&cfg.room), ka.public_key_bytes()) {
+    match svc.publish_key_agreement(uuid_of_room(&cfg.room), &ka) {
         Ok(true) => println!("published this box's key-agreement key for workspace key rotations"),
         Ok(false) => {}
         Err(e) => eprintln!("key-agreement key not published yet: {e}"),
@@ -2032,6 +2040,7 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
     let (mut svc, my_host) = worker_start(&mut cfg, &host_label, admission).await?;
     let cfg = &cfg;
     let ws = uuid_of_room(&cfg.room);
+    sandbox_cmd::configure_switch(&cfg.data_dir, svc.device_id(), "worker");
     println!("worker {my_host} online — draining queued mentions for its agents. Ctrl-C to stop.");
     // Finish replies a previous run was streaming when it stopped (see
     // `worker::recover_interrupted_turns`).
@@ -2086,6 +2095,12 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
                 }
             }
         }
+        // Replies whose completion couldn't be written when their turn
+        // ended (a storage error): completed now.
+        let finished = svc.lock().unwrap_or_else(|e| e.into_inner()).finish_deferred_completions();
+        if finished > 0 {
+            println!("worker: completed {finished} reply(s) whose completion failed earlier");
+        }
         // A transient store/DB error inside a tick must NOT kill the daemon —
         // log it and retry on the next tick (bare `?` here used to abort the loop).
         worker::apply_tick(&ctx, &svc);
@@ -2094,16 +2109,39 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
         // worktree) and exit.
         let tick = worker::drain_tick(&ctx, &svc, &mut drain, &worker::NoSink);
         tokio::pin!(tick);
-        let ticked = tokio::select! {
-            r = &mut tick => r,
-            _ = shutdown_signal() => {
-                println!("worker: shutdown signal received — letting the turn in flight finish.");
-                if tokio::time::timeout(WORKER_STOP_GRACE, &mut tick).await.is_err() {
-                    stops.close();
-                    println!("worker: stopping the turn in flight.");
-                    let _ = tokio::time::timeout(Duration::from_secs(3), &mut tick).await;
+        let shutdown = shutdown_signal();
+        tokio::pin!(shutdown);
+        // While a turn runs, keep syncing so a Stop pressed on a desktop
+        // (a signed stop request) reaches it.
+        // The sync is polled as its own branch, never awaited in a handler:
+        // the turn keeps running while a slow relay answers.
+        let mut in_turn_sync = tokio::time::interval_at(tokio::time::Instant::now() + WORKER_TURN_SYNC, WORKER_TURN_SYNC);
+        in_turn_sync.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut syncing = None;
+        let ticked = loop {
+            tokio::select! {
+                r = &mut tick => break r,
+                _ = &mut shutdown => {
+                    println!("worker: shutdown signal received — letting the turn in flight finish.");
+                    if tokio::time::timeout(WORKER_STOP_GRACE, &mut tick).await.is_err() {
+                        stops.close();
+                        println!("worker: stopping the turn in flight.");
+                        let _ = tokio::time::timeout(Duration::from_secs(3), &mut tick).await;
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                _ = in_turn_sync.tick(), if cfg.relay_url.is_some() && syncing.is_none() => {
+                    syncing = Some(Box::pin(sync_once(cfg)));
+                }
+                synced = async { syncing.as_mut().expect("guarded by is_some").await }, if syncing.is_some() => {
+                    syncing = None;
+                    if synced.is_ok() {
+                        let stopped = svc.lock().unwrap_or_else(|e| e.into_inner()).honour_stop_requests(&stops);
+                        if stopped > 0 {
+                            println!("worker: stopped {stopped} turn(s) on a stop request");
+                        }
+                    }
+                }
             }
         };
         if let Err(e) = ticked {
@@ -2163,6 +2201,10 @@ fn sync_backoff_secs(fails: u32) -> u64 {
 /// How long `ligus worker` lets a turn in flight finish on SIGTERM / Ctrl-C
 /// before it stops it (under a systemd unit's default 90 s stop timeout).
 const WORKER_STOP_GRACE: Duration = Duration::from_secs(12);
+
+/// How often `ligus worker` syncs while a turn runs, so a Stop pressed on a
+/// desktop reaches the turn.
+const WORKER_TURN_SYNC: Duration = Duration::from_secs(5);
 
 async fn shutdown_signal() {
     #[cfg(unix)]
@@ -2407,14 +2449,55 @@ impl DoctorOpts {
     }
 }
 
+/// `sandbox.apparmor`: AppArmor keeps bubblewrap from creating its
+/// namespaces here, and the profile for the bwrap binary that fixes it. The
+/// notes are the steps to paste, line by line (the text view prints them
+/// unindented so the heredoc works as printed). Ligus only prints them.
+fn apparmor_check(fix: &ligus_runtime::executor::apparmor::AppArmorFix) -> checks::Check {
+    let detail = match &fix.existing {
+        Some(_) => format!("AppArmor restricts user namespaces and {} isn't loaded, so bubblewrap can't run", fix.file()),
+        None => format!("AppArmor restricts user namespaces and no profile lets {} create them, so bubblewrap can't run", fix.bwrap.display()),
+    };
+    checks::Check::warn("sandbox.apparmor", "AppArmor", detail).fix(fix.summary()).notes(fix.render().lines().map(str::to_string))
+}
+
 /// The fix for a host without an agent sandbox.
 fn unconfined_fix() -> &'static str {
     if cfg!(windows) {
-        "Windows has no agent sandbox: run CLI agents on a macOS or Linux host (ligus worker / ligus serve)"
+        "native Windows has no agent sandbox: run CLI agents in WSL2 with bubblewrap (a `ligus worker` in WSL2; the steps are under WSL2 below), or on a macOS or Linux host"
     } else if cfg!(target_os = "linux") {
         "install bubblewrap (bwrap) with unprivileged user namespaces, or run Linux 6.7+ for Landlock (ligus help troubleshooting)"
     } else {
         "ligus help troubleshooting"
+    }
+}
+
+/// `ligus doctor --sandbox`: files outside Ligus that make a program run
+/// later as you (login items, autostart and user services, shell start-up
+/// files, programs on PATH) changed while your agents ran without the
+/// sandbox. Best effort: an agent with no sandbox could also hide its
+/// traces.
+fn sandbox_since_check(cfg: &Config, switch: Option<&ligus_runtime::sandbox_off::OffSwitch>, r: &mut checks::Report) {
+    use checks::Check;
+    let now = (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64;
+    let window = match (switch, ligus_runtime::sandbox_off::last_off(&cfg.data_dir)) {
+        (Some(sw), _) => Some((sw.set_at_ms, now)),
+        (None, Some(last)) => Some((last.set_at_ms, last.ended_at_ms)),
+        (None, None) => None,
+    };
+    let Some((since, until)) = window else { return };
+    let home = ligus_runtime::executor::home_dir().unwrap_or_default();
+    let path_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect()).unwrap_or_default();
+    let found = ligus_runtime::sandbox_off::persistence_changes(&home, &path_dirs, since, until);
+    if found.is_empty() {
+        r.add(Check::ok("sandbox.since-unsandboxed", "since unsandboxed", "no login items, start-up files or programs on PATH changed while agents ran unsandboxed"));
+    } else {
+        let notes: Vec<String> = found.iter().take(50).map(|p| p.display().to_string()).collect();
+        r.add(
+            Check::warn("sandbox.since-unsandboxed", "since unsandboxed", format!("{} file(s) that run programs as you changed while agents ran unsandboxed", found.len()))
+                .notes(notes)
+                .fix("check each one is yours; remove what you don't recognise"),
+        );
     }
 }
 
@@ -2438,9 +2521,28 @@ fn cmd_doctor(cfg: &Config, o: &DoctorOpts) -> Result<i32> {
         } else {
             Check::ok("sandbox.tier", "agent sandbox", s.tier())
         };
+        // The AppArmor fix gets a check of its own (below), not a note.
+        if let Some(fix) = &s.apparmor_fix {
+            notes.retain(|n| *n != fix.note());
+        }
         let mut c = c.notes(notes);
         c.detail = format!("{}: {}", s.tier(), s.summary);
         r.add(c);
+        // Windows: WSL2 with bubblewrap is the supported way to run local
+        // agents; say what's there and the exact steps.
+        if cfg!(windows) && unconfined {
+            r.add(sandbox_cmd::wsl_check());
+        }
+        // This device's "run my agents without the sandbox" switch.
+        let svc = open_service(cfg).ok();
+        let switch = sandbox_cmd::status_checks(cfg, svc.as_ref(), &mut r);
+        drop(svc);
+        if let Some(fix) = &s.apparmor_fix {
+            r.add(apparmor_check(fix));
+        }
+        if o.sandbox {
+            sandbox_since_check(cfg, switch.as_ref(), &mut r);
+        }
         if (o.require_confined || o.turn_test) && unconfined {
             eprintln!("ligus: no agent sandbox on this host: every agent turn that runs local programs would be refused");
             code = legacy(hardening::EXIT_UNCONFINED);
@@ -2550,6 +2652,13 @@ fn doctor_text(r: &checks::Report, quiet: bool, color: bool) -> String {
                 }
                 if let (Some(f), false) = (&c.fix, c.status == checks::Status::Ok) {
                     let _ = writeln!(s, "  fix: {f}");
+                }
+            }
+            "sandbox.apparmor" => {
+                // The steps verbatim, unindented: they are pasted into a shell.
+                s.push_str(&checks::Report::check_text_styled(&checks::Check { notes: Vec::new(), fix: None, ..c.clone() }, color));
+                for n in &c.notes {
+                    let _ = writeln!(s, "{n}");
                 }
             }
             "sandbox.turn-test" => {
@@ -3062,6 +3171,7 @@ fn run() -> Result<()> {
             cmd_set_agent_host(&cfg, positional[0], positional[1], has("--dry-run"))
         }
         "worker" => {
+            hardening::refuse_agent_host_on_windows("ligus worker");
             devices_cmd::refuse_if_linked(&cfg, "run as a box")?;
             hardening::require_sandbox_or_exit("this worker");
             let health = flag_val("--health-listen").or_else(|| env_opt("LIGUS_WORKER_HEALTH_LISTEN"));
@@ -3080,10 +3190,7 @@ fn run() -> Result<()> {
                 (Some("request"), Some(to)) => {
                     let interactive = std::io::IsTerminal::is_terminal(&std::io::stdin());
                     let mut ask = devices_cmd::confirm_on_tty;
-                    let label = flag_val("--label")
-                        .or_else(|| env_opt("LIGUS_SERVE_LABEL"))
-                        .or_else(ligus_runtime::machine_hostname)
-                        .unwrap_or_else(|| "box".into());
+                    let label = flag_val("--label").unwrap_or_else(default_box_label);
                     let wait = flag_val("--wait").map(|w| cli_flags::parse_duration(&w)).transpose()?.unwrap_or(approvals_cmd::DEFAULT_WAIT);
                     let o = approvals_cmd::ToOptions::new(to, label, wait, has("--insecure-relay"), has("--json"));
                     rt()?.block_on(approvals_cmd::cmd_admit_request_to(&cfg, o, interactive.then_some(&mut ask as approvals_cmd::Ask<'_>)))
@@ -3102,6 +3209,22 @@ fn run() -> Result<()> {
             }
             Some(other) => bail!("unknown `ligus approvals {other}`: use list|approve"),
         },
+        "sandbox" => {
+            let json = has("--json");
+            match positional.first().map(|s| s.as_str()) {
+                Some("status") | None => sandbox_cmd::cmd_status(&cfg, json),
+                Some("off") => sandbox_cmd::cmd_off(
+                    &cfg,
+                    sandbox_cmd::OffArgs { keep: has("--keep"), shared_workspaces: has("--shared-workspaces"), words: flag_val("--recovery-words-file"), json },
+                ),
+                Some("on") => sandbox_cmd::cmd_on(&cfg, json),
+                Some("rule") => {
+                    let wait = flag_val("--timeout").map(|t| cli_flags::parse_duration(&t)).transpose()?.unwrap_or(handoff::DEFAULT_TIMEOUT);
+                    sandbox_cmd::cmd_rule(&cfg, positional.get(1).map(|s| s.as_str()), flag_val("--recovery-words-file").as_deref(), Some(wait), json)
+                }
+                Some(other) => Err(help::usage_error(&format!("unknown `ligus sandbox {other}`: use status|off|on|rule"))),
+            }
+        }
         "handoff" => {
             let json = has("--json");
             let id = positional.get(1).map(|s| s.as_str());
@@ -3188,13 +3311,23 @@ fn run() -> Result<()> {
                         interactive.then_some(&mut ask as devices_cmd::Confirm<'_>),
                     ))
                 }
+                Some("revoke") => {
+                    let wait = flag_val("--timeout").map(|t| cli_flags::parse_duration(&t)).transpose()?.unwrap_or(handoff::DEFAULT_TIMEOUT);
+                    rt()?.block_on(devices_cmd::cmd_revoke(
+                        &cfg,
+                        positional.get(1).map(|s| s.as_str()),
+                        flag_val("--recovery-words-file"),
+                        json,
+                        (!has("--no-wait")).then_some(wait),
+                    ))
+                }
                 Some("rename") => rt()?.block_on(devices_cmd::cmd_rename(
                     &cfg,
                     positional.get(1).map(|s| s.as_str()),
                     positional.get(2).map(|s| s.as_str()),
                     json,
                 )),
-                Some(other) => bail!("unknown `ligus devices {other}`: use list|link|request|approve|redeem|rename"),
+                Some(other) => bail!("unknown `ligus devices {other}`: use list|link|request|approve|redeem|rename|revoke"),
             }
         }
         "recovery-key" => admit::cmd_recovery_key(&cfg, &positional, flag_val("--out")),
@@ -3212,6 +3345,7 @@ fn run() -> Result<()> {
             rt()?.block_on(leave_cmd::cmd_serve_leave(&cfg, has("--yes"), has("--json")))
         }
         "serve" => {
+            hardening::refuse_agent_host_on_windows("ligus serve");
             devices_cmd::refuse_if_linked(&cfg, "run as a box")?;
             hardening::require_sandbox_or_exit("this serve host");
             let opts = serve::ServeOptions::from_flags(
@@ -3296,6 +3430,7 @@ fn run() -> Result<()> {
                 json: has("--json"),
             },
         ),
+        "access" => access_cmd::run(&cfg, &positional, &access_cmd::Flags { chat: flag_val("--chat"), json: has("--json") }),
         "task-state" => memory_cmd::task_state(&cfg, positional.first().map(|s| s.as_str()), has("--json")),
         "facts" => {
             if positional.first().map(|s| s.as_str()) != Some("export") || !has("--jsonl") {
@@ -3472,6 +3607,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--url",
     "--reach",
     "--code",
+    "--every",
 ];
 
 /// The positional arguments: everything that is not a flag or a flag's value.
@@ -3505,9 +3641,11 @@ const DRY_RUN_COMMANDS: &[&str] = &["add-runtime", "rm-runtime", "add-agent", "s
 fn dry_run_supported(args: &[String]) -> Result<()> {
     let cmd = args.first().map(String::as_str).unwrap_or("");
     let asked = args.iter().skip(1).take_while(|a| *a != "--").any(|a| a == "--dry-run");
-    if asked && !DRY_RUN_COMMANDS.contains(&cmd) {
+    // `ligus repos sync-fork --dry-run` (no other `repos` subcommand has one).
+    let sub_ok = cmd == "repos" && args.get(1).map(String::as_str) == Some("sync-fork");
+    if asked && !DRY_RUN_COMMANDS.contains(&cmd) && !sub_ok {
         return Err(help::usage_error(format!(
-            "`ligus {cmd}` has no --dry-run (only {} do); nothing was run",
+            "`ligus {cmd}` has no --dry-run (only {} and repos sync-fork do); nothing was run",
             DRY_RUN_COMMANDS.join(", ")
         )));
     }
@@ -3734,12 +3872,16 @@ mod cli_tests {
         assert!(workspace_runtime_resolved(Uuid::nil(), &wr).gateway.is_none());
     }
 
-    /// A box enrolled with `ligus enroll` is named after its label or host.
+    /// A box enrolled with `ligus enroll` is named after its label, else what
+    /// the machine is: never its host name.
     #[test]
-    fn a_new_box_is_named_after_its_label_or_host() {
-        assert_eq!(box_name(Some("mac-test".into()), Some("zaz-mbp".into())), "mac-test");
-        assert_eq!(box_name(Some("  ".into()), Some("zaz-mbp".into())), "zaz-mbp");
-        assert_eq!(box_name(None, None), "Ligus box");
+    fn a_new_box_is_named_after_its_label_never_its_host() {
+        assert_eq!(box_name(Some("mac-test".into())), "mac-test");
+        assert_eq!(box_name(Some("  ".into())), ligus_runtime::device_names::generic_computer_name());
+        assert_eq!(box_name(None), ligus_runtime::device_names::generic_computer_name());
+        if let Some(host) = ligus_runtime::machine_hostname() {
+            assert_ne!(box_name(None), host);
+        }
         let tmp = tempfile::tempdir().unwrap();
         let identity = IdentityStore::new(tmp.path(), StoreKeyVault::for_data_dir(tmp.path()));
         let name = bootstrap_identity(&identity).unwrap().account.display_name;
@@ -3757,6 +3899,11 @@ mod cli_tests {
         assert_eq!(bootstrap_identity(&identity).unwrap().account.display_name, "mac-test");
         assert_eq!(adopt_box_name(&identity, "other", Some("zaz-mbp")).unwrap(), None, "a chosen name stays");
         assert_eq!(adopt_box_name(&identity, "other", None).unwrap(), None);
+        // One created under the generic name takes its label too.
+        let tmp = tempfile::tempdir().unwrap();
+        let identity = IdentityStore::new(tmp.path(), StoreKeyVault::for_data_dir(tmp.path()));
+        identity.bootstrap("Linux box", "Linux box", "Linux box").unwrap();
+        assert_eq!(adopt_box_name(&identity, "build-1", None).unwrap().as_deref(), Some("build-1"));
     }
 
     /// config.toml holds the workspace E2EE key and relay token.
@@ -3957,6 +4104,29 @@ mod cli_tests {
         assert!(q.starts_with("agent sandbox: landlock\n") && q.contains("turn test: passed") && q.contains("warn  workspace"), "{q}");
         assert!(!q.contains("secret store"), "{q}");
         assert!(doctor_text(&r, false, true).contains("\x1b[33mwarn"), "colour on request");
+    }
+
+    /// The AppArmor fix: a warning with a one-line fix in JSON, and the
+    /// steps printed unindented in the text view so they paste as printed.
+    #[test]
+    fn doctor_prints_the_apparmor_fix_ready_to_paste() {
+        use checks::Report;
+        let fix = ligus_runtime::executor::apparmor::AppArmorFix { bwrap: "/usr/bin/bwrap".into(), existing: None };
+        let c = apparmor_check(&fix);
+        let j = c.to_json();
+        assert_eq!(j["id"], "sandbox.apparmor");
+        assert_eq!(j["status"], "warn");
+        assert!(j["fix"].as_str().unwrap().contains("sudo apparmor_parser -r /etc/apparmor.d/bwrap"), "{j}");
+        let mut r = Report::new("doctor");
+        r.add(c);
+        let t = doctor_text(&r, false, false);
+        let lines: Vec<&str> = t.lines().collect();
+        assert!(lines[0].starts_with("warn  AppArmor"), "{t}");
+        assert!(lines.contains(&"sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'"), "{t}");
+        assert!(lines.contains(&"profile bwrap /usr/bin/bwrap flags=(unconfined) {"), "{t}");
+        assert!(lines.contains(&"EOF"), "{t}");
+        assert!(lines.contains(&"sudo apparmor_parser -r /etc/apparmor.d/bwrap"), "{t}");
+        assert!(!t.contains("fix: "), "the steps replace the one-line fix in the text view: {t}");
     }
 
     /// `secrets.keychain-access` says what was found and what to do,

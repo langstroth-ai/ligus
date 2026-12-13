@@ -57,15 +57,27 @@ pub struct ReplyOutcome {
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens: Option<u64>,
+    /// How the host confined the turn when it wasn't its usual sandbox: its
+    /// person turned the sandbox off on that device for their own turns
+    /// ([`SANDBOX_OFF`]: nothing confined it; [`SANDBOX_DATA_DIR_GUARD`]:
+    /// only Ligus's own data was walled off). Empty: sandboxed as usual.
+    /// Self-reported by the host, like every outcome field: it informs the
+    /// people reading the reply and is not a control. Additive (class R):
+    /// older builds ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sandbox: String,
 }
+
+/// [`ReplyOutcome::sandbox`]: the turn ran with no OS confinement.
+pub const SANDBOX_OFF: &str = "off";
+/// [`ReplyOutcome::sandbox`]: the turn ran without the sandbox except for a
+/// guard over Ligus's own data dir and token files.
+pub const SANDBOX_DATA_DIR_GUARD: &str = "data-dir-guard";
 
 impl ReplyOutcome {
     /// An outcome with only a status.
     pub fn status(status: ReplyStatus) -> Self {
-        Self {
-            status,
-            ..Default::default()
-        }
+        Self { status, ..Default::default() }
     }
 
     /// The same report with `status`.
@@ -85,11 +97,7 @@ impl ReplyOutcome {
     pub fn sanitized(mut self) -> Self {
         let clean = |s: &str| -> String {
             let t = s.trim();
-            if t.is_empty()
-                || t.len() > MAX_OUTCOME_FIELD
-                || t.chars().any(char::is_control)
-                || crate::workspace_host::looks_sensitive(t)
-            {
+            if t.is_empty() || t.len() > MAX_OUTCOME_FIELD || t.chars().any(char::is_control) || crate::workspace_host::looks_sensitive(t) {
                 String::new()
             } else {
                 t.to_string()
@@ -99,7 +107,19 @@ impl ReplyOutcome {
         self.source = clean(&self.source);
         self.model = clean(&self.model);
         self.host = clean(&self.host);
+        // A value this build doesn't know still says the turn wasn't
+        // sandboxed as usual: read as the weaker of the two.
+        self.sandbox = match self.sandbox.trim() {
+            "" => String::new(),
+            SANDBOX_DATA_DIR_GUARD => SANDBOX_DATA_DIR_GUARD.into(),
+            _ => SANDBOX_OFF.into(),
+        };
         self
+    }
+
+    /// Whether the host reports the turn ran without its usual sandbox.
+    pub fn unsandboxed(&self) -> bool {
+        !self.sandbox.is_empty()
     }
 }
 
@@ -113,6 +133,10 @@ pub enum TurnRoute {
     /// It waits for `on` (host device ids; empty: the owner's own devices)
     /// since `since` (the trigger's time).
     Queued { on: Vec<String>, since: Timestamp },
+    /// The host `host` is online but hasn't taken the turn since `since`
+    /// (the trigger's time), past the claim timeout: it may still, and the
+    /// owner may run it here this time.
+    NotPickedUp { host: String, since: Timestamp },
     /// It doesn't run, and why.
     Unrunnable(Why),
 }
@@ -125,11 +149,7 @@ pub enum Why {
     HostGone { host: String, reason: GoneReason },
     /// The host doesn't have what the agent runs on; `detail` is the host's
     /// own words when it gave any.
-    SourceNotOffered {
-        host: String,
-        source: String,
-        detail: String,
-    },
+    SourceNotOffered { host: String, source: String, detail: String },
     /// The source's complete model list doesn't have the model.
     ModelNotOffered { host: String, model: String },
     /// The host runs only its own person's agents.
@@ -159,7 +179,7 @@ impl TurnRoute {
     pub fn state(&self) -> Option<&'static str> {
         match self {
             TurnRoute::RunsHere | TurnRoute::RunsOn { .. } => None,
-            TurnRoute::Queued { .. } => Some("queued"),
+            TurnRoute::Queued { .. } | TurnRoute::NotPickedUp { .. } => Some("queued"),
             TurnRoute::Unrunnable(Why::HostGone { .. }) => Some("hostGone"),
             TurnRoute::Unrunnable(_) => Some("unrunnable"),
         }
@@ -168,7 +188,7 @@ impl TurnRoute {
     /// The host this route names, if any.
     pub fn host(&self) -> Option<&str> {
         match self {
-            TurnRoute::RunsOn { host } => Some(host),
+            TurnRoute::RunsOn { host } | TurnRoute::NotPickedUp { host, .. } => Some(host),
             TurnRoute::Queued { on, .. } => on.first().map(String::as_str),
             TurnRoute::Unrunnable(w) => w.host(),
             TurnRoute::RunsHere => None,
@@ -243,20 +263,11 @@ impl AgentRefusal {
     /// The reason a reader shows for an agent on `host` running `source`.
     pub fn as_why(&self, host: &str, source: &str) -> Why {
         match self.kind {
-            RefusalKind::NotAllowed => Why::NotAllowedOnHost {
-                host: host.to_string(),
-                detail: self.why.clone(),
-            },
-            RefusalKind::NoKey => Why::SourceNotOffered {
-                host: host.to_string(),
-                source: source.to_string(),
-                detail: self.why.clone(),
-            },
-            RefusalKind::SourceNotOffered | RefusalKind::Other => Why::SourceNotOffered {
-                host: host.to_string(),
-                source: source.to_string(),
-                detail: self.why.clone(),
-            },
+            RefusalKind::NotAllowed => Why::NotAllowedOnHost { host: host.to_string(), detail: self.why.clone() },
+            RefusalKind::NoKey => Why::SourceNotOffered { host: host.to_string(), source: source.to_string(), detail: self.why.clone() },
+            RefusalKind::SourceNotOffered | RefusalKind::Other => {
+                Why::SourceNotOffered { host: host.to_string(), source: source.to_string(), detail: self.why.clone() }
+            }
         }
     }
 }
@@ -270,8 +281,7 @@ mod tests {
         let o: ReplyOutcome = serde_json::from_str(r#"{"status":"failed"}"#).unwrap();
         assert_eq!(o.status, ReplyStatus::Failed);
         assert_eq!(serde_json::to_string(&o).unwrap(), r#"{"status":"failed"}"#);
-        let later: ReplyOutcome =
-            serde_json::from_str(r#"{"status":"paused","model":"m","extra":1}"#).unwrap();
+        let later: ReplyOutcome = serde_json::from_str(r#"{"status":"paused","model":"m","extra":1}"#).unwrap();
         assert_eq!(later.status, ReplyStatus::Unknown);
         assert_eq!(later.model, "m");
         let empty: ReplyOutcome = serde_json::from_str("{}").unwrap();
@@ -287,6 +297,7 @@ mod tests {
             model: "sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789".into(),
             host: "x\u{7}y".into(),
             tokens: Some(3),
+            sandbox: String::new(),
         }
         .sanitized();
         assert_eq!(o.harness, "openai");
@@ -294,17 +305,36 @@ mod tests {
     }
 
     #[test]
+    fn the_sandbox_field_round_trips_and_older_readers_ignore_it() {
+        let o = ReplyOutcome { sandbox: SANDBOX_DATA_DIR_GUARD.into(), ..ReplyOutcome::status(ReplyStatus::Ok) };
+        let json = serde_json::to_string(&o).unwrap();
+        assert!(json.contains(r#""sandbox":"data-dir-guard""#), "{json}");
+        let back: ReplyOutcome = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.sanitized().sandbox, SANDBOX_DATA_DIR_GUARD);
+        // A sandboxed turn's outcome doesn't carry the field at all.
+        assert!(!serde_json::to_string(&ReplyOutcome::status(ReplyStatus::Ok)).unwrap().contains("sandbox"));
+        // The 0.5 shape (no `sandbox`) reads a 0.6 outcome unchanged.
+        #[derive(serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Older {
+            status: ReplyStatus,
+            #[serde(default)]
+            model: String,
+        }
+        let older: Older = serde_json::from_str(r#"{"status":"ok","model":"m","sandbox":"off"}"#).unwrap();
+        assert_eq!(older.model, "m");
+        // A value this build doesn't know reads as unsandboxed, never as sandboxed.
+        let later: ReplyOutcome = serde_json::from_str(r#"{"status":"ok","sandbox":"something-new"}"#).unwrap();
+        assert_eq!(later.sanitized().sandbox, SANDBOX_OFF);
+        let blank: ReplyOutcome = serde_json::from_str(r#"{"status":"ok","sandbox":"  "}"#).unwrap();
+        assert!(!blank.sanitized().unsandboxed());
+    }
+
+    #[test]
     fn a_refusal_reads_as_its_reason() {
-        let r = AgentRefusal {
-            agent_id: uuid::Uuid::nil(),
-            kind: RefusalKind::NotAllowed,
-            why: "runs only Ana's agents".into(),
-        };
+        let r = AgentRefusal { agent_id: uuid::Uuid::nil(), kind: RefusalKind::NotAllowed, why: "runs only Ana's agents".into() };
         assert_eq!(r.as_why("h", "s").code(), "notAllowedOnHost");
-        let unknown: AgentRefusal = serde_json::from_str(
-            r#"{"agentId":"00000000-0000-0000-0000-000000000000","kind":"later"}"#,
-        )
-        .unwrap();
+        let unknown: AgentRefusal = serde_json::from_str(r#"{"agentId":"00000000-0000-0000-0000-000000000000","kind":"later"}"#).unwrap();
         assert_eq!(unknown.kind, RefusalKind::Other);
     }
 }

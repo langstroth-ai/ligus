@@ -14,7 +14,7 @@ not support) is the docs site's
 
 **One release per workspace, in that workspace's own namespace.** The relay is
 shared by many workspaces and normally lives in its own namespace and release
-(the `langstroth-relay` chart in the relay repository, v0.5.0); this chart can also
+(the `langstroth-relay` chart in the relay repository, v0.6.0); this chart can also
 pull it in as a dependency for an all-in-one install.
 
 Requires a CLI image of 0.1 or later.
@@ -59,16 +59,16 @@ that runs a local program, so the chart fails closed:
 
 This chart and the `ligus` image are not published. Build the image and push
 it to a registry your cluster can pull from (the relay image,
-`ghcr.io/langstroth-ai/langstroth-relay:0.5.0`, is published):
+`ghcr.io/langstroth-ai/langstroth-relay:0.6.0`, is published):
 
 ```sh
-docker build -f deploy/container/Dockerfile -t registry.example.com/ligus:0.5.0 .
-docker push registry.example.com/ligus:0.5.0
+docker build -f deploy/container/Dockerfile -t registry.example.com/ligus:0.8.2 .
+docker push registry.example.com/ligus:0.8.2
 ```
 
 The chart's only dependency is the relay chart, which is optional but must be
 present for Helm to render. It is published at
-`oci://ghcr.io/langstroth-ai/charts/langstroth-relay` (0.5.0); fetch it into
+`oci://ghcr.io/langstroth-ai/charts/langstroth-relay` (0.6.0); fetch it into
 `charts/` (no registry login needed):
 
 ```sh
@@ -76,7 +76,7 @@ helm dependency build deploy/helm/ligus
 ```
 
 Without network access to ghcr.io, package it from a relay checkout at
-v0.5.0 instead: `helm package -d deploy/helm/ligus/charts
+v0.6.0 instead: `helm package -d deploy/helm/ligus/charts
 <relay-checkout>/deploy/helm/langstroth-relay`.
 
 Create the workspace connection Secret from a desktop invite (the chart
@@ -90,7 +90,7 @@ kubectl label namespace ligus-ws-acme pod-security.kubernetes.io/enforce=restric
 kubectl -n ligus-ws-acme create secret generic acme-workspace \
   --from-literal=room=<room> --from-literal=key=<workspace key>
 helm install acme deploy/helm/ligus -n ligus-ws-acme \
-  --set image.repository=registry.example.com/ligus --set image.tag=0.5.0 \
+  --set image.repository=registry.example.com/ligus --set image.tag=0.8.2 \
   --set relayUrl=https://relay.example.com \
   --set networkPolicy.allowInternetHttps=true \
   --set workspace.existingSecret=acme-workspace

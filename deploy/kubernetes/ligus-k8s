@@ -28,8 +28,8 @@ AC_TOOL=ligus-k8s
 # The relay chart the ligus chart depends on (optional dependency, but Helm
 # needs it present to render). Same pin as .github/workflows/kind-e2e.yml.
 RELAY_REPO_URL=${LIGUS_RELAY_REPO_URL:-https://github.com/langstroth-ai/langstroth-relay.git}
-RELAY_REF=${LIGUS_RELAY_REF:-be28f5dff482284cb5ec641f4f690042437d01e1}
-RELAY_CHART_VERSION=0.5.0
+RELAY_REF=${LIGUS_RELAY_REF:-9ee35abc5e990c9dfa7bd36dba89a61525a9b65a}
+RELAY_CHART_VERSION=0.6.0
 MANAGED_LABEL=ligus.ai/managed-by
 MANAGED_VALUE=ligus-k8s
 RELEASE_LABEL=ligus.ai/release
@@ -97,7 +97,7 @@ FLAGS
   --image REPO:TAG         the Ligus image for the Landlock probe (ligus doctor --turn-test in a
                            restricted pod); without it that probe is skipped. Also accepted:
                            --image-repository R [--image-tag T | --image-digest sha256:...]
-                           (tag default 0.5.0 when only a repository is given)
+                           (tag default 0.8.2 when only a repository is given)
   --probe-image REF        the image for the probe pods, with httpd and wget (default busybox:1.37)
   --storage-class NAME     check this StorageClass instead of the default one
 EOF
@@ -188,7 +188,7 @@ FLAGS
                            --image-digest sha256:... (a digest overrides the tag)
   --relay-image-repository R, --relay-image-tag T
                            trial: the in-release relay's image (default
-                           ghcr.io/langstroth-ai/langstroth-relay:0.5.0)
+                           ghcr.io/langstroth-ai/langstroth-relay:0.6.0)
   --relay-url URL          team-external-relay: the relay, https:// only (required there)
   --relay-namespace NS     team-in-cluster-relay: where the relay runs (default langstroth-relay)
   --workspace-secret NAME  the workspace Secret (default <release>-workspace)
@@ -461,7 +461,32 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --probe) PROBE=1 ;;
     --probe-image) need "$@"; PROBE_IMAGE=$2; shift ;;
-    --image) need "$@"; IMG_REPO=${2%:*}; IMG_TAG=${2##*:}; [ "$IMG_REPO" = "$2" ] && IMG_TAG=""; shift ;;
+    --image)
+      need "$@"
+      case $2 in
+        *@*)
+          IMG_REPO=${2%%@*}
+          IMG_DIGEST=${2#*@}
+          IMG_TAG=""
+          [ -n "$IMG_REPO" ] && [ -n "$IMG_DIGEST" ] ||
+            ac_usage_error "--image $2: expected REPO@DIGEST with both parts (for example ghcr.io/acme/ligus@sha256:...)"
+          ;;
+        *)
+          # Only treat a trailing `:tag` as a tag when there is no `/` after the
+          # last colon (so `localhost:5000/ligus` keeps the port in IMG_REPO).
+          _img_last=${2##*/}
+          if [ "${_img_last#*:}" != "$_img_last" ]; then
+            IMG_REPO=${2%:*}
+            IMG_TAG=${2##*:}
+            [ -n "$IMG_REPO" ] && [ -n "$IMG_TAG" ] ||
+              ac_usage_error "--image $2: expected REPO:TAG with both parts (for example ghcr.io/acme/ligus:0.8.2)"
+          else
+            IMG_REPO=$2
+            IMG_TAG=""
+          fi
+          ;;
+      esac
+      shift ;;
     --image-repository) need "$@"; IMG_REPO=$2; shift ;;
     --image-tag) need "$@"; IMG_TAG=$2; shift ;;
     --image-digest) need "$@"; IMG_DIGEST=$2; shift ;;
@@ -496,6 +521,7 @@ done
 NS=${NS:-${LIGUS_NAMESPACE:-}}
 REL=${REL:-${LIGUS_RELEASE:-ligus}}
 WS_SECRET=${WS_SECRET:-$REL-workspace}
+CTX=${CTX:-${LIGUS_KUBE_CONTEXT:-}}
 
 # Every flag value that reaches a generated values file, a label or a message
 # must be a plain token: a quote or newline in one would inject YAML (and
@@ -526,7 +552,6 @@ valid --probe-image "$PROBE_IMAGE" '[A-Za-z0-9][A-Za-z0-9._/:@-]*'
 
 # Pin every kubectl and helm call to one context the caller named. Never
 # fall back to the current context: an agent must say which cluster it changes.
-CTX=${CTX:-${LIGUS_KUBE_CONTEXT:-}}
 case $CMD in
   preflight|secrets|install|render|verify|teardown|uninstall)
     [ -n "$CTX" ] || ac_usage_error "--context is required (kubectl config get-contexts -o name lists them; confirm the cluster with the human)" ;;
@@ -663,7 +688,7 @@ EOF
   # Landlock: run ligus doctor in a restricted pod, as the chart's init container does.
   local img=""
   if [ -n "$IMG_REPO" ]; then
-    img=$IMG_REPO; [ -n "$IMG_DIGEST" ] && img="$img@$IMG_DIGEST" || img="$img:${IMG_TAG:-0.5.0}"
+    img=$IMG_REPO; [ -n "$IMG_DIGEST" ] && img="$img@$IMG_DIGEST" || img="$img:${IMG_TAG:-0.8.2}"
   fi
   if [ -z "$img" ]; then
     ac_check sandbox.landlock.probe skip "no Ligus image given, so the Landlock probe did not run" "rerun with --probe --image <repository:tag> (the image you will install)"
@@ -812,18 +837,17 @@ secret_has_keys() { # name key... (key names only; values are never read)
 
 # Create a generic Secret from files in a private temp dir (never argv, never stdout).
 create_secret_from_dir() { # name dir [--replace]
-  local name=$1 dir=$2 args="" f
+  local name=$1 dir=$2 f
+  local args=()
   for f in "$dir"/*; do
     [ -f "$f" ] || continue
-    args="$args --from-file=$(basename "$f")=$f"
+    args+=("--from-file=$(basename "$f")=$f")
   done
-  [ -n "$args" ] || return 1
+  [ "${#args[@]}" -gt 0 ] || return 1
   if [ "$REPLACE" = 1 ]; then
-    # shellcheck disable=SC2086
-    k -n "$NS" create secret generic "$name" $args --dry-run=client -o yaml | k -n "$NS" apply -f - >/dev/null
+    k -n "$NS" create secret generic "$name" "${args[@]}" --dry-run=client -o yaml | k -n "$NS" apply -f - >/dev/null
   else
-    # shellcheck disable=SC2086
-    k -n "$NS" create secret generic "$name" $args >/dev/null
+    k -n "$NS" create secret generic "$name" "${args[@]}" >/dev/null
   fi
   k -n "$NS" label secret "$name" "$MANAGED_LABEL=$MANAGED_VALUE" "$RELEASE_LABEL=$REL" --overwrite >/dev/null
 }

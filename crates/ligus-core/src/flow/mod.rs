@@ -15,7 +15,7 @@
 //!   out of rotation at once instead of waiting for its average to drift.
 //! - **Backpressure** ([`tremble`]): queue length and waiting time at the human
 //!   gate, a note telling upstream agents to stop opening new work, and opt-in
-//!   recruiting of more reviewers or an idle host.
+//!   recruiting of more reviewers.
 //! - **Threshold task board** ([`board`]) and **careers** ([`career`]): open
 //!   work is picked up by the agent whose threshold it crosses first, with
 //!   per-agent threshold diversity and a reversible default career.
@@ -33,11 +33,13 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+pub mod access;
 pub mod ask_wire;
 pub mod asks;
 pub mod board;
 pub mod career;
 pub mod directives;
+pub mod fan_out;
 pub mod handoff;
 pub mod keys;
 pub mod marks;
@@ -60,9 +62,7 @@ pub const PRIMARY: &str = "primary";
 
 /// [`PRIMARY`] for `None`, else the agent id as a string.
 pub fn agent_key(agent: Option<Uuid>) -> String {
-    agent
-        .map(|a| a.to_string())
-        .unwrap_or_else(|| PRIMARY.to_string())
+    agent.map(|a| a.to_string()).unwrap_or_else(|| PRIMARY.to_string())
 }
 
 /// The inverse of [`agent_key`]: `None` for the primary (or anything that
@@ -207,8 +207,9 @@ pub struct EdgeWait {
     pub at_ms: i64,
 }
 
-/// A backpressure response that fired: more reviewers were asked, a stage was
-/// offered to an idle host, or upstream agents were told to stop opening work.
+/// A backpressure response that fired: more reviewers were asked (older logs
+/// also hold stages offered to an idle host, a removed feature, and
+/// stop-upstream notes posted in the chat).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecruitNotice {
@@ -246,8 +247,9 @@ pub struct HomeBeacon {
     /// The branch chats are cut from (e.g. `main`).
     #[serde(default)]
     pub base_branch: String,
-    /// Host that coordinates the workspace (runs its workflows, serves the
-    /// phone), if any.
+    /// A host an older build published as "coordinator". Nothing reads it
+    /// (the coordinator that runs workflows is the guards' lease); kept so
+    /// old beacons still parse.
     #[serde(default)]
     pub coordinator_host_id: String,
     /// Free-form note ("ask Ana for an invite").
@@ -316,6 +318,10 @@ pub enum FlowRecord {
     MemoryProposalDecided(crate::memory::MemoryDecision),
     /// One writer's live task state on this chat (chat log).
     TaskState(crate::memory::TaskStateUpdate),
+    /// A person asks the host running a turn to stop it (chat log; humans
+    /// only, as themselves). The running host honours it if the requester
+    /// may stop that turn.
+    TurnStopRequested(TurnStopRequest),
     /// A record type from a newer build — kept in the log, inert here.
     #[serde(other)]
     Unknown,
@@ -348,6 +354,7 @@ impl FlowRecord {
             FlowRecord::MemoryProposed(_) => "memoryProposed",
             FlowRecord::MemoryProposalDecided(_) => "memoryProposalDecided",
             FlowRecord::TaskState(_) => "taskState",
+            FlowRecord::TurnStopRequested(_) => "turnStopRequested",
             FlowRecord::Unknown => "unknown",
         }
     }
@@ -380,11 +387,7 @@ impl FlowRecord {
     pub fn is_measurement(&self) -> bool {
         matches!(
             self,
-            FlowRecord::TurnTagged(_)
-                | FlowRecord::Touch(_)
-                | FlowRecord::Progress(_)
-                | FlowRecord::EdgeWait(_)
-                | FlowRecord::RouteStop(_)
+            FlowRecord::TurnTagged(_) | FlowRecord::Touch(_) | FlowRecord::Progress(_) | FlowRecord::EdgeWait(_) | FlowRecord::RouteStop(_)
         )
     }
 
@@ -393,10 +396,7 @@ impl FlowRecord {
     pub fn is_governance(&self) -> bool {
         matches!(
             self,
-            FlowRecord::Zone(_)
-                | FlowRecord::ZoneRemoved { .. }
-                | FlowRecord::Beacon(_)
-                | FlowRecord::Unknown
+            FlowRecord::Zone(_) | FlowRecord::ZoneRemoved { .. } | FlowRecord::Beacon(_) | FlowRecord::Unknown
         )
     }
 }
@@ -452,6 +452,9 @@ pub struct FlowState {
     /// Live task-state slots (chat log).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<crate::memory::TaskSlot>,
+    /// Requests to stop a running turn, oldest first (chat log).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_requests: Vec<TurnStopRequest>,
 }
 
 /// Bounds on asks and tool summaries (fold rules, `authz::bounds`).
@@ -530,6 +533,10 @@ pub const AUDIENCE_ROOM: &str = "room";
 pub const EFFECT_PERMISSION: &str = "permission";
 /// [`AskEffect::kind`]: reveal a secret (defined, posted by no host yet).
 pub const EFFECT_SECRET: &str = "secret";
+/// [`AskEffect::kind`]: an agent asks for access ([`access`]): a public
+/// host, a network preset, web search, read-only GitHub. Older readers
+/// don't know the kind and draw the card as a plain question.
+pub const EFFECT_ACCESS: &str = "access";
 /// [`AskEffect::presence`]: an answer counts only with the person's passkey.
 pub const PRESENCE_REQUIRED: &str = "required";
 /// [`AskOrigin::via`] values.
@@ -557,11 +564,7 @@ pub struct AskAudience {
 
 impl AskAudience {
     pub fn people(ids: Vec<String>) -> Self {
-        Self {
-            kind: AUDIENCE_PEOPLE.into(),
-            member_ids: ids,
-            min_role: None,
-        }
+        Self { kind: AUDIENCE_PEOPLE.into(), member_ids: ids, min_role: None }
     }
     pub fn room(min_role: crate::WorkspaceRole) -> Self {
         let r = match min_role {
@@ -569,11 +572,7 @@ impl AskAudience {
             crate::WorkspaceRole::Admin => "admin",
             _ => "contributor",
         };
-        Self {
-            kind: AUDIENCE_ROOM.into(),
-            member_ids: Vec::new(),
-            min_role: Some(r.into()),
-        }
+        Self { kind: AUDIENCE_ROOM.into(), member_ids: Vec::new(), min_role: Some(r.into()) }
     }
     /// The room's floor, never below Contributor; `None` for anything this
     /// build can't read.
@@ -587,8 +586,7 @@ impl AskAudience {
     }
     /// A single named person.
     pub fn single(&self) -> Option<&str> {
-        (self.kind == AUDIENCE_PEOPLE && self.member_ids.len() == 1)
-            .then(|| self.member_ids[0].as_str())
+        (self.kind == AUDIENCE_PEOPLE && self.member_ids.len() == 1).then(|| self.member_ids[0].as_str())
     }
 }
 
@@ -596,7 +594,7 @@ impl AskAudience {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AskEffect {
-    /// [`EFFECT_PERMISSION`] or [`EFFECT_SECRET`].
+    /// [`EFFECT_PERMISSION`], [`EFFECT_SECRET`] or [`EFFECT_ACCESS`].
     pub kind: String,
     /// The tool the call is for (`Bash`, an ACP tool kind).
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -625,6 +623,11 @@ pub struct AskEffect {
     /// The call is too large to review on a card: no Allow is offered.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub too_large: bool,
+    /// What an [`EFFECT_ACCESS`] card grants (0.6). Older builds ignore the
+    /// field; a value this build can't read folds as absent, and the effect
+    /// is then inert.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "access::lenient_access")]
+    pub access: Option<access::AccessEffect>,
 }
 
 impl AskEffect {
@@ -653,6 +656,7 @@ fn is_zero_u8(x: &u8) -> bool {
     *x == 0
 }
 
+
 /// A human's answer to a [`HumanAsk`].
 ///
 /// Decoded by [`ask_wire`], like [`HumanAsk`].
@@ -679,6 +683,65 @@ pub struct HumanAnswered {
     /// person's abstention.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub decline: bool,
+    /// [`access::GRANT_V1`] on an answer to an access card, written by a
+    /// device that drew the card from the verified ask (0.6). An answer
+    /// without it (an older device's) never counts for an access card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_v: Option<u8>,
+    /// The grantor takes back an access grant they gave (0.6). It carries
+    /// no `optionIndex`, so every version accepts it; it counts only from
+    /// the member who allowed the grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub revokes: bool,
+}
+
+/// A Stop pressed on one device for a turn another device or host runs: a
+/// signed request the running host reads after a sync and honours through
+/// its own `TurnStops`, if `requester` may stop the turn (the person whose
+/// message started it, the agent's owner, or a workspace Admin). An older
+/// build decodes it as [`FlowRecord::Unknown`] and never acts on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnStopRequest {
+    /// The turn's reply placeholder.
+    pub message_id: Uuid,
+    /// The message the turn answers, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_id: Option<Uuid>,
+    /// The responding agent (`None`: the chat's primary runtime).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<Uuid>,
+    /// The actor who asked; must be the event's signed author.
+    pub requester: String,
+    pub at_ms: i64,
+}
+
+/// Stop requests a chat keeps folded. Past it, the oldest request of the
+/// requester with the most drops first, so one member asking over and over
+/// can't push another's (an Admin's) pending request out.
+pub const MAX_STOP_REQUESTS: usize = 256;
+/// Stop requests a chat keeps per requester (their oldest drops first).
+pub const MAX_STOP_REQUESTS_PER_REQUESTER: usize = 8;
+
+/// Bound `list` after a request from `requester` was added: at most
+/// [`MAX_STOP_REQUESTS_PER_REQUESTER`] each, and [`MAX_STOP_REQUESTS`] in
+/// all, taken from whoever holds the most (ties: the one whose oldest request
+/// is oldest). Deterministic, so every device folds the same list.
+fn cap_stop_requests(list: &mut Vec<TurnStopRequest>, requester: &str) {
+    if list.iter().filter(|x| x.requester == requester).count() > MAX_STOP_REQUESTS_PER_REQUESTER {
+        if let Some(at) = list.iter().position(|x| x.requester == requester) {
+            list.remove(at);
+        }
+    }
+    while list.len() > MAX_STOP_REQUESTS {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for x in list.iter() {
+            *counts.entry(x.requester.as_str()).or_default() += 1;
+        }
+        let most = counts.values().copied().max().unwrap_or(0);
+        let Some(at) = list.iter().position(|x| counts.get(x.requester.as_str()) == Some(&most)) else { break };
+        list.remove(at);
+    }
 }
 
 /// An ask and its settlement, as folded.
@@ -744,6 +807,10 @@ pub struct AskState {
     /// finds the signed record an answer binds to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<Uuid>,
+    /// An access grant its grantor took back (the first revoke that
+    /// counts): the grant no longer applies anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked: Option<AskVote>,
 }
 
 /// Answers an ask keeps in [`AskState::counted`] and [`AskState::uncounted`].
@@ -815,21 +882,14 @@ impl AskState {
         if let Some(e) = &self.ask.effect {
             return Some(e.clone());
         }
-        self.ask.permission.then(|| AskEffect {
-            kind: EFFECT_PERMISSION.into(),
-            ..Default::default()
-        })
+        self.ask.permission.then(|| AskEffect { kind: EFFECT_PERMISSION.into(), ..Default::default() })
     }
 
     /// An answer to this grant counts only with its author's passkey: the
     /// effect says so, or it is a secret, or it came from outside Ligus
     /// (whose agent and sandbox Ligus doesn't know), whatever it says.
     pub fn grant_needs_presence(&self) -> bool {
-        let outside = self
-            .ask
-            .origin
-            .as_ref()
-            .is_some_and(|o| o.via == ORIGIN_OUTSIDE);
+        let outside = self.ask.origin.as_ref().is_some_and(|o| o.via == ORIGIN_OUTSIDE);
         self.grant().is_some_and(|e| e.needs_presence() || outside)
     }
 
@@ -861,20 +921,13 @@ impl AskState {
     /// claim, which its signer chose; the member id when unknown.
     pub fn poster_name(&self, members: &[crate::identity::WorkspaceMember]) -> Option<String> {
         let p = self.posted_by.as_ref()?;
-        Some(
-            members
-                .iter()
-                .find(|m| m.id == p.id)
-                .map(|m| m.actor.display_name.clone())
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| p.id.clone()),
-        )
+        Some(members.iter().find(|m| m.id == p.id).map(|m| m.actor.display_name.clone()).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| p.id.clone()))
     }
 
     /// Settled for eviction: what every version agrees on (the v1 shadow:
     /// any close naming the asking turn, any answer). Every way an ask
     /// stops being open sets it too, so this is what 0.3 reads.
-    fn evictable(&self) -> bool {
+    pub(crate) fn evictable(&self) -> bool {
         self.legacy_settled
     }
 }
@@ -960,43 +1013,21 @@ impl AgentOutcomeSummary {
         self.accepted = self.accepted.min(MAX_SUMMARY_COUNT);
         self.reverted = self.reverted.min(MAX_SUMMARY_COUNT);
         self.rejected = self.rejected.min(MAX_SUMMARY_COUNT);
-        for m in [
-            &mut self.task_class_counts,
-            &mut self.errors_by_class,
-            &mut self.tests_passed_by_class,
-            &mut self.tests_failed_by_class,
-        ] {
+        for m in [&mut self.task_class_counts, &mut self.errors_by_class, &mut self.tests_passed_by_class, &mut self.tests_failed_by_class] {
             for v in m.values_mut() {
                 *v = (*v).min(MAX_SUMMARY_COUNT);
             }
         }
-        self.cost_usd = if self.cost_usd.is_finite() {
-            self.cost_usd.clamp(0.0, MAX_SUMMARY_COST_USD)
-        } else {
-            0.0
-        };
+        self.cost_usd = if self.cost_usd.is_finite() { self.cost_usd.clamp(0.0, MAX_SUMMARY_COST_USD) } else { 0.0 };
         if self.task_class_counts.len() > MAX_SUMMARY_CLASSES {
             let mut by: Vec<(String, u32)> = self.task_class_counts.clone().into_iter().collect();
             by.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-            let keep: std::collections::BTreeSet<String> = by
-                .into_iter()
-                .take(MAX_SUMMARY_CLASSES)
-                .map(|(k, _)| k)
-                .collect();
-            for m in [
-                &mut self.task_class_counts,
-                &mut self.errors_by_class,
-                &mut self.tests_passed_by_class,
-                &mut self.tests_failed_by_class,
-            ] {
+            let keep: std::collections::BTreeSet<String> = by.into_iter().take(MAX_SUMMARY_CLASSES).map(|(k, _)| k).collect();
+            for m in [&mut self.task_class_counts, &mut self.errors_by_class, &mut self.tests_passed_by_class, &mut self.tests_failed_by_class] {
                 m.retain(|k, _| keep.contains(k));
             }
         }
-        for m in [
-            &mut self.errors_by_class,
-            &mut self.tests_passed_by_class,
-            &mut self.tests_failed_by_class,
-        ] {
+        for m in [&mut self.errors_by_class, &mut self.tests_passed_by_class, &mut self.tests_failed_by_class] {
             while m.len() > MAX_SUMMARY_CLASSES {
                 let k = m.keys().next_back().cloned().unwrap_or_default();
                 m.remove(&k);
@@ -1030,9 +1061,7 @@ impl FlowState {
     pub fn apply(&mut self, record: &FlowRecord) {
         match record {
             FlowRecord::RouteDecision(d) => {
-                self.route_decisions
-                    .entry(d.trigger_id)
-                    .or_insert_with(|| d.clone());
+                self.route_decisions.entry(d.trigger_id).or_insert_with(|| d.clone());
                 if self.route_decisions.len() > MAX_KEPT {
                     if let Some(oldest) = self
                         .route_decisions
@@ -1086,20 +1115,12 @@ impl FlowState {
             }
             FlowRecord::Beacon(b) => self.beacon = Some(b.clone()),
             FlowRecord::AgentOutcomeSummary(sum) => {
-                if !self.outcome_summaries.contains_key(&sum.agent_key)
-                    && self.outcome_summaries.len() >= MAX_SUMMARY_AGENTS
-                {
+                if !self.outcome_summaries.contains_key(&sum.agent_key) && self.outcome_summaries.len() >= MAX_SUMMARY_AGENTS {
                     return;
                 }
-                let list = self
-                    .outcome_summaries
-                    .entry(sum.agent_key.clone())
-                    .or_default();
+                let list = self.outcome_summaries.entry(sum.agent_key.clone()).or_default();
                 // One per (host, day): a re-emission replaces.
-                if let Some(slot) = list
-                    .iter_mut()
-                    .find(|x| x.host_id == sum.host_id && x.window_start == sum.window_start)
-                {
+                if let Some(slot) = list.iter_mut().find(|x| x.host_id == sum.host_id && x.window_start == sum.window_start) {
                     *slot = sum.clone().bounded();
                 } else {
                     list.push(sum.clone().bounded());
@@ -1125,6 +1146,12 @@ impl FlowState {
             | FlowRecord::MemoryProposed(_)
             | FlowRecord::MemoryProposalDecided(_)
             | FlowRecord::TaskState(_) => {}
+            FlowRecord::TurnStopRequested(r) => {
+                if !self.stop_requests.iter().any(|x| x.message_id == r.message_id && x.requester == r.requester) {
+                    self.stop_requests.push(r.clone());
+                    cap_stop_requests(&mut self.stop_requests, &r.requester);
+                }
+            }
             FlowRecord::Unknown => {}
         }
     }
@@ -1134,10 +1161,7 @@ impl FlowState {
     /// consumed yet.
     pub fn pending_handoff_for(&self, agent: &str) -> Option<&HandoffCard> {
         let card = self.handoffs.iter().rev().find(|h| h.to == agent)?;
-        let consumed = self
-            .turns
-            .iter()
-            .any(|t| t.agent == agent && t.at_ms > card.at_ms);
+        let consumed = self.turns.iter().any(|t| t.agent == agent && t.at_ms > card.at_ms);
         (!consumed).then_some(card)
     }
 
@@ -1159,25 +1183,11 @@ mod tests {
 
     #[test]
     fn first_answer_wins_and_closed_asks_take_none() {
-        let ask = HumanAsk {
-            ask_id: Uuid::from_u128(1),
-            turn_id: Uuid::from_u128(2),
-            agent_key: "a".into(),
-            question: "q?".into(),
-            at_ms: 1,
-            ..Default::default()
-        };
+        let ask = HumanAsk { ask_id: Uuid::from_u128(1), turn_id: Uuid::from_u128(2), agent_key: "a".into(), question: "q?".into(), at_ms: 1, ..Default::default() };
         let mut s = FlowState::default();
         s.apply(&FlowRecord::HumanAsk(ask.clone()));
         assert!(s.asks[&ask.ask_id].is_open());
-        let ans = |t: &str| {
-            FlowRecord::HumanAnswered(HumanAnswered {
-                ask_id: ask.ask_id,
-                answer: t.into(),
-                at_ms: 2,
-                ..Default::default()
-            })
-        };
+        let ans = |t: &str| FlowRecord::HumanAnswered(HumanAnswered { ask_id: ask.ask_id, answer: t.into(), at_ms: 2, ..Default::default() });
         s.apply(&ans("first"));
         s.apply(&ans("second"));
         assert_eq!(s.asks[&ask.ask_id].answer.as_ref().unwrap().answer, "first");
@@ -1190,16 +1200,41 @@ mod tests {
         // A closed ask takes no answer.
         let mut t = FlowState::default();
         t.apply(&FlowRecord::HumanAsk(ask.clone()));
-        t.apply(&FlowRecord::HumanAsk(HumanAsk {
-            closed: true,
-            ..ask.clone()
-        }));
+        t.apply(&FlowRecord::HumanAsk(HumanAsk { closed: true, ..ask.clone() }));
         t.apply(&ans("late"));
         assert!(t.asks[&ask.ask_id].answer.is_none() && !t.asks[&ask.ask_id].is_open());
         // Wire tags.
-        assert!(serde_json::to_string(&FlowRecord::HumanAsk(ask))
-            .unwrap()
-            .contains("\"type\":\"humanAsk\""));
+        assert!(serde_json::to_string(&FlowRecord::HumanAsk(ask)).unwrap().contains("\"type\":\"humanAsk\""));
+    }
+
+    /// One member asking to stop over and over can't push another's
+    /// pending request out of the fold: each requester keeps their own
+    /// newest few, and a full list gives up the biggest requester's oldest.
+    #[test]
+    fn stop_requests_are_capped_per_requester() {
+        let req = |n: u128, who: &str| {
+            FlowRecord::TurnStopRequested(TurnStopRequest { message_id: Uuid::from_u128(n), trigger_id: None, agent_id: None, requester: who.into(), at_ms: n as i64 })
+        };
+        let mut s = FlowState::default();
+        s.apply(&req(1, "admin"));
+        for n in 0..1000 {
+            s.apply(&req(10 + n, "spammer"));
+        }
+        assert!(s.stop_requests.iter().any(|r| r.requester == "admin" && r.message_id == Uuid::from_u128(1)), "the Admin's request stays");
+        let spam: Vec<_> = s.stop_requests.iter().filter(|r| r.requester == "spammer").collect();
+        assert_eq!(spam.len(), MAX_STOP_REQUESTS_PER_REQUESTER);
+        assert_eq!(spam.last().unwrap().message_id, Uuid::from_u128(1009), "the newest kept");
+
+        // Many requesters: the list stays bounded, taking from the biggest.
+        let mut t = FlowState::default();
+        t.apply(&req(1, "admin"));
+        for who in 0..100u128 {
+            for n in 0..MAX_STOP_REQUESTS_PER_REQUESTER as u128 {
+                t.apply(&req(100 + who * 100 + n, &format!("m{who}")));
+            }
+        }
+        assert_eq!(t.stop_requests.len(), MAX_STOP_REQUESTS);
+        assert!(t.stop_requests.iter().any(|r| r.requester == "admin"), "the smallest requester keeps theirs");
     }
 
     #[test]
@@ -1232,18 +1267,9 @@ mod tests {
 
     #[test]
     fn config_and_governance_classes() {
-        assert!(FlowRecord::MarkCleared {
-            mark_id: Uuid::nil()
-        }
-        .is_config());
-        assert!(!FlowRecord::MarkCleared {
-            mark_id: Uuid::nil()
-        }
-        .is_governance());
-        assert!(FlowRecord::ZoneRemoved {
-            zone_id: Uuid::nil()
-        }
-        .is_governance());
+        assert!(FlowRecord::MarkCleared { mark_id: Uuid::nil() }.is_config());
+        assert!(!FlowRecord::MarkCleared { mark_id: Uuid::nil() }.is_governance());
+        assert!(FlowRecord::ZoneRemoved { zone_id: Uuid::nil() }.is_governance());
         assert!(!FlowRecord::Progress(ProgressMark {
             message_id: Uuid::nil(),
             agent: PRIMARY.into(),
@@ -1321,25 +1347,13 @@ mod tests {
         let card = handoff::HandoffCard::example("a", "b", 10);
         s.apply(&FlowRecord::TurnTagged(turn("b", 5)));
         s.apply(&FlowRecord::Handoff(card.clone()));
-        assert_eq!(
-            s.handoff_reply(&card),
-            None,
-            "an earlier turn of the receiver isn't the reply"
-        );
+        assert_eq!(s.handoff_reply(&card), None, "an earlier turn of the receiver isn't the reply");
         s.apply(&FlowRecord::TurnTagged(turn("a", 15)));
-        assert_eq!(
-            s.handoff_reply(&card),
-            None,
-            "the sender's turn isn't the reply"
-        );
+        assert_eq!(s.handoff_reply(&card), None, "the sender's turn isn't the reply");
         let later = turn("b", 30);
         let first = turn("b", 20);
         s.apply(&FlowRecord::TurnTagged(later.clone()));
         s.apply(&FlowRecord::TurnTagged(first.clone()));
-        assert_eq!(
-            s.handoff_reply(&card),
-            Some(first.message_id),
-            "the earliest turn after the card, in any fold order"
-        );
+        assert_eq!(s.handoff_reply(&card), Some(first.message_id), "the earliest turn after the card, in any fold order");
     }
 }

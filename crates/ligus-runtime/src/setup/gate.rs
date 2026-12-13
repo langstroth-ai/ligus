@@ -31,9 +31,10 @@ pub(crate) fn run_gate(ctx: &mut Ctx, ops: &dyn SetupOps) {
     }
 }
 
-/// An agent may read forms and status but run no flow (design §6): letting
-/// one run a flow needs a person's confirm step before the first side
-/// effect, which is a later change.
+/// An agent may read forms and status but run no flow (design §6). The one
+/// way an agent gets a flow run is `ligus_add_mcp_server`: the device's
+/// person allows it on a card first, and the host then runs Connect a tool
+/// as that person ([`Driver::Person`]), with no secrets.
 pub(crate) fn driver_gate(ctx: &mut Ctx, secrets: &Secrets) {
     if ctx.driver() == Driver::Agent {
         let what = if secrets.is_empty() { "an agent can't run a setup flow" } else { "an agent can't pass secrets to a setup flow" };

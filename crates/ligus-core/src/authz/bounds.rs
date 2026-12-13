@@ -24,24 +24,12 @@ pub const MAX_ZONE_PATTERN_GLOBSTARS: usize = 4;
 /// (`AuthzState::lockdown_raisers`). Every raise is a new lockdown: one
 /// reusing an active lockdown's id is no re-raise of it.
 pub fn lockdown_within_bounds(fold: &ChatSession, chat: uuid::Uuid, raiser: &str) -> bool {
-    let raises: std::collections::BTreeSet<uuid::Uuid> = fold
-        .guards
-        .lockdowns_of(chat)
-        .iter()
-        .map(|l| l.raise_event_id.unwrap_or(l.id))
-        .collect();
+    let raises: std::collections::BTreeSet<uuid::Uuid> =
+        fold.guards.lockdowns_of(chat).iter().map(|l| l.raise_event_id.unwrap_or(l.id)).collect();
     if raises.len() >= MAX_LOCKDOWNS_PER_CHAT {
         return false;
     }
-    let mine = raises
-        .iter()
-        .filter(|r| {
-            fold.authz
-                .lockdown_raisers
-                .get(r)
-                .is_some_and(|a| a == raiser)
-        })
-        .count();
+    let mine = raises.iter().filter(|r| fold.authz.lockdown_raisers.get(r).is_some_and(|a| a == raiser)).count();
     mine < MAX_LOCKDOWNS_PER_RAISER
 }
 
@@ -63,6 +51,9 @@ pub fn clear_names_raises(raises: &[uuid::Uuid]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Maximum number of `brood_paths` globs a `DearthMode` may carry.
+pub const MAX_BROOD_PATHS: usize = MAX_ZONES;
+
 /// Whether a zone pattern is within S6's size and complexity limits.
 pub fn zone_pattern_ok(pattern: &str) -> bool {
     pattern.len() <= MAX_ZONE_PATTERN_BYTES
@@ -70,50 +61,46 @@ pub fn zone_pattern_ok(pattern: &str) -> bool {
         && pattern.split('/').filter(|s| *s == "**").count() <= MAX_ZONE_PATTERN_GLOBSTARS
 }
 
-/// Whether folding `record` keeps the flow state within S6.
-pub fn flow_within_bounds(fold: &ChatSession, record: &FlowRecord) -> bool {
+/// Whether `DearthMode.brood_paths` stays within S6's pattern limits
+/// (enforced from rules 6).
+pub fn dearth_within_bounds(dearth: &crate::guard::DearthMode) -> bool {
+    dearth.brood_paths.len() <= MAX_BROOD_PATHS && dearth.brood_paths.iter().all(|p| zone_pattern_ok(p))
+}
+
+/// Whether folding `record` keeps the flow state within S6, under the
+/// workspace rules `rules` at its position.
+pub fn flow_within_bounds(fold: &ChatSession, record: &FlowRecord, rules: u32) -> bool {
     let f = &fold.flow;
     match record {
         FlowRecord::Zone(z) => {
-            zone_pattern_ok(&z.pattern)
-                && (f.zones.iter().any(|x| x.id == z.id) || f.zones.len() < MAX_ZONES)
+            zone_pattern_ok(&z.pattern) && (f.zones.iter().any(|x| x.id == z.id) || f.zones.len() < MAX_ZONES)
         }
         FlowRecord::Mark(m) => {
             f.marks.contains_key(&m.id)
-                || f.marks
-                    .values()
-                    .filter(|x| x.session_id == m.session_id)
-                    .count()
-                    < MAX_MARKS_PER_CHAT
+                || f.marks.values().filter(|x| x.session_id == m.session_id).count() < MAX_MARKS_PER_CHAT
         }
-        FlowRecord::AgentProfile(p) => {
-            f.profiles.contains_key(&p.agent_id) || f.profiles.len() < MAX_AGENT_PROFILES
-        }
+        FlowRecord::AgentProfile(p) => f.profiles.contains_key(&p.agent_id) || f.profiles.len() < MAX_AGENT_PROFILES,
         FlowRecord::Recruit(r) => {
             f.recruits.iter().any(|x| x.id == r.id)
-                || f.recruits
-                    .iter()
-                    .filter(|x| x.reference == r.reference)
-                    .count()
-                    < MAX_RECRUITS_PER_PROPOSAL
+                || f.recruits.iter().filter(|x| x.reference == r.reference).count() < MAX_RECRUITS_PER_PROPOSAL
         }
         FlowRecord::HumanAsk(a) => {
-            use crate::flow::{MAX_ASK_OPTIONS, MAX_ASK_OPTION_CHARS, MAX_ASK_QUESTION_CHARS};
-            a.question.chars().count() <= MAX_ASK_QUESTION_CHARS
+            use crate::flow::{MAX_ASKS_PER_CHAT, MAX_ASK_OPTIONS, MAX_ASK_OPTION_CHARS, MAX_ASK_QUESTION_CHARS};
+            // Rules 6: a new ask needs a free slot or a settled one to evict.
+            let room = rules < super::RULES_V6
+                || f.asks.contains_key(&a.ask_id)
+                || f.asks.len() < MAX_ASKS_PER_CHAT
+                || f.asks.values().any(|s| s.evictable());
+            room && a.question.chars().count() <= MAX_ASK_QUESTION_CHARS
                 && a.options.len() <= MAX_ASK_OPTIONS
-                && a.options
-                    .iter()
-                    .all(|o| o.chars().count() <= MAX_ASK_OPTION_CHARS)
+                && a.options.iter().all(|o| o.chars().count() <= MAX_ASK_OPTION_CHARS)
         }
         FlowRecord::HumanAnswered(a) => {
             a.answer.chars().count() <= crate::flow::MAX_ANSWER_CHARS
-                && a.option_index.is_none_or(|i| {
-                    f.asks
-                        .get(&a.ask_id)
-                        .is_some_and(|s| (i as usize) < s.ask.options.len())
-                })
+                && a.option_index.is_none_or(|i| f.asks.get(&a.ask_id).is_some_and(|s| (i as usize) < s.ask.options.len()))
         }
         FlowRecord::TurnToolSummary(t) => t.calls.len() <= crate::flow::MAX_SUMMARY_TOOLS,
+        FlowRecord::TurnStopRequested(r) => r.requester.len() <= 256,
         _ => true,
     }
 }

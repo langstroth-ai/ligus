@@ -6,10 +6,19 @@ all times, and gives you explicit controls when you want them.
 
 ## The context pill
 
-The chat header shows a live pill — **⬡ 42%** — with the share of the
-model's window the *next* reply will use (system prompt + the messages
-that fit). It turns **amber at 80%**. Click it to open the **Context
-pane** in the right rail.
+The chat header shows a live pill, such as **42%** beside a gauge icon,
+with the share of the model's window the *next* reply will use (system
+prompt + the messages that fit). It turns **amber at 80%**. Click it to
+open the **Context pane** in the right rail.
+
+On a wide window with no pane open, the number sits in a card beside the
+chat instead (**Context 42%**). Click it there to open the same pane. The
+card also shows the chat's branch, where it runs, **Changes** (opens the
+Diff), the chat's repository chip, a row for each agent question waiting
+on you, and **In this chat**. **In this chat** lists who has taken part,
+grouped **Waiting on you**, **Agents** and **People**, each with a state
+(working, done · 4m, idle, online, typing…, offline). A chat has no member
+list of its own: the list is made from who wrote in it.
 
 ## The Context pane (⬡)
 

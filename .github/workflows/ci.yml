@@ -41,10 +41,12 @@ on:
       - "crates/**"
       - "app/**"
       - "web/**"
+      - "addons/**"
       - "assets/branding/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".config/nextest.toml"
+      - "scripts/check-no-test-presence.sh"
       - ".github/actions/build-cli/**"
       - ".github/workflows/ci.yml"
   # No paths filter: the required ci-ok check must report on every PR and
@@ -90,13 +92,13 @@ jobs:
             { echo code=true; echo cli=true; } >> "$GITHUB_OUTPUT"; exit 0
           fi
           files=$(git diff --name-only "$BASE" HEAD)
-          if grep -qE '^(crates/|app/|web/|assets/branding/|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|\.github/workflows/ci\.yml$)' <<<"$files"; then
+          if grep -qE '^(crates/|app/|web/|addons/|assets/branding/|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|scripts/check-no-test-presence\.sh$|\.github/workflows/ci\.yml$)' <<<"$files"; then
             echo code=true >> "$GITHUB_OUTPUT"
           else
             echo code=false >> "$GITHUB_OUTPUT"
           fi
           # The CLI's release targets: its sources and the shared build action.
-          if grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|\.github/actions/build-cli/|\.github/workflows/ci\.yml$)' <<<"$files"; then
+          if grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|scripts/check-no-test-presence\.sh$|\.github/actions/build-cli/|\.github/workflows/ci\.yml$)' <<<"$files"; then
             echo cli=true >> "$GITHUB_OUTPUT"
           else
             echo cli=false >> "$GITHUB_OUTPUT"
@@ -117,7 +119,7 @@ jobs:
           bun-version: latest
       # Vitest 5, jsdom 31 and jest-dom 7 need Node 22+ (jsdom: 22.22.2+, 24.15+
       # or 26+); pin it rather than inherit whatever the runner image ships.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Install web deps
@@ -152,7 +154,10 @@ jobs:
         # ubuntu-24.04, not ubuntu-latest: -latest moves to 26.04 this month,
         # which ships an AppArmor profile for bwrap and would silently change
         # the sandbox tier under test.
-        os: [ubuntu-24.04, macos-latest]
+        # MERGE_QUEUE_SKIP_MACOS=on (a repo variable) drops macOS from
+        # merge-queue runs only, for when macOS runners are backed up. Every PR
+        # still runs it, and so do pushes to main and the release workflow.
+        os: ${{ (github.event_name == 'merge_group' && vars.MERGE_QUEUE_SKIP_MACOS == 'on') && fromJSON('["ubuntu-24.04"]') || fromJSON('["ubuntu-24.04","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -193,7 +198,7 @@ jobs:
           # Only main/release save (PR caches are invisible to other PRs and
           # just evict the shared ones); PRs restore the main cache.
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
-      - uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
 
@@ -212,6 +217,10 @@ jobs:
             git diff -- web/src/bindings
             exit 1
           fi
+
+      - name: Addons tests
+        if: runner.os == 'Linux'
+        run: PYTHONPATH=addons/aider-mcp python3 -m unittest discover -s addons/aider-mcp/tests -v
 
       - name: Tests (nextest)
         run: cargo nextest run --locked --workspace --profile ci
@@ -237,7 +246,7 @@ jobs:
         with:
           key: windows
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') }}
-      - uses: taiki-e/install-action@4a76afe23f9e08d2d9550fb56e556444e8611d21 # v2.90.4
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
 
@@ -271,15 +280,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: macos-latest
-            target: aarch64-apple-darwin
-          - runner: macos-latest
-            target: x86_64-apple-darwin
-          - runner: ubuntu-24.04
-            target: x86_64-unknown-linux-musl
-          - runner: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-musl
+        # See MERGE_QUEUE_SKIP_MACOS above.
+        include: ${{ (github.event_name == 'merge_group' && vars.MERGE_QUEUE_SKIP_MACOS == 'on') && fromJSON('[{"runner":"ubuntu-24.04","target":"x86_64-unknown-linux-musl"},{"runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-musl"},{"runner":"windows-latest","target":"x86_64-pc-windows-msvc"}]') || fromJSON('[{"runner":"macos-latest","target":"aarch64-apple-darwin"},{"runner":"macos-latest","target":"x86_64-apple-darwin"},{"runner":"ubuntu-24.04","target":"x86_64-unknown-linux-musl"},{"runner":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-musl"},{"runner":"windows-latest","target":"x86_64-pc-windows-msvc"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     steps:

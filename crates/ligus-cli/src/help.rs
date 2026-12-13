@@ -209,26 +209,29 @@ pub const COMMANDS: &[Cmd] = &[
                   computer) with your passkey; the desktop shows a grant sealed to this computer (the workspace key \
                   inside, readable only here); you redeem it here. The computer then acts as you without your account \
                   key: votes ask for your passkey, and account changes (devices, phones, passkeys, keys) stay on the \
-                  desktop. One person per data dir. Revoke it from My devices.",
+                  desktop. One person per data dir. Revoke it from My devices (Revoke everywhere), or one of your \
+                  devices from here with `ligus devices revoke`. New devices are named for what they are (\"ligus on \
+                  Mac\"), never after the computer's host name; --label names it.",
         synopsis: &[
             "ligus devices link [--wait 10m] [--json]",
             "ligus devices request --code K7Q-4MX [--relay URL] [--label NAME]",
             "ligus devices request [--label NAME] [--new-device] [--copy]",
             "ligus devices redeem [<ligusgrant1:code> | - | --code-file PATH] [--approver-fingerprint FP]",
-            "ligus devices approve <liguslink1:request> | --code-file PATH --fingerprint FP --recovery-words-file PATH [--out PATH]",
+            "ligus devices approve <liguslink1:request> | --code-file PATH --fingerprint FP [--timeout 10m | --recovery-words-file PATH] [--out PATH]",
             "ligus devices list",
             "ligus devices rename <device-id> <name>",
+            "ligus devices revoke <device-id> [--timeout 10m | --no-wait | --recovery-words-file PATH]",
         ],
         flags: &[JSON],
         conn: true,
-        examples: &["ligus devices link", "ligus devices request --code K7Q-4MX", "ligus devices redeem"],
+        examples: &["ligus devices link", "ligus devices request --code K7Q-4MX", "ligus devices revoke 3c1e0f2a-..."],
         exit: &[
             (3, "no usable relay URL"),
             (4, "a person must act: approve on the desktop, compare a fingerprint, confirm the approving desktop"),
-            (6, "refused: a box, a computer already someone else's, lockdown, revoked"),
+            (6, "refused: a box, a computer already someone else's, Guarded mode, revoked"),
             (7, "the relay is unreachable, or the desktop's approval hasn't synced yet (retry)"),
         ],
-        see_also: &["ligus devices link", "ligus devices request", "ligus devices redeem", "ligus devices approve", "ligus devices list", "desktop: Settings > Profile > My devices > Add a computer"],
+        see_also: &["ligus devices link", "ligus devices request", "ligus devices redeem", "ligus devices approve", "ligus devices list", "ligus devices revoke", "desktop: Settings > Profile > My devices > Add a computer"],
         ..D
     },
     Cmd {
@@ -256,11 +259,11 @@ pub const COMMANDS: &[Cmd] = &[
                   member, so the desktop can offer to remove the duplicate. A box can't: it joins with `ligus admit`.",
         synopsis: &[
             "ligus devices request [--label NAME] [--new-device] [--copy] [--json]",
-            "ligus devices request --to ligusaddr1:… [--label NAME] [--wait 15m] [--new-device] [--json]",
+            "ligus devices request --to ligusaddr1:… [--label NAME] [--wait 15m] [--new-device] [--insecure-relay] [--json]",
             "ligus devices request --code K7Q-4MX [--relay URL] [--label NAME] [--wait 15m] [--new-device] [--json]",
         ],
         flags: &[
-            f("--label NAME", "ligus on <host name>", "the label your desktop shows"),
+            f("--label NAME", "ligus on Mac (Linux box, Windows PC): never the host name", "this computer's name: kept on your devices, and on the workspace's log only where you show your device names"),
             f("--new-device", "off (on when this data dir was connected)", "ask with a new device key"),
             f("--copy", "off", "copy the request to the clipboard instead of printing it"),
             f("--to ligusaddr1:…", "none (print the request to paste)", "send the request to the workspace's approval address (code match): it reaches your desktop's Inbox"),
@@ -303,6 +306,7 @@ pub const COMMANDS: &[Cmd] = &[
         synopsis: &["ligus devices link [--code] [--wait 10m] [--json]"],
         flags: &[
             f("--wait DUR", "10m (the code's life)", "how long to wait for the new device to type the code; 0 prints it and exits 4"),
+            f("--code", "off", "accepted for older scripts; changes nothing (the code is always shown)"),
             JSON,
         ],
         conn: true,
@@ -318,13 +322,48 @@ pub const COMMANDS: &[Cmd] = &[
         ..D
     },
     Cmd {
+        name: "devices revoke",
+        group: G_START,
+        summary: "revoke one of your devices in this workspace (your desktop finishes the others)",
+        purpose: "Revoke one of your devices (a lost phone, a computer you gave away) in this data dir's workspace: \
+                  every member stops accepting its events, and every box there cuts its pairings, push and sessions. It \
+                  takes your passkey, handed off to your desktop or phone (it waits up to --timeout; --no-wait exits 4 \
+                  with the hand-off to finish), or your recovery key (--recovery-words-file, in your own terminal). It \
+                  syncs before and after: members refuse the device once they have the revocation, so exit 7 means it \
+                  is written here but not on the relay yet (run `ligus sync`). A data dir holds one workspace, so the \
+                  device may still be active in your others: your desktop's My devices shows where, and Revoke \
+                  everywhere finishes it with one passkey per workspace. A revoked device keeps what it already read; \
+                  rotate the workspace key from the desktop to cut that too. --json prints one report whose result has \
+                  deviceId and workspaces[] ({workspace, state: revoked | alreadyRevoked | waiting}).",
+        synopsis: &["ligus devices revoke <device-id> [--timeout 10m | --no-wait | --recovery-words-file PATH] [--json]"],
+        flags: &[
+            f("--timeout DUR", "10m", "how long to wait for your desktop or phone to confirm with your passkey"),
+            f("--no-wait", "off", "hand off and exit 4; finish with `ligus handoff wait`, then run this again"),
+            f("--recovery-words-file PATH", "none", "confirm with your recovery key instead (owner-only file)"),
+            JSON,
+        ],
+        conn: true,
+        examples: &["ligus devices list --json", "ligus devices revoke 3c1e0f2a-...", "ligus devices revoke 3c1e0f2a-... --recovery-words-file ~/recovery.txt"],
+        exit: &[
+            (2, "no device id, or not a device id"),
+            (4, "your passkey is needed: confirm on your desktop or phone, or pass --recovery-words-file"),
+            (5, "not one of your devices in this workspace"),
+            (6, "refused: this computer itself, a box, or the workspace's rules"),
+            (7, "revoked here, not on the relay yet: run `ligus sync`"),
+        ],
+        see_also: &["ligus devices list", "ligus sync", "ligus handoff wait", "desktop: Settings > Profile > My devices > Revoke everywhere"],
+        ..D
+    },
+    Cmd {
         name: "devices rename",
         group: G_START,
-        summary: "give one of your devices (or this one) a name every member sees",
-        purpose: "Set the synced name of one of your devices in this workspace: this computer, or another device of \
-                  yours (from a computer that holds your account key; a linked computer renames only itself). Every \
-                  member's My devices and People show it. An empty name clears it. `ligus devices list --json` lists the \
-                  device ids.",
+        summary: "name one of your devices (or this one)",
+        purpose: "Name one of your devices in this workspace: this computer, or another device of yours (from a \
+                  computer that holds your account key; a linked computer renames only itself). The name is kept on \
+                  this computer, and goes on the workspace's log only where you show your device names (on while \
+                  you're the workspace's only person, off once anyone else is in it; the desktop's Settings > Profile > \
+                  Privacy switches it per workspace). Where it's off, other members see \"one of <you>'s devices\". An \
+                  empty name clears it. `ligus devices list --json` lists the device ids.",
         synopsis: &["ligus devices rename <device-id> <name> [--json]", "ligus devices rename this <name> [--json]"],
         flags: &[JSON],
         conn: true,
@@ -399,7 +438,7 @@ pub const COMMANDS: &[Cmd] = &[
         ],
         exit: &[
             (4, "no code given away from a terminal, or confirm the approving desktop (pass --approver-fingerprint or run at a terminal)"),
-            (6, "refused: already someone else's device, another workspace in this data dir, lockdown, revoked"),
+            (6, "refused: already someone else's device, another workspace in this data dir, Guarded mode, revoked"),
             (7, "the relay is unreachable, or the desktop's approval hasn't synced yet (retry within 30 minutes)"),
         ],
         see_also: &["ligus devices request", "ligus devices list", "ligus auth login"],
@@ -429,7 +468,7 @@ pub const COMMANDS: &[Cmd] = &[
         exit: &[
             (1, "declined on your desktop or phone (Not me), or cancelled here: nothing was written"),
             (4, "compare the fingerprint, or confirm with your passkey (no one did in time) or recovery key"),
-            (6, "refused: not yours to add, lockdown, already here"),
+            (6, "refused: not yours to add, Guarded mode, already here"),
             (7, "the relay is unreachable"),
         ],
         see_also: &["ligus devices request", "ligus recovery-key create", "desktop: Settings > Profile > My devices > Add a computer"],
@@ -488,9 +527,14 @@ pub const COMMANDS: &[Cmd] = &[
                   of done, notSetUp or attention, `detail` and an optional `action{id,label}`; `cleanup[]`). `ligus setup <flow> \
                   --help` shows a flow's flags. Every flow checks first, writes only when every check passed, is safe \
                   to run again, and stops with exit 4 at a step only a person can do. `ligus help setup` is the guide.",
-        synopsis: &["ligus setup [--json]", "ligus setup <flow> [flags] [--no-wait | --timeout 10m] [--recovery-words-file PATH] [--json] [--dry-run]"],
+        synopsis: &[
+            "ligus setup [--json]",
+            "ligus setup <flow> [flags] [--no-wait | --timeout 10m] [--recovery-words-file PATH] [--json] [--dry-run]",
+            "ligus setup --apply                 (the earlier spelling of ligus setup runtimes --apply)",
+        ],
         flags: &[
             JSON,
+            f("--dry-run", "off", "with a flow: check and validate, and write nothing"),
             f("--apply", "off", "the earlier `ligus setup --apply`: now `ligus setup runtimes --apply`"),
             f("--timeout DURATION", "10m", "how long a step that needs your passkey waits for your desktop or phone to confirm it"),
             f("--no-wait", "off", "send a step that needs your passkey to your desktop or phone and exit 4 (finish with ligus handoff wait)"),
@@ -541,16 +585,20 @@ pub const COMMANDS: &[Cmd] = &[
                   workspace the agent needs your passkey, and a new workspace runtime one more (passkey 1 of 2, \
                   2 of 2), each confirmed on your desktop or phone. A failure after the runtime was defined removes it \
                   again. --harness H and --gateway G still work (they mean --source).",
-        synopsis: &["ligus setup agent --name NAME [--source S] [--model M] [--runs-on here|HOST] [--endpoint URL] [--local-servers] [--test-turn] [--no-wait | --timeout 10m] [--recovery-words-file PATH] [--json] [--dry-run]"],
+        synopsis: &[
+            "ligus setup agent --name NAME [--source S] [--model M] [--runs-on here|HOST] [--endpoint URL] [--local-servers] [--test-turn]",
+            "                  [--no-wait | --timeout 10m] [--recovery-words-file PATH] [--json] [--dry-run]",
+            "ligus setup agent --agent NAME|ID [--model M] [--runs-on here|HOST] [--no-wait | --timeout 10m] [--json] [--dry-run]",
+        ],
         flags: &[
             f("--name NAME", "required", "the agent's @name"),
             f("--agent NAME|ID", "none", "change this existing agent instead (with --model and --runs-on; ligus agents set says more)"),
             f("--source S", "the best one found", "what answers: claude-code, codex, copilot, antigravity, aider, pi, gateway:NAME (a gateway a host offers), provider:NAME (a hosted API a host holds the key for), or local (a model server)"),
             f("--model M", "the CLI's default; a gateway's first model", "the model (required for a gateway, a hosted API or local)"),
-            f("--runs-on here|HOST", "this device for a CLI; the one host offering a gateway or key", "where turns run: here, or a host's id or name (ligus hosts)"),
+            f("--runs-on here|HOST", "this device for a CLI; the one host offering a gateway or key", "where turns run: here, or a host's id or name (ligus hosts). agy is refused on macOS and on a Landlock-only Linux host: pick a Linux host with bubblewrap"),
             f("--endpoint URL", "http://localhost:11434", "local only: the model server (https://, or http:// on this machine)"),
             f("--test-turn", "off", "send one short test message and check the reply (on this device only)"),
-            f("--local-servers", "off", "let the agent run local servers (agy's helper server; Linux with bubblewrap; not available on macOS yet; the Owner's)"),
+            f("--local-servers", "off", "let the agent run local servers (agy's helper server; Linux with bubblewrap only; the Owner's)"),
             f("--timeout DURATION", "10m", "how long a step that needs your passkey waits for your desktop or phone (Confirm on your desktop or phone: …, with a code)"),
             f("--no-wait", "off", "send that step to your desktop or phone and exit 4; finish with ligus handoff wait, then run this again"),
             f("--recovery-words-file PATH", "none", "your recovery key's 24 words (an owner-only file): your presence when the workspace's rules need your passkey, instead of your desktop or phone"),
@@ -582,7 +630,7 @@ pub const COMMANDS: &[Cmd] = &[
                   one write to <data dir>/mcp-servers.toml (owner-only; ligus worker and serve read it with \
                   LIGUS_MCP_CONFIG). A bearer token goes to this device's secret store only. Which agents may reach it \
                   is kept on this device (mcp-reach.json), never in a file a commit could change. Refused during \
-                  workspace lockdown unless the lockdown allows the server.",
+                  Guarded mode unless Guarded mode allows the server.",
         synopsis: &["ligus setup tool --id ID (--command \"PROG ARGS\" | --kind url --url URL [--token - | @FILE]) [--reach all|AGENT,...] [--json] [--dry-run]"],
         flags: &[
             f("--id ID", "required", "the server's id: lowercase letters, digits and -"),
@@ -599,7 +647,7 @@ pub const COMMANDS: &[Cmd] = &[
             "ligus setup tool --id notes --command \"npx -y @modelcontextprotocol/server-filesystem ~/notes\" --reach builder",
             "ligus setup tool --id linear --kind url --url https://mcp.linear.app/mcp --token @./linear-token",
         ],
-        exit: &[(2, "an invalid flag, a token-looking argument or URL"), (3, "no agent sandbox on this host"), (6, "your role, or the workspace lockdown"), (7, "the server didn't answer")],
+        exit: &[(2, "an invalid flag, a token-looking argument or URL"), (3, "no agent sandbox on this host"), (6, "your role, or Guarded mode"), (7, "the server didn't answer")],
         see_also: &["ligus setup", "ligus help env", "ligus doctor --sandbox"],
         ..D
     },
@@ -689,7 +737,7 @@ pub const COMMANDS: &[Cmd] = &[
                   as a Contributor), and list the invites this workspace issued and which were accepted. The CLI never \
                   creates an invite: the code carries the workspace key, so it is made and shown on the desktop \
                   (People > Invite someone). Exit 4 says so.",
-        synopsis: &["ligus setup invite [--json]"],
+        synopsis: &["ligus setup invite [--json] [--dry-run]"],
         flags: &[JSON, DRY_RUN],
         examples: &["ligus setup invite", "ligus setup invite --json | jq '.checks[] | select(.id == \"invite.track\")'"],
         exit: &[(3, "no relay yet"), (4, "create the invite on the desktop"), (6, "inviting needs an Admin")],
@@ -701,7 +749,7 @@ pub const COMMANDS: &[Cmd] = &[
         group: G_START,
         summary: "check a relay (community or your own, https only) and switch this device to it",
         purpose: "Check the relay (one request: reachable, access token accepted, or nothing stored for this workspace \
-                  yet), switch this device's config.toml to it (written to a temp file and renamed; the token goes to \
+                  yet), switch this device's saved connection (workspaces.json) to it (written to a temp file and renamed; the token goes to \
                   the secret store), and check again. Plain http is refused except for a relay on this machine \
                   (localhost, 127.0.0.0/8, ::1). Every member's devices must use the same relay.",
         synopsis: &["ligus setup relay [--kind community | --kind own --url URL] [--token - | @FILE] [--json] [--dry-run]"],
@@ -946,7 +994,9 @@ pub const COMMANDS: &[Cmd] = &[
         purpose: "Agents' decision cards from this person's own CLI device. Every answer needs your yes at the \
                   terminal (/dev/tty): without one it exits 4, so an agent running as you can't settle a card by \
                   accident. A grant (Allow once / Deny) needs your passkey, which the CLI can't ask for: answer it in \
-                  the desktop app or on your phone (exit 4). Prompts from `ligus hook permission` are never answered \
+                  the desktop app or on your phone (exit 4). An access card (an agent asking for a site, a network \
+                  preset or web search) is listed here but answered only in the app or on the phone (exit 4); see \
+                  `ligus access` for the access already given. Prompts from `ligus hook permission` are never answered \
                   here (exit 6).",
         synopsis: &[
             "ligus asks [list] [--chat ID] [--mine] [--json]",
@@ -963,8 +1013,72 @@ pub const COMMANDS: &[Cmd] = &[
         ],
         conn: true,
         examples: &["ligus asks list --mine", "ligus asks answer 0b7e2f8a-… --option 1"],
-        exit: &[(4, "no yes at the terminal, or a grant (needs your passkey)"), (5, "no such question"), (6, "not yours to answer, an outside prompt, or refused by the workspace rules")],
-        see_also: &["ligus asks list", "ligus asks answer", "ligus hook"],
+        exit: &[(4, "no yes at the terminal, a grant (needs your passkey), or an access card"), (5, "no such question"), (6, "not yours to answer, an outside prompt, or refused by the workspace rules")],
+        see_also: &["ligus asks list", "ligus asks answer", "ligus access", "ligus hook"],
+        ..D
+    },
+    Cmd {
+        name: "access",
+        group: G_CHAT,
+        summary: "access agents were given on access cards: list it, revoke it, drop it here",
+        purpose: "When an agent's sandbox blocks something it needs, it can ask the person who started its turn for one \
+                  narrow grant (an exact public site, a network preset, web search, read-only GitHub) on an access card. \
+                  The person allows it for that turn or for the chat (7 days at most, only that agent's turns they start, \
+                  on the machine that runs it), in the desktop app or on the phone; never from this CLI. This command \
+                  lists the grants you gave and the ones this device applies, and takes them back: `revoke` is your \
+                  signed answer (every host stops at once; only the person who allowed it), `drop` stops it on this \
+                  device only and writes nothing. Both need your yes at the terminal (/dev/tty): without one they exit \
+                  4. A headless host applies grants from people other than its own person only with \
+                  LIGUS_ACCESS_GRANTS=accept.",
+        synopsis: &["ligus access [list] [--chat ID] [--json]", "ligus access revoke <grant-id> [--json]", "ligus access drop <grant-id> [--json]"],
+        flags: &[f("--chat ID", "every chat", "only this chat"), JSON],
+        env: &["LIGUS_ACCESS_GRANTS"],
+        conn: true,
+        examples: &["ligus access list --json", "ligus access revoke 0b7e2f8a-…", "ligus access drop 0b7e2f8a-…"],
+        exit: &[(4, "no yes at the terminal"), (5, "no such grant"), (6, "not yours to revoke, or not held on this device")],
+        see_also: &["ligus access list", "ligus access revoke", "ligus access drop", "ligus asks"],
+        ..D
+    },
+    Cmd {
+        name: "access list",
+        group: G_CHAT,
+        summary: "the access you gave agents, and what this device applies",
+        purpose: "List access-card grants: the agent, the chat, what it may reach, for this turn or this chat, who allowed \
+                  it, when it lapses, and whether it is still in force (or why not: revoked, dropped, expired, a lockdown \
+                  or Guarded mode).",
+        synopsis: &["ligus access [list] [--chat ID] [--json]"],
+        flags: &[f("--chat ID", "every chat", "only this chat"), JSON],
+        conn: true,
+        examples: &["ligus access list", "ligus access list --chat 6f1c2a9b-… --json"],
+        see_also: &["ligus access revoke", "ligus access drop"],
+        ..D
+    },
+    Cmd {
+        name: "access revoke",
+        group: G_CHAT,
+        summary: "take back access you gave, everywhere",
+        purpose: "Revoke an access grant you allowed: a signed answer every host acts on at once (the next connection is \
+                  refused and open ones close). Only the person who allowed it can. Asks for your yes on /dev/tty.",
+        synopsis: &["ligus access revoke <grant-id> [--json]"],
+        flags: &[JSON],
+        conn: true,
+        examples: &["ligus access revoke 0b7e2f8a-…"],
+        exit: &[(4, "no yes at the terminal"), (5, "no such grant"), (6, "you didn't allow it")],
+        see_also: &["ligus access drop"],
+        ..D
+    },
+    Cmd {
+        name: "access drop",
+        group: G_CHAT,
+        summary: "stop applying a grant on this device",
+        purpose: "Stop applying an access grant this device holds (it runs the agent), whoever allowed it. Nothing is \
+                  written; the grant never applies here again. Asks for your yes on /dev/tty.",
+        synopsis: &["ligus access drop <grant-id> [--json]"],
+        flags: &[JSON],
+        conn: true,
+        examples: &["ligus access drop 0b7e2f8a-…"],
+        exit: &[(4, "no yes at the terminal"), (5, "no such grant"), (6, "not held on this device")],
+        see_also: &["ligus access revoke"],
         ..D
     },
     Cmd {
@@ -1113,16 +1227,17 @@ pub const COMMANDS: &[Cmd] = &[
         name: "add-runtime",
         group: G_AGENTS,
         summary: "define (or replace by id) a workspace runtime",
-        purpose: "Define a workspace-owned runtime. <provider> is anthropic, openai, openrouter, ollama, custom (any \
-                  OpenAI-compatible server), claude-code, codex, antigravity (agy) or copilot. Credential: \
-                  --secret-ref NAME: each host that runs it sets LIGUS_WS_SECRET_<NAME> (or a file in \
-                  LIGUS_WS_SECRET_DIR) and declares NAME for the workspace in its host.toml (ligus help \
-                  hosts); without it the runtime is keyless. Keys are never stored in the workspace: \
-                  --secret is a usage error. Share with `ligus sync`.",
+        purpose: "Define a workspace-owned runtime (the lower-level step under `ligus setup agent`, which picks or \
+                  defines one for you). <provider> is anthropic, openai, openrouter, ollama, custom (any \
+                  OpenAI-compatible server), claude-code, codex, antigravity (agy) or copilot. A runtime that needs a \
+                  key names it with --secret-ref NAME, and the key itself stays on each host that runs the runtime: \
+                  `ligus secrets set NAME -` there keeps it in that host's secret store and declares NAME for the \
+                  workspace in its host.toml (ligus help hosts). Without --secret-ref the runtime is keyless. Keys \
+                  are never stored in the workspace, so --secret is refused (exit 2). Share with `ligus sync`.",
         synopsis: &["ligus add-runtime <id> <name> <provider> <model> [--endpoint URL] [--secret-ref NAME] [--dry-run]"],
         flags: &[
             f("--endpoint URL", "the provider's default", "model endpoint (custom, ollama, a gateway)"),
-            f("--secret-ref NAME", "none", "hosts read the key from LIGUS_WS_SECRET_<NAME>; keys are never stored in the workspace"),
+            f("--secret-ref NAME", "none", "the name of the key each host keeps (ligus secrets set NAME -); keys are never stored in the workspace"),
             DRY_RUN,
         ],
         conn: true,
@@ -1153,7 +1268,11 @@ pub const COMMANDS: &[Cmd] = &[
         summary: "list the workspace's agents",
         purpose: "List the workspace agents: name, runtime, host (an agent with no host is answered by its owner's \
                   device) and whether it may run local servers.",
-        synopsis: &["ligus agents [--json]", "ligus agents set <agent> --local-servers on|off [--json]"],
+        synopsis: &[
+            "ligus agents [--json]",
+            "ligus agents set <agent> [--model M] [--runs-on here|HOST] [--no-wait | --timeout 10m] [--dry-run] [--json]",
+            "ligus agents set <agent> --local-servers on|off [--json]",
+        ],
         flags: &[JSON],
         conn: true,
         exit: &[(2, "unknown subcommand")],
@@ -1190,7 +1309,7 @@ pub const COMMANDS: &[Cmd] = &[
         ],
         flags: &[
             f("--model M", "unchanged", "the model, from what the agent's source lists where it runs"),
-            f("--runs-on here|HOST", "unchanged", "where turns run: here (your own devices), or a host's id or name that offers its source"),
+            f("--runs-on here|HOST", "unchanged", "where turns run: here (your own devices), or a host's id or name that offers its source. agy is refused on macOS and on a Landlock-only Linux host: pick a Linux host with bubblewrap"),
             f("--timeout DURATION", "10m", "how long a step that needs your passkey waits for your desktop or phone"),
             f("--no-wait", "off", "send that step to your desktop or phone and exit 4; finish with ligus handoff wait, then run this again"),
             f("--recovery-words-file PATH", "none", "your recovery key's 24 words (an owner-only file) as your passkey"),
@@ -1216,9 +1335,9 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         name: "workspace",
         group: G_AGENTS,
-        summary: "the workspace's rules: see them, or switch to rules 4",
+        summary: "the workspace's rules: see them, or switch to the newest (rules 6)",
         purpose: "Commands about the workspace as a whole. `ligus workspace rules` shows its rules version and, below \
-                  rules 4, what the switch changes and the readiness list.",
+                  the newest rules (6), what the switch changes and the readiness list.",
         synopsis: &["ligus workspace rules [upgrade] [--dry-run] [--json]"],
         flags: &[JSON],
         conn: true,
@@ -1229,17 +1348,22 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         name: "workspace rules",
         group: G_AGENTS,
-        summary: "show the rules version and readiness; upgrade an existing workspace to rules 4",
-        purpose: "Shows the workspace's rules version. Below rules 4 it lists what the switch changes and the readiness \
-                  list: devices whose signed beat reports a build below 0.5, by name and build (\"lt on zaz-mbp (Ana) is \
-                  on 0.4.1\": they go read-only on this workspace until they're updated), devices that haven't said \
-                  which build they run, agents whose placement wouldn't resolve, host records not signed by their own \
-                  device, members with no account, and model server addresses kept on the workspace (they keep \
-                  working; rules 4 refuses new or changed ones). The list informs: the Owner can switch anyway. \
-                  `upgrade` switches: the workspace's Owner only, with one passkey (handed off to your desktop or phone; \
-                  exit 4 with --no-wait, finish with ligus handoff wait, then run this again), and there is no going \
-                  back. --dry-run prints the readiness list and writes nothing. New workspaces start on rules 4. Share \
-                  with `ligus sync`.",
+        summary: "show the rules version and readiness; upgrade an existing workspace to the newest rules (6)",
+        purpose: "Shows the workspace's rules version. Below the newest rules (6) it lists what the switch changes and \
+                  the readiness list: devices whose signed beat reports a build that doesn't enforce rules 6 (before \
+                  0.10), by name and build (\"lt on zaz-mbp (Ana) is on 0.5.0\": they go read-only on this workspace \
+                  until they're updated), and devices that haven't said which build they run. Below rules 4 it also \
+                  lists agents whose placement wouldn't resolve, host records not signed by their own device, members \
+                  with no account, and model server addresses kept on the workspace (they keep working; rules 4 refuses \
+                  new or changed ones). Rules 5 adds one check: a reply as a chat's Ligus comes only from the devices \
+                  of the person who started the chat. Rules 6 holds passkey removal to the member ranks (an Admin \
+                  removes only those of members below them, nobody the founder's), bounds a chat's open questions and \
+                  a dearth mode's protected paths, and refuses every invisible or direction-changing character in file \
+                  names and memory titles. The list informs: the Owner can switch anyway. `upgrade` \
+                  switches straight to the newest rules: the workspace's Owner only, with one passkey (handed off to \
+                  your desktop or phone; exit 4 with --no-wait, finish with ligus handoff wait, then run this again), \
+                  and there is no going back. --dry-run prints the readiness list and writes nothing. New workspaces \
+                  start on rules 6. Share with `ligus sync`.",
         synopsis: &["ligus workspace rules [--json]", "ligus workspace rules upgrade [--dry-run] [--no-wait | --timeout 10m] [--recovery-words-file PATH] [--json]"],
         flags: &[
             DRY_RUN,
@@ -1282,20 +1406,25 @@ pub const COMMANDS: &[Cmd] = &[
                   the host's own configuration: the coding CLIs it has, its model gateways, and what its \
                   host.toml declares; readiness and model lists come from the host's signed presence beat, \
                   never the shared log. Only a record its own device signed counts.\n\n\
-                  host.toml (in the data dir, never synced):\n\
-                  \x20 list_tools = false              # a person's computer: don't list its tools\n\
-                  \x20 [[local]]                       # a local model server; the URL stays here\n\
+                  host.toml is in the data dir and never synced. An example:\n\
+                  \x20 list_tools = false                 # a person's computer: don't list its tools\n\
+                  \x20\n\
+                  \x20 [[local]]                          # a local model server; the URL stays here\n\
                   \x20 name = \"ollama\"\n\
                   \x20 url = \"http://127.0.0.1:11434\"\n\
+                  \x20\n\
                   \x20 [workspaces.\"<workspace-id>\"]\n\
-                  \x20 secrets = [\"team-claude\"]      # the only secret names this host resolves there\n\
-                  \x20 [[workspaces.\"<workspace-id>\".providers]]\n\
+                  \x20 secrets = [\"team-claude\"]         # the only secret names this host resolves there\n\
+                  \x20\n\
+                  \x20 [[workspaces.\"<workspace-id>\".providers]]   # offer a hosted API on that secret\n\
                   \x20 name = \"team-claude\"\n\
-                  \x20 harness = \"anthropic\"          # anthropic | openAI | openRouter\n\
+                  \x20 harness = \"anthropic\"             # anthropic | openAI | openRouter\n\
                   \x20 secret = \"team-claude\"\n\n\
-                  A box or worker with no host.toml declares the LIGUS_WS_SECRET_* names it already has \
-                  for its workspace on first start. `ligus secrets set NAME -` keeps a value in this device's \
-                  secret store and declares it for you. Workers and boxes always list their tools.",
+                  `ligus secrets set NAME -` keeps a value in this device's secret store and adds NAME to \
+                  `secrets` for you; a providers entry is added by hand. A box or worker with no host.toml \
+                  declares the LIGUS_WS_SECRET_* names it already has for its workspace on first start. \
+                  `ligus status` shows the workspace id. A running serve or worker reads host.toml at start: \
+                  restart it after a change. Workers and boxes always list their tools.",
         synopsis: &["ligus hosts [--json]"],
         flags: &[JSON],
         conn: true,
@@ -1307,15 +1436,16 @@ pub const COMMANDS: &[Cmd] = &[
         name: "secrets",
         group: G_AGENTS,
         summary: "keep workspace secrets on this device: set, list, rm",
-        purpose: "Keep the secrets a workspace runtime or provider names (--secret-ref NAME) on this device, \
-                  and declare which workspace may use each one in host.toml, without exporting \
-                  LIGUS_WS_SECRET_<NAME> or editing the file by hand. A value lives in this device's secret store \
-                  (LIGUS_SECRET_BACKEND; one value per name) and is read from stdin only: a value on the command \
-                  line is refused, since it would land in shell history and ps. Values are never printed, in text, \
-                  JSON or errors. LIGUS_WS_SECRET_<NAME> (or a file in LIGUS_WS_SECRET_DIR), when set, wins over \
-                  the stored value. A running serve or worker reads host.toml at start: restart it after a change.",
+        purpose: "Keep on this device the keys that workspace runtimes and hosted providers name (--secret-ref \
+                  NAME), and declare in host.toml which workspace may use each one. Use it instead of exporting \
+                  LIGUS_WS_SECRET_<NAME> or editing host.toml by hand. Each value lives in this device's secret \
+                  store (LIGUS_SECRET_BACKEND; one value per name) and is read from stdin only: a value on the \
+                  command line is refused, since it would land in shell history and ps. Values are never printed, \
+                  in text, JSON or errors. When LIGUS_WS_SECRET_<NAME> (or a file in LIGUS_WS_SECRET_DIR) is set, it \
+                  wins over the stored value. A running serve or worker reads host.toml at start: restart it after \
+                  a change.",
         synopsis: &[
-            "ligus secrets set NAME - [--workspace ID] [--json]",
+            "ligus secrets set NAME [-] [--workspace ID] [--json]",
             "ligus secrets list [--workspace ID] [--json]",
             "ligus secrets rm NAME [--workspace ID] [--json]",
         ],
@@ -1341,13 +1471,13 @@ pub const COMMANDS: &[Cmd] = &[
                   is read, and if that was a real key, treat it as exposed and rotate it. An empty value is refused. \
                   Setting a name again replaces its value for every workspace on this device that declares it. \
                   NAME is 1-64 letters, digits, _ and - (it is the --secret-ref).",
-        synopsis: &["ligus secrets set NAME - [--workspace ID] [--json]"],
+        synopsis: &["ligus secrets set NAME [-] [--workspace ID] [--json]"],
         flags: &[f("--workspace ID", "this data dir's workspace (LIGUS_WORKSPACE)", "the workspace id to declare the name for (ligus status shows it)"), JSON],
         env: &["LIGUS_WORKSPACE", "LIGUS_WS_SECRET_<ref>"],
         examples: &[
             "ligus secrets set team-claude - < ~/anthropic.key",
             "op read op://dev/anthropic/key | ligus secrets set team-claude -",
-            "ligus secrets set team-claude --workspace 6f1c0c4e-0000-4000-8000-000000000000",
+            "ligus secrets set team-claude - --workspace 6f1c0c4e-0000-4000-8000-000000000000 < ~/anthropic.key",
         ],
         exit: &[(3, "this device's secret store can't be used (ligus doctor shows why)")],
         see_also: &["ligus secrets list", "ligus add-runtime", "ligus help hosts"],
@@ -1625,6 +1755,125 @@ pub const COMMANDS: &[Cmd] = &[
         ..D
     },
     Cmd {
+        name: "sandbox",
+        group: G_CHECK,
+        summary: "run your own agents without the sandbox on this box (off by default), or see if it's off",
+        purpose: "This box's \"Run my agents without the sandbox on this device\" switch. Off by default and never \
+                  synced. When its person turns it off, only their own agents, in turns only they started, run \
+                  without the sandbox, and only where the workspace's rule allows it (`ligus sandbox rule`: unset, \
+                  allowed in a one-person workspace and forbidden once it has a second person); a workspace with \
+                  other members also needs --shared-workspaces. Never on a host started with \
+                  LIGUS_REQUIRE_SANDBOX (the Kubernetes chart's default): `off` exits 6 there and a setting already \
+                  here is ignored. Another member's agent, and any turn \
+                  another member started (their message, a hand-off card, a workflow run), always stays sandboxed, \
+                  and so does every turn in Guarded mode or in a locked-down chat. What stays protected depends on \
+                  this host: with bubblewrap (and Seatbelt on macOS) Ligus's own data dir and token files stay out \
+                  of reach and everything else is open (files, network, listeners); on the Landlock tier and native \
+                  Windows nothing is confined, so it is refused while any workspace here has another member and is \
+                  one-off only (no --keep). The turn still gets the egress proxy's environment, but without \
+                  confinement that is cooperative, not enforced. The env allow-list, the worktree with edits as proposals, redaction and the shell rule stay on. Every \
+                  such reply says \"ran unsandboxed on <this box>\" to the people in its chat (reported by this box, \
+                  not a control).",
+        synopsis: &[
+            "ligus sandbox status [--json]",
+            "ligus sandbox off [--keep] [--shared-workspaces] --recovery-words-file PATH [--json]",
+            "ligus sandbox on [--json]",
+            "ligus sandbox rule allowed|forbidden [--recovery-words-file PATH] [--timeout 10m] [--json]",
+        ],
+        flags: &[JSON],
+        conn: true,
+        examples: &["ligus sandbox status", "ligus sandbox off --recovery-words-file ~/recovery.txt", "ligus sandbox on"],
+        see_also: &["ligus sandbox off", "ligus doctor --sandbox", "ligus help security"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox status",
+        group: G_CHECK,
+        summary: "whether this box's agents run without the sandbox, since when, and what stays protected",
+        purpose: "Print this host's sandbox tier, whether its person turned the sandbox off (since when, until a \
+                  restart or kept, whether also in shared workspaces), what this host still protects, and the \
+                  workspace's rule. Reads only; changes nothing.",
+        synopsis: &["ligus sandbox status [--json]"],
+        flags: &[JSON],
+        conn: true,
+        examples: &["ligus sandbox status --json"],
+        see_also: &["ligus sandbox off", "ligus sandbox on", "ligus doctor --sandbox"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox off",
+        group: G_CHECK,
+        summary: "turn the sandbox off for your own agents' turns on this box (your recovery key, in a terminal)",
+        purpose: "Turn this box's sandbox off for its person's own agents, in turns only they start. It prints what \
+                  that means on this host, then needs you at a terminal (never a script: it exits 4 without one) and \
+                  your presence: your recovery key (--recovery-words-file), checked against the one registered to \
+                  you in a workspace here. On a box (a service member) you must be an Admin or Owner of every \
+                  workspace on it you belong to, checked again at every turn. By default it lasts until this \
+                  box's `ligus serve` or `ligus worker` restarts; --keep keeps it off across restarts after a second \
+                  confirmation, and `ligus doctor` and the box's log say so at every start (not on the Landlock \
+                  tier or native Windows: one-off only there, since an unconfined turn could re-sign the setting). \
+                  --shared-workspaces covers workspaces with other members too, where their rule allows it. Refused \
+                  on a host started with LIGUS_REQUIRE_SANDBOX, and on a host that can't guard Ligus's own data \
+                  (Landlock tier, native Windows) while a workspace here has another member. A box is its own (service) member with no person, so the switch is for the person whose \
+                  key turned it off: their own agents, in turns only they started, in workspaces where they are still an \
+                  Admin or Owner. The setting is signed with a key \
+                  in this box's secret store: one edited by hand reads as tampered and the sandbox comes back on. \
+                  Agents can't ask for this.",
+        synopsis: &["ligus sandbox off [--keep] [--shared-workspaces] --recovery-words-file PATH [--json]"],
+        flags: &[
+            f("--keep", "off (until restart)", "keep it off across restarts (asks a second confirmation)"),
+            f("--shared-workspaces", "off", "also in workspaces with other members, where their Owner allows it"),
+            f("--recovery-words-file PATH", "none", "your recovery key: your presence on this box"),
+            JSON,
+        ],
+        conn: true,
+        examples: &["ligus sandbox off --recovery-words-file ~/recovery.txt", "ligus sandbox off --keep --shared-workspaces --recovery-words-file ~/recovery.txt"],
+        exit: &[
+            (4, "not at a terminal, or no presence given: run it yourself with --recovery-words-file"),
+            (
+                6,
+                "LIGUS_REQUIRE_SANDBOX is set; this host can't guard Ligus's data and a workspace here is shared (or --keep there); the key \
+                 isn't a current member's; or, on a box, that member isn't an Admin or Owner of every workspace here they belong to",
+            ),
+        ],
+        see_also: &["ligus sandbox on", "ligus sandbox status", "ligus help security"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox on",
+        group: G_CHECK,
+        summary: "turn the sandbox back on for every agent on this box",
+        purpose: "Turn the sandbox back on: every agent turn on this box runs sandboxed from its next turn. Needs \
+                  nothing (it only tightens). `ligus doctor --sandbox` then lists what changed outside Ligus while it \
+                  was off.",
+        synopsis: &["ligus sandbox on [--json]"],
+        flags: &[JSON],
+        examples: &["ligus sandbox on"],
+        see_also: &["ligus sandbox status", "ligus doctor --sandbox"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox rule",
+        group: G_CHECK,
+        summary: "the workspace Owner's rule: may members run their own agents without the sandbox",
+        purpose: "Set whether members may turn the sandbox off for their own turns on their own devices in this \
+                  workspace. Unset, it is allowed in a one-person workspace and forbidden once the workspace has a \
+                  second person; the Owner's value wins either way. The Owner's, with a passkey: a hand-off to your desktop or phone, \
+                  or your recovery key. forbidden keeps every turn here sandboxed on every device that knows it; a \
+                  set by a member who isn't the Owner counts for nothing.",
+        synopsis: &["ligus sandbox rule allowed|forbidden [--recovery-words-file PATH] [--timeout 10m] [--json]"],
+        flags: &[
+            f("--recovery-words-file PATH", "none", "your recovery key instead of the hand-off"),
+            f("--timeout DURATION", "10m", "how long to wait for your desktop or phone"),
+            JSON,
+        ],
+        conn: true,
+        examples: &["ligus sandbox rule forbidden"],
+        exit: &[(4, "no one confirmed it on your desktop or phone in time"), (6, "only the workspace Owner sets it")],
+        see_also: &["ligus sandbox", "ligus handoff"],
+        ..D
+    },
+    Cmd {
         name: "handoff",
         group: G_START,
         summary: "steps that wait for your passkey on your desktop or phone (the passkey hand-off)",
@@ -1738,10 +1987,9 @@ pub const COMMANDS: &[Cmd] = &[
         examples: &["ligus approvals approve 3f2a…c9 --recovery-words-file ~/.ligus-words"],
         exit: &[
             (2, "--code with a value: the code exists only once the request is opened (type it, or --code -)"),
-            (4, "no terminal and no --code -, or no --recovery-words-file: a person's step"),
+            (4, "a person's step: no terminal and no --code -, no --recovery-words-file, or the request is contested (end it with --end)"),
             (5, "no live request with that rid"),
-            (4, "the request is contested: end it with --end"),
-            (6, "refused: another approver is checking it, not an Admin (box), a phone (use the desktop), lockdown"),
+            (6, "refused: another approver is checking it, not an Admin (box), a phone (use the desktop), Guarded mode"),
             (7, "the relay is unreachable, or the requesting device didn't answer"),
         ],
         see_also: &["ligus approvals list", "ligus admit issue", "ligus devices approve"],
@@ -1759,7 +2007,7 @@ pub const COMMANDS: &[Cmd] = &[
             "ligus admit request [--label NAME]",
             "ligus admit request --to ligusaddr1:… [--label NAME] [--wait 15m] [--json]",
             "ligus admit redeem <ligusadmit1:code> | - | --file PATH",
-            "ligus admit issue --recovery-words-file PATH [--ttl DUR] [--request ligusjoin1:…] [--out PATH]",
+            "ligus admit issue [--timeout 10m | --recovery-words-file PATH] [--ttl DUR] [--request ligusjoin1:…] [--out PATH]",
             "ligus admit close",
         ],
         flags: &[
@@ -1800,7 +2048,7 @@ pub const COMMANDS: &[Cmd] = &[
                   screen shows it. Without a terminal the box accepts only after checking the approval on the real \
                   workspace log (signed by an Admin's device, with a passkey), then keeps the admission like `ligus admit \
                   redeem`. The paste text is printed straight away for an older desktop.",
-        synopsis: &["ligus admit request [--label NAME]", "ligus admit request --to ligusaddr1:… [--label NAME] [--wait 15m] [--json]"],
+        synopsis: &["ligus admit request [--label NAME]", "ligus admit request --to ligusaddr1:… [--label NAME] [--wait 15m] [--insecure-relay] [--json]"],
         flags: &[
             f("--label NAME", "LIGUS_SERVE_LABEL, else the host name, else \"box\"", "the label in the request"),
             f("--to ligusaddr1:…", "none (print the request to paste)", "send the request to the approval address (an Admin prints it: ligus admit address)"),
@@ -2010,7 +2258,7 @@ pub const COMMANDS: &[Cmd] = &[
         synopsis: &[
             "ligus phones [list] [--json]",
             "ligus phones revoke <pid|name> [--keep-token] [--token-file PATH]",
-            "ligus phones certify <ligusphone1:code> | --code-file PATH  --recovery-words-file PATH --fingerprint F",
+            "ligus phones certify <ligusphone1:code> | --code-file PATH [--timeout 10m | --recovery-words-file PATH] [--fingerprint F]",
         ],
         flags: &[JSON],
         examples: &["ligus phones", "ligus phones revoke \"Ana's iPhone\""],
@@ -2060,7 +2308,7 @@ pub const COMMANDS: &[Cmd] = &[
                   recovery key. The fingerprint is required: --fingerprint, or at a terminal it shows the \
                   fingerprint and asks; with neither (stdin not a terminal) it refuses. Never from a box. Sync to \
                   publish, then tap Retry on the phone.",
-        synopsis: &["ligus phones certify <ligusphone1:code> | --code-file PATH  [--timeout 10m | --recovery-words-file PATH] [--fingerprint XXXX-XXXX-XXXX-XXXX-XXXX]"],
+        synopsis: &["ligus phones certify <ligusphone1:code> | --code-file PATH [--timeout 10m | --recovery-words-file PATH] [--fingerprint XXXX-XXXX-XXXX-XXXX-XXXX]"],
         flags: &[
             f("--code-file PATH", "none", "read the phone's code from a file"),
             f("--timeout DURATION", "10m", "how long to wait for your desktop or phone to confirm it with your passkey (the hand-off; Ctrl-C cancels)"),
@@ -2082,14 +2330,17 @@ pub const COMMANDS: &[Cmd] = &[
                   only in this host's confirmed checkout.",
         synopsis: &[
             "ligus repos [list] [--json]",
+            "ligus repos <command> … [--label NAME]       (this host's label in the messages it writes)",
             "ligus repos add <remote|canonical|path> [--name N] [--kind K] [--branch B]",
             "ligus repos remove <repo> | rename <repo> <name> [--branch B]",
             "ligus repos bind|confirm <repo> <path> | unbind <repo> [path] | takeover <path>",
             "ligus repos scan | roots [add|remove <path>]",
-            "ligus repos alias [<ssh-host> <host> | <ssh-host> --remove]",
+            "ligus repos alias [<ssh-host> <host>] | alias <ssh-host> --remove",
             "ligus repos aliases | repo-alias <repo> [names…] | host-alias <alias> <host> | <alias> --remove",
             "ligus repos accept <alias> [--revoke]",
             "ligus repos chat <chat-id> <repo|none> [--branch B] | coverage on|off|default",
+            "ligus repos sync-fork <repo|checkout|path> [--dry-run] [--json]",
+            "ligus repos sync-fork <repo|checkout|path> --every 1d|off [--json]",
         ],
         flags: &[f("--label NAME", "LIGUS_HOST_LABEL, else $HOSTNAME, else \"this host\"", "this host's label in messages"), JSON],
         env: &["LIGUS_HOST_LABEL", "HOSTNAME", "LIGUS_REPOS_DIR"],
@@ -2283,6 +2534,36 @@ pub const COMMANDS: &[Cmd] = &[
         ..D
     },
     Cmd {
+        name: "repos sync-fork",
+        group: G_REPOS,
+        summary: "Sync my fork: fast-forward your fork's default branch on the code host to upstream's",
+        purpose: "For a fork checkout (origin is your fork, upstream the parent project), bring the fork's own \
+                  default branch on the code host (origin/<default>) up to upstream's (upstream/<default>), as \
+                  GitHub's Sync fork does, with this host's code-host connection (ligus forge). It only ever \
+                  fast-forwards: when your fork's branch has commits upstream doesn't, nothing changes and it exits 4 \
+                  (diverged: a person merges or rebases by hand); a fork that is only ahead needs nothing. It pushes \
+                  only to origin, never to the parent project, and refuses when an origin push URL points there. This \
+                  checkout's own branches don't move (the phone's Pull latest does that). --every sets a schedule that \
+                  the ligus serve on this data dir runs (12h, 1d, 7d, at most 30d; off removes it); the first run is \
+                  due at once. The phone and the desktop have the same action.",
+        synopsis: &["ligus repos sync-fork <repo|checkout|path> [--dry-run] [--json]", "ligus repos sync-fork <repo|checkout|path> --every 1d|off [--json]"],
+        flags: &[
+            f("--dry-run", "off", "fetch and say what it would do; push nothing"),
+            f("--every 1d|off", "none (no schedule)", "run it on a schedule from ligus serve on this data dir: 12h, 1d, 7d (at most 30d), or off"),
+            JSON,
+        ],
+        env: &["LIGUS_REPOS_DIR"],
+        conn: true,
+        examples: &["ligus repos sync-fork pipelines", "ligus repos sync-fork ~/src/pipelines --dry-run --json", "ligus repos sync-fork pipelines --every 1d"],
+        exit: &[
+            (4, "your fork's branch diverged from upstream's: nothing was changed (never forced)"),
+            (5, "no such repository or checkout here, the checkout isn't a fork, or a remote lacks the branch"),
+            (7, "fetching from the code host failed (network or sign-in)"),
+        ],
+        see_also: &["ligus help repos", "ligus forge test", "docs: Serve repos > Forks"],
+        ..D
+    },
+    Cmd {
         name: "repos chat",
         group: G_REPOS,
         summary: "set a chat's repository",
@@ -2313,7 +2594,7 @@ pub const COMMANDS: &[Cmd] = &[
                   scratch root for a chat to work in, with the chat's branch, proposals, approvals and the sandbox as \
                   for any checkout. Unkept ones are removed after a quiet spell. The other repository commands are \
                   `ligus repos`.",
-        synopsis: &["ligus repo scratch [--chat CHAT-ID] [--name N] [--workspace] [--json]", "ligus repo keep <scratch> [--to PATH] [--name N] [--json]"],
+        synopsis: &["ligus repo scratch [--chat CHAT-ID] [--name N] [--workspace] [--label NAME] [--json]", "ligus repo keep <scratch> [--to PATH] [--name N] [--json]"],
         flags: &[f("--label NAME", "LIGUS_HOST_LABEL, else $HOSTNAME, else \"this host\"", "this host's label in messages"), JSON],
         env: &["LIGUS_HOST_LABEL", "HOSTNAME", "LIGUS_SCRATCH_DIR", "LIGUS_REPOS_DIR"],
         conn: true,
@@ -2334,7 +2615,7 @@ pub const COMMANDS: &[Cmd] = &[
                   directly under the scratch root, not a symlink. Its chats are left with no repository; their proposals \
                   and diffs stay.",
         synopsis: &[
-            "ligus repo scratch [--chat CHAT-ID] [--name N] [--workspace] [--json]",
+            "ligus repo scratch [--chat CHAT-ID] [--name N] [--workspace] [--label NAME] [--json]",
             "ligus repo scratch --list [--json] | --remove <scratch> | --sweep [--json]",
             "ligus repo scratch --set-root PATH | --reset-root | --cleanup-days N",
         ],
@@ -2713,10 +2994,21 @@ pub const COMMANDS: &[Cmd] = &[
                   narrows it to those checks; a preflight flag (--require-confined, --expect-tier, --turn-test) \
                   narrows it to the sandbox and makes it exit non-zero, for init containers and CI. With --json it \
                   prints one ligus.checks.v1 document (ligus help checks). --sandbox adds what an agent turn may \
-                  read and write here (when the checks pass).",
+                  read and write here (when the checks pass), and, when this host's person turned the sandbox off \
+                  (`ligus sandbox off`), which login items, autostart and user services, shell start-up files and \
+                  programs on PATH changed while it was off (best effort). The sandbox checks also say whether that \
+                  switch is on, and on Windows whether WSL2 is there, with the exact steps to run local agents in \
+                  WSL2 with bubblewrap. On Linux, when AppArmor's user-namespace restriction \
+                  (Ubuntu 24.04) keeps bubblewrap out, check sandbox.apparmor prints the fix ready to paste: an \
+                  AppArmor profile for the bwrap binary only (its real path) that grants userns, written to \
+                  /etc/apparmor.d/bwrap and loaded with sudo apparmor_parser -r (or just the load, when a bwrap \
+                  profile is there but not loaded); then restart Ligus. The bubblewrap tier gives each turn its own \
+                  network namespace, so \"May run local servers\" works; the Landlock tier refuses local servers. \
+                  Ligus only reads /proc/sys/kernel/apparmor_restrict_unprivileged_userns and /etc/apparmor.d: it \
+                  never changes AppArmor or runs sudo.",
         synopsis: &[
             "ligus doctor [--json]",
-            "ligus doctor [--require-confined] [--expect-tier TIER] [--turn-test] [--json]",
+            "ligus doctor [--require-confined] [--expect-tier TIER] [--turn-test] [--legacy-exit-codes] [--json]",
             "ligus doctor --sandbox [--runtime NAME] [--agent AGENT-ID] [--json]",
             "ligus doctor --gateways [--gateway NAME] [--model ID] [--json]",
         ],
@@ -2919,11 +3211,11 @@ pub const ENV: &[(&str, &[EnvVar])] = &[
     (
         "Data dir, connection and secrets",
         &[
-            e("LIGUS_DATA_DIR", "~/.ligus (./ligus-data without HOME)", "this device's data dir: identity, keys, ligus.db, config.toml, serve and tunnel state"),
-            e("LIGUS_RELAY_URL", "config.toml", "relay base URL"),
+            e("LIGUS_DATA_DIR", "~/.ligus (./ligus-data without HOME)", "this device's data dir: identity, keys, ligus.db, workspaces.json, serve and tunnel state"),
+            e("LIGUS_RELAY_URL", "workspaces.json", "relay base URL"),
             e("LIGUS_RELAY_ACCESS_TOKEN", "secret store, or a langstroth-auth session", "relay access token"),
             e("LIGUS_RELAY_ACCESS_TOKEN_FILE", "unset", "a file holding LIGUS_RELAY_ACCESS_TOKEN (not both)"),
-            e("LIGUS_WORKSPACE", "config.toml, else \"default\"", "relay room / workspace"),
+            e("LIGUS_WORKSPACE", "workspaces.json, else \"default\"", "relay room / workspace"),
             e("LIGUS_WORKSPACE_KEY", "secret store", "end-to-end workspace key"),
             e("LIGUS_WORKSPACE_KEY_FILE", "unset", "a file holding LIGUS_WORKSPACE_KEY (not both)"),
             e("LIGUS_SECRET_BACKEND", "the OS store", "where secrets live: keychain, secret-service, systemd-creds, k8s or file"),
@@ -2964,6 +3256,7 @@ pub const ENV: &[(&str, &[EnvVar])] = &[
             e("LIGUS_REPOS_DIR", "<data dir>/repos", "checkouts agents and the phone may bind and clone into"),
             e("LIGUS_SCRATCH_DIR", "<data dir>/scratch", "where this host creates scratch repositories (ligus repo scratch)"),
             e("LIGUS_SCRATCH_SWEEP_SECS", "3600", "how often ligus serve runs the scratch cleanup (at least 30)"),
+            e("LIGUS_FORK_SYNC_TICK_SECS", "600", "how often ligus serve checks the Sync my fork schedules (at least 5)"),
             e("LIGUS_REPOS_MAX_CLONE_MB", "2048", "clone size cap"),
             e("LIGUS_REPOS_CLONE_TIMEOUT_SECS", "900", "clone and fetch timeout"),
             e("LIGUS_AUTH_ADMIN_URL", "unset", "langstroth-auth admin API, to revoke a phone's sign-in (with the two below)"),
@@ -3004,7 +3297,9 @@ pub const ENV: &[(&str, &[EnvVar])] = &[
             e("LIGUS_SANDBOX_READ_ALLOW", "unset", "paths under ~ agents may read after all (comma-separated)"),
             e("LIGUS_SANDBOX_WRITE_ALLOW", "unset", "extra paths agents may write (comma-separated)"),
             e("LIGUS_SANDBOX_EGRESS_ALLOW", "unset", "host[:port] agents may reach through the egress proxy"),
-            e("LIGUS_SANDBOX_EGRESS_PRESETS", "unset", "package-registries, claude-connectors"),
+            e("LIGUS_SANDBOX_EGRESS_PRESETS", "unset", "github (read-only GitHub), package-registries (npm, crates.io, PyPI and GitHub), claude-connectors"),
+            e("LIGUS_SANDBOX_GITHUB_LOGIN", "unset (off)", "1: turns a workspace Owner starts use this box's GitHub login (Code hosts, else gh auth login) for gh and git push; the egress proxy adds the token on github.com, api.github.com and uploads.github.com, agents never see it; ignored under Guarded mode or a lockdown"),
+            e("LIGUS_ACCESS_GRANTS", "unset (off)", "accept: this box applies access-card grants from people using its agents who aren't its own person (sites, the github and package-registries presets; never the shell, a path or a credential)"),
             e("LIGUS_SANDBOX_UNIX_SOCKETS", "unset", "Linux: allow lets agents create unix sockets"),
             e("LIGUS_CLI_HOME", "per-turn", "shared lets CLI agents write their real config dirs"),
         ],
@@ -3095,7 +3390,9 @@ every check passed, can be run again safely (a finished step is skipped), and sa
 what to do when something fails (the `fix:` line under it).
 
   ligus setup                       what is done here, and what to run next
-  ligus setup agent   --harness claude-code --name builder [--model sonnet] [--test-turn]
+  ligus setup agent   --name builder [--source claude-code] [--model sonnet] [--runs-on here|HOST] [--test-turn]
+                      one step: what answers (--source), its model, where it runs
+  ligus setup agent   --name coder --source gateway:home-gw --model auto --runs-on home-box
   ligus setup tool    --id notes --command \"npx -y @modelcontextprotocol/server-filesystem ~/notes\" [--reach builder]
   ligus setup tool    --id linear --kind url --url https://mcp.linear.app/mcp --token @./token
   ligus setup folder  --path ~/src/app
@@ -3115,7 +3412,7 @@ file (@FILE), never from the command line, and are never printed.
 Exit codes: 0 done; 1 a write or a check failed; 2 a missing or invalid flag; 3 a
 tool, a sign-in or the agent sandbox is missing (the fix says how); 4 a person must
 act (a passkey approval, pairing, creating an invite): stop and ask; 6 your role or
-the workspace lockdown refuses it; 7 the relay or the server didn't answer.
+Guarded mode refuses it; 7 the relay or the server didn't answer.
 
 A workspace with stricter device rules holds some writes (a workspace runtime, a
 repository) for your passkey. The CLI has none, so it sends the change, drafted
@@ -3190,8 +3487,17 @@ By hand:
   export LIGUS_DATA_DIR=~/.ligus-serve
   1. ligus --version                          # installed
   2. ligus doctor --require-confined          # exit 0: agents run sandboxed here
-  3. ligus admit request --label home-box     # prints ligusjoin1:… and a fingerprint
-  4. An Admin approves it: desktop, workspace menu > Admit a box… (or the phone),
+  3. Ask to join by code match, with the approval address an Admin gives you
+     (ligus admit address, or the desktop's workspace menu > Admit a box):
+       ligus admit request --to ligusaddr1:… --label home-box
+     It prints Code: XXXX XXXX; the Admin's screen shows the same code, they
+     confirm with a passkey, and the box keeps the admission once the approval is
+     on the workspace log. Nothing is pasted.
+     verify: ligus status                     # admission: kept
+  4. Only if the relay has no approval mailbox (the request says so), or no Admin
+     can see the address, paste instead:
+       ligus admit request --label home-box   # prints ligusjoin1:… and a fingerprint
+     An Admin approves it (desktop: workspace menu > Admit a box…, or the phone),
      checks the fingerprint, approves with a passkey and sends back a code.
      (headless Admin, on their own CLI identity: ligus admit issue --request ligusjoin1:… \\
       --recovery-words-file PATH --out ./admission, then ligus sync)
@@ -3227,26 +3533,35 @@ hive-era units, binaries and data dirs, with the commands to remove them):
 A model gateway is an endpoint speaking the OpenAI chat-completions or Anthropic
 Messages wire: LiteLLM, a llama.cpp, vLLM or Ollama server (behind a proxy, or
 direct), a hosted gateway. A box (ligus serve) or worker lists the gateways its
-agents may use; the desktop then offers them by name on a workspace runtime, for
-agents bound to that host. Credentials stay files on the box: the host adds them
-to each request and agents never see them.
+agents may use, and offers them by name: an agent then picks one as its source
+and runs on that box. Credentials stay on the box: the host adds them to each
+request and agents never see them. A box offers models three ways:
+  a gateway                ligus gateway add (this guide)
+  a hosted API key         ligus secrets set NAME -, plus a providers entry in host.toml
+                           (ligus help hosts)
+  a local model server     a [[local]] entry in host.toml (ligus help hosts)
 
 Run these with the box's data dir: its env file loaded
 (set -a; . ~/.config/ligus-serve/ligus-serve.env; set +a), or LIGUS_DATA_DIR.
-  1. The credential, if the gateway needs one, in a directory of its own:
+  1. The credential, if the gateway needs one, in a directory of its own (the host
+     hides that directory from every agent):
        mkdir -p ~/.config/ligus-gateways
        (umask 077; cat > ~/.config/ligus-gateways/home-gw.key)    # paste, Ctrl-D
   2. ligus gateway add home-gw --url https://gw.tailnet.ts.net/v1 --api openai \\
        --auth bearer-file ~/.config/ligus-gateways/home-gw.key
      It writes model-gateways.json in the data dir (LIGUS_MODEL_GATEWAYS_FILE, when
      set, names the file instead) and prints what changed.
+     verify: ligus gateway list
   3. ligus gateway check home-gw --model qwen3-coder   # one real request, both paths
   4. A running serve or worker applies the change within a few seconds. Restart it
-     so the desktop lists the gateway: add prints the command for this data dir
+     so the gateway is offered by name: add prints the command for this data dir
      (systemctl --user restart ligus-serve, launchctl kickstart -k
      gui/$(id -u)/ai.ligus.serve, or brew services restart ligus).
-  5. HUMAN (an Admin, on the desktop): Settings > Models & runtimes, a workspace
-     runtime on the gateway, and bind the agent to this box.
+     verify: ligus hosts                     # the box's line lists gateway home-gw
+  5. Add an agent on it, from a person's own device (desktop: ⌘K > Add an agent,
+     choose the gateway; or their CLI):
+       ligus setup agent --name coder --source gateway:home-gw --model qwen3-coder --runs-on home-box
+     verify: ligus agents
 
 Exclusive. Once a gateway is listed the box is exclusive by default: every model
 turn on it goes through a listed gateway and any other turn is refused, so model
@@ -3270,24 +3585,30 @@ Docs: Model gateways and Offline setup with local models (docs site).
         aliases: &[],
         summary: "a worker host that answers mentions for the agents bound to it",
         text: "\
-A worker answers @mentions for the agents bound to it, on workspace runtimes only
-(never a personal key). Like a serve box it joins only through a box admission,
-as its own member, never with a person's invite.
+A worker answers @mentions for the agents that run on it. Like a serve box it
+joins only through a box admission, as its own member, never with a person's
+invite.
 
   export LIGUS_DATA_DIR=~/.ligus-worker
   1. ligus doctor --require-confined               # exit 0: agents run sandboxed here
-  2. ligus admit request --label build-box          # no relay or sync needed
-     HUMAN: an Admin approves it (desktop: workspace menu > Admit a box…)
-     ligus admit redeem ligusadmit1:…               # or --file PATH
+  2. Ask to join by code match (the approval address: an Admin's ligus admit address,
+     or the desktop's workspace menu > Admit a box):
+       ligus admit request --to ligusaddr1:… --label build-box
+     Both screens show the same code; the Admin confirms with a passkey.
+     Only without an approval mailbox: ligus admit request --label build-box, then
+     ligus admit redeem ligusadmit1:… (or --file PATH) with the code the Admin sends.
      verify: ligus status                           # admission: kept
-  3. ligus setup runtimes                           # what this box can run (keys, Ollama, CLIs)
-     export LIGUS_WS_SECRET_<ref>=…                 # the key of a secretRef runtime, on this box only
+  3. What it offers: the coding CLIs signed in here (claude, codex, agy, copilot,
+     aider, pi), its model gateways (ligus help gateways), and keys it holds:
+       ligus secrets set team-claude - < ~/anthropic.key   # kept here, declared in host.toml
+     (a hosted API: add a providers entry for it in host.toml, ligus help hosts)
   4. ligus worker --label build-box --health-listen 127.0.0.1:8788   # syncs, then joins
-     verify: curl -s 127.0.0.1:8788/v1/ready ; ligus status (member: yes) ; ligus runtimes
-  5. A person defines runtimes and binds an agent to it (desktop, or their own CLI):
-       ligus add-runtime anthropic Anthropic anthropic claude-sonnet-4-6 --secret-ref anthropic
-       ligus add-agent coder anthropic --host <worker host id> && ligus sync
-       # or: ligus set-agent-host coder <worker host id> && ligus sync
+     verify: curl -s 127.0.0.1:8788/v1/ready ; ligus status (member: yes) ; ligus hosts
+  5. A person adds an agent that runs on it, from their own device (desktop: ⌘K >
+     Add an agent, Runs on build-box; or their CLI):
+       ligus setup agent --name coder --source claude-code --runs-on build-box
+       ligus setup agent --name reviewer --source provider:team-claude --model claude-sonnet-4-6 --runs-on build-box
+     or move an existing one: ligus agents set coder --runs-on build-box
      verify: ligus agents ; ligus queue
 
 As a service: deploy/local/ligus-local start --role worker --data-dir ~/.ligus-worker --systemd.
@@ -3416,6 +3737,10 @@ branch.
 LIGUS_REPOS_DIR (default <data dir>/repos) holds clones. SSH host aliases:
 ligus repos alias; synced aliases: ligus repos aliases, then ligus repos accept.
 
+A fork (origin is yours, upstream the parent): keep your fork's default branch on
+the code host current, never forced (refused when it diverged):
+  ligus repos sync-fork <repo> [--dry-run] ; ligus repos sync-fork <repo> --every 1d
+
 No code yet? Start a scratch repository for a chat (an empty one, on this host):
   ligus repo scratch --chat <chat-id>       # removed after 14 quiet days unless kept
   ligus repo keep <scratch> --to ~/src/x    # keep it as an ordinary repository
@@ -3426,33 +3751,43 @@ No code yet? Start a scratch repository for a chat (an empty one, on this host):
         aliases: &[],
         summary: "runtimes, agents, hosts and who may use them",
         text: "\
-A runtime is a model or agent CLI (anthropic, openai, openrouter, ollama, custom,
-claude-code, codex, antigravity, copilot). An agent is a name on a runtime, answered
-by a host: its owner's device, or a worker or serve box.
+An agent is a name people @mention. Adding one is one step: what answers it (its
+source), its model, and where its turns run (this device, or a host: a serve box
+or a worker). The desktop's ⌘K > Add an agent, lt and this CLI use the same form.
 
-  1. ligus setup runtimes                 # what this box can reach
-     ligus setup runtimes --apply         # define the keyless ones
-     ligus add-runtime <id> <name> <provider> <model> [--endpoint URL] [--secret-ref NAME]
-     verify: ligus runtimes
-  2. ligus add-agent coder <runtime-id> --host <host-id> --role \"writes code\"
-     ligus sync
+  1. ligus hosts                          # each host's offers and readiness
+     ligus setup agent --name coder --source claude-code --test-turn            # here
+     ligus setup agent --name coder --source gateway:home-gw --model auto --runs-on home-box
+     ligus setup agent --name ask --source provider:team-claude --model claude-sonnet-4-6 --runs-on build-1
+     verify: ligus agents
+  2. Change it later: ligus agents set coder --model glm-4.6 ; ligus agents set coder --runs-on build-1
      verify: ligus agents ; ligus hosts
   3. In a chat: @coder … ; on the CLI: ligus send <chat-id> \"@coder …\" --push
      verify: ligus queue                  # empty once answered ; ligus tail <chat-id>
 
-Credentials: --secret-ref NAME keeps the key off the shared log; every host running
-the agent sets LIGUS_WS_SECRET_<NAME> (or a file in LIGUS_WS_SECRET_DIR) and declares
-NAME for the workspace in its host.toml (ligus help hosts). Keys are never stored
-in the workspace (--secret was removed); ligus doctor warns about a key an older
-version stored there (runtimes.inline-key): rotate it and use --secret-ref.
+Sources: a coding CLI (claude-code, codex, copilot, antigravity, aider, pi), a gateway
+a host offers (gateway:NAME, ligus help gateways), a hosted API whose key a host
+holds (provider:NAME), or a model server this device reaches (local). setup agent
+reuses a workspace runtime that runs the same thing or defines one; the lower-level
+commands are still there: ligus add-runtime, ligus add-agent, ligus set-agent-host.
+
+Keys: a key never goes in the workspace. The host that runs the agent keeps it:
+  ligus secrets set team-claude - < ~/anthropic.key    # on that host
+which stores it in the host's secret store and declares the name for the workspace
+in host.toml (ligus help hosts). A runtime names it with --secret-ref team-claude.
+ligus doctor warns about a key an older version stored in the workspace
+(runtimes.inline-key): rotate it and use ligus secrets.
 
 Local servers: a CLI that runs its own helper server (agy does) needs its agent's
 local-servers switch, off by default and the Owner's:
   ligus agents set <agent> --local-servers on     # or: ligus setup agent … --local-servers
   verify: ligus agents ; ligus doctor --sandbox --agent <agent-id>
 Linux with bubblewrap: each turn has its own loopback, where agy's server runs.
-Linux Landlock tier: it stays off. macOS: not available yet (the Mac's sandbox
-can't keep a listener loopback-only): run agy agents on a Linux host.
+Linux Landlock tier: it stays off. macOS: not available (the Mac's sandbox can't
+keep a listener loopback-only). So agy is refused on macOS and on a Landlock-only
+Linux host: setup agent and agents set --runs-on say so and won't place it there.
+Place agy agents on a Linux host with bubblewrap (ligus doctor --sandbox says
+which tier a host has, and how to get bubblewrap on a Landlock-only one).
 
 Access controls:
 - Who may use an agent (only its owner, or everyone; daily turn limits; spending
@@ -3492,8 +3827,13 @@ store, chosen by LIGUS_SECRET_BACKEND:
   file            owner-only files in the data dir: the explicit opt-in for headless
                   boxes, scripts and tests (no prompts)
 
+Keys of runtimes and hosted providers stay on the hosts that use them, never in the
+workspace: ligus secrets set NAME - (on that host) reads the value from stdin, keeps it
+in this secret store and declares NAME for the workspace in host.toml; ligus secrets
+list shows names and where each value comes from, never a value.
+
 Secrets on the command line leak to ps and shell history: flags that take one
-(--secret, --token, --reg-token) accept - (stdin) or @FILE (an owner-only file), and
+(--token, --reg-token, --code) accept - (stdin) or @FILE (an owner-only file), and
 *_FILE variables (LIGUS_WORKSPACE_KEY_FILE, LIGUS_RELAY_ACCESS_TOKEN_FILE,
 LIGUS_REMOTE_REG_TOKEN_FILE, LIGUS_NTFY_TOKEN_FILE) read them from files.
 
@@ -3577,10 +3917,21 @@ Ubuntu: \"agent sandbox: landlock\" instead of bwrap, or bwrap fails to create a
 user namespace
   Ubuntu 24.04 restricts unprivileged user namespaces (AppArmor,
   kernel.apparmor_restrict_unprivileged_userns=1) and ships no profile for bwrap, so
-  Ligus falls back to the Landlock tier (Linux 6.7+). For bwrap install the profile:
-    sudo install -m 0644 deploy/linux/apparmor/ligus-bwrap /etc/apparmor.d/ligus-bwrap
-    sudo apparmor_parser -r /etc/apparmor.d/ligus-bwrap
-  verify: ligus doctor --expect-tier bwrap. No sandbox at all: install bubblewrap.
+  Ligus falls back to the Landlock tier (Linux 6.7+), which refuses local servers.
+  ligus doctor --sandbox prints the fix for this host (check sandbox.apparmor): an
+  AppArmor profile for the bwrap binary that grants userns, e.g. for /usr/bin/bwrap
+    sudo tee /etc/apparmor.d/bwrap >/dev/null <<'EOF'
+    abi <abi/4.0>,
+    include <tunables/global>
+    profile bwrap /usr/bin/bwrap flags=(unconfined) {
+      userns,
+      include if exists <local/bwrap>
+    }
+    EOF
+    sudo apparmor_parser -r /etc/apparmor.d/bwrap
+  then restart Ligus (desktop, serve or worker); verify: ligus doctor --expect-tier
+  bwrap. A stricter profile is in deploy/linux/apparmor/ligus-bwrap. No sandbox at
+  all: install bubblewrap.
 
 serve won't start: \"refusing to listen on 0.0.0.0\"
   Use a loopback, LAN or Tailscale address (or LIGUS_SERVE_ALLOW_ANY_BIND=1 behind
@@ -3621,8 +3972,8 @@ One table for every Ligus tool: ligus, langstroth-relay and the deploy scripts
   4     a person must decide or act (a passkey, an admission,     stop and ask
         exposure, deleting owned data)
   5     not found (a workspace, chat, proposal, run)              check the id
-  6     refused by workspace rules (a role, lockdown, agent       ask an Admin; don't retry
-        access)
+  6     refused by workspace rules (a role, Guarded mode or a     ask an Admin; don't retry
+        chat lockdown, agent access)
   7     offline, the relay unreachable, or timed out              retry with backoff
   8+    command-specific, listed in that command's help
 
@@ -3725,8 +4076,9 @@ Guided setup (each flow checks first, is safe to rerun, exits 4 at a human-only 
   ligus setup agent --name <name> --source claude-code --json       # verify: done true
 
 Add an agent (from a person's CLI device or the desktop, not the box):
-  ligus setup runtimes --apply                                       # verify: ligus runtimes --json
-  ligus add-agent <name> <runtime-id> --host <host-id> && ligus sync # verify: ligus agents --json
+  ligus hosts --json                                                 # what each host offers, and readiness
+  ligus setup agent --name <name> --source claude-code --runs-on <host> --json   # verify: ligus agents --json
+  # other sources: gateway:NAME, provider:NAME, local; a key stays on the host: ligus secrets set NAME -
   ligus send <chat-id> \"@<name> ping\" --push                        # verify: ligus queue (empty), ligus tail <chat-id>
 
 Deploy on Kubernetes:
@@ -3779,8 +4131,10 @@ pub fn overview() -> String {
         "\nFLAGS\n  Flags go anywhere after the command; a value is the next argument or follows an equals sign\n  \
          (--label box, or --label=box). Every command also takes -o json|text (-o json is --json; jsonl for\n  \
          streams), -q (only what needs attention) and --color auto|always|never (colour only on a terminal;\n  \
-         NO_COLOR and CLICOLOR_FORCE count; JSON is never coloured). ligus never asks for confirmation, so\n  \
-         there is no --yes; a passkey step is always a person's.\n\n\
+         NO_COLOR and CLICOLOR_FORCE count; JSON is never coloured). Every input has a flag; a terminal is\n  \
+         needed only where a person must be present: ligus asks answer wants your yes there (its --yes and\n  \
+         --no are the answer to a yes/no question), and ligus serve leave writes only with --yes (without it,\n  \
+         it says what it would do). A passkey step is always a person's.\n\n\
          EXAMPLES\n  ligus status\n  ligus doctor --json\n  ligus help agents-guide\n\n\
          ENVIRONMENT\n  Every command works on one data dir: LIGUS_DATA_DIR (default ~/.ligus). Env vars override the\n  \
          connection `ligus enroll` or `ligus admit redeem` saved. ligus help env lists every variable.\n\n\
@@ -3819,8 +4173,29 @@ fn env_of(c: &Cmd) -> Vec<&'static str> {
 /// NAME, USAGE, COMMANDS, FLAGS, EXAMPLES, ENVIRONMENT, EXIT CODES, SEE ALSO.
 pub fn command_help(c: &Cmd) -> String {
     let mut s = format!("NAME\n  ligus {} - {}\n\n", c.name, c.summary);
-    for line in wrap(c.purpose, 86) {
-        let _ = writeln!(s, "  {line}");
+    // Paragraphs are wrapped; a line that starts with a space (an example
+    // file, a table) is printed as written.
+    for (i, para) in c.purpose.split("\n\n").enumerate() {
+        if i > 0 {
+            s.push('\n');
+        }
+        let mut prose = String::new();
+        let flush = |prose: &mut String, s: &mut String| {
+            for line in wrap(prose, 86) {
+                let _ = writeln!(s, "  {line}");
+            }
+            prose.clear();
+        };
+        for line in para.lines() {
+            if line.starts_with(' ') {
+                flush(&mut prose, &mut s);
+                let _ = writeln!(s, "  {}", line.trim_end());
+            } else {
+                prose.push(' ');
+                prose.push_str(line);
+            }
+        }
+        flush(&mut prose, &mut s);
     }
     s.push_str("\nUSAGE\n");
     for l in c.synopsis {
@@ -3906,7 +4281,8 @@ pub fn help_json() -> serde_json::Value {
 pub fn env_help() -> String {
     let mut s = String::from(
         "Every LIGUS_* variable the ligus CLI reads. A blank value is unset; booleans take 1/true/on/yes\n\
-         and 0/false/off/no. Env wins over config.toml (ligus enroll, ligus admit redeem). The *_FILE variables read the\n\
+         and 0/false/off/no. Env wins over the connection saved in workspaces.json (ligus enroll, ligus admit redeem,\n\
+         ligus devices redeem). The *_FILE variables read the\n\
          secret from a file instead (not both). Other names: LIGUS_MCP_MAX_* turn budgets,\n\
          LIGUS_ACP_*, LIGUS_AGENT_MAX_*, LIGUS_OLLAMA_WIRE, LIGUS_PATCH_LEAVING_CALLS (see the docs:\n\
          Environment variables).\n",
@@ -4109,6 +4485,7 @@ mod tests {
             ("admit", main.clone(), "\"admit\" => {", "\n        \"approvals\"", &[]),
             ("approvals", main.clone(), "\"approvals\" => match", "\n        },\n", &[]),
             ("handoff", main.clone(), "\"handoff\" => {", "\n        \"devices\"", &[]),
+            ("sandbox", main.clone(), "\"sandbox\" => {", "\n        \"handoff\"", &[]),
             ("recovery-key", src("admit.rs"), "pub fn cmd_recovery_key", "\n}\n", &[]),
             ("config", main.clone(), "\"config\" => match", "\n        },\n", &[]),
             ("remote", main.clone(), "\"remote\" => {", "\n        }\n", &[]),
@@ -4122,6 +4499,7 @@ mod tests {
             ("trust", main.clone(), "fn cmd_trust", "\n}\n", &[]),
             ("memory", src("memory_cmd.rs"), "pub fn run(", "\n}\n", &[]),
             ("asks", src("asks_cmd.rs"), "pub fn run(", "\n}\n", &[]),
+            ("access", src("access_cmd.rs"), "pub fn run(", "\n}\n", &[]),
             ("hook", src("hook_cmd.rs"), "pub fn cmd(", "\n}\n", &[]),
             ("repos", src("repos_cmd.rs"), "pub fn cmd(", "\n}\n", &["on", "off", "default"]),
             ("repo", src("scratch_cmd.rs"), "pub fn cmd_repo(", "\n}\n", &[]),
@@ -4357,6 +4735,246 @@ mod tests {
         }
         assert!(overview().contains("ligus help exit-codes"));
         assert_eq!((EXIT_OK, EXIT_ERROR, EXIT_USAGE), (crate::problem::EXIT_OK, crate::problem::EXIT_ERROR, crate::problem::EXIT_USAGE));
+    }
+
+    /// The `--flag` names a FLAGS entry documents (`--yes, --no` is two).
+    fn documented_flags(c: &Cmd) -> BTreeSet<String> {
+        c.flags
+            .iter()
+            .flat_map(|fl| {
+                fl.flag
+                    .split([' ', ','])
+                    .filter(|w| w.starts_with("--"))
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// The `ligus …` command lines in a usage line or an example: for each,
+    /// the command it runs (the longest help entry its words name) and the
+    /// `--flag` names it writes, each with whether it is required there:
+    /// `Some(true)` outside every bracket, `Some(false)` inside one, `None`
+    /// for one side of a `|` choice.
+    fn command_lines(line: &str, usage: bool) -> Vec<(&'static Cmd, Vec<(String, Option<bool>)>)> {
+        let mut out = Vec::new();
+        // In an example `|` is a shell pipe; in a usage line, a choice.
+        let pipe = if usage { "\u{0}" } else { " | " };
+        let word = |t: &str| {
+            t.chars().all(|ch| ch.is_ascii_lowercase() || ch == '-') && !t.starts_with('-')
+        };
+        // `$(ligus whoami --json)` is a command line of its own.
+        let mut line = line.to_string();
+        let mut inner = Vec::new();
+        while let Some(i) = line.find("$(") {
+            let j = line[i..].find(')').map_or(line.len(), |j| i + j + 1);
+            inner.push(line[i + 2..j.saturating_sub(1).max(i + 2)].to_string());
+            line.replace_range(i..j, "X");
+        }
+        for seg in std::iter::once(line.as_str())
+            .chain(inner.iter().map(String::as_str))
+            .flat_map(|l| l.split("&&"))
+            .flat_map(|s| s.split(pipe))
+            .flat_map(|s| s.split(';'))
+        {
+            let toks: Vec<&str> = seg.split_whitespace().collect();
+            let Some(at) = toks.iter().position(|t| *t == "ligus") else {
+                continue;
+            };
+            // The command's words; `[list]` names an optional subcommand.
+            let words: Vec<&str> = toks[at + 1..]
+                .iter()
+                .map(|t| t.trim_start_matches('[').trim_end_matches(']'))
+                .take_while(|t| word(t))
+                .collect();
+            let Some(mut cmd) = cmd_of(&words) else {
+                continue;
+            };
+            let top = cmd.name.split(' ').next().unwrap_or_default();
+            let rest = &toks[at + 1..];
+            // The open brackets around each token: `[` optional, `(` a group.
+            let mut open: Vec<char> = Vec::new();
+            let mut flags = Vec::new();
+            for (i, t) in rest.iter().enumerate() {
+                // `ligus repos remove <repo> | rename <repo> [--branch B]`:
+                // after a top-level choice, another subcommand's form.
+                if i > 0 && rest[i - 1] == "|" && open.is_empty() && word(t) {
+                    if let Some(sub) = find_cmd(&format!("{top} {t}")) {
+                        out.push((cmd, std::mem::take(&mut flags)));
+                        cmd = sub;
+                    }
+                }
+                let lead: Vec<char> = t
+                    .chars()
+                    .take_while(|ch| *ch == '[' || *ch == '(')
+                    .collect();
+                let optional = open.contains(&'[') || lead.contains(&'[');
+                let name: String = t
+                    .trim_start_matches(['[', '('])
+                    .chars()
+                    .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '-')
+                    .collect();
+                if name.starts_with("--") && name.len() > 2 {
+                    // One side of a required choice: `A | --flag` or
+                    // `(--flag VALUE | B)`.
+                    let beside_or = (i > 0 && rest[i - 1] == "|")
+                        || rest.get(i + 1).is_some_and(|n| *n == "|")
+                        || rest.get(i + 2).is_some_and(|n| *n == "|");
+                    flags.push((
+                        name,
+                        if optional {
+                            Some(false)
+                        } else if beside_or {
+                            None
+                        } else {
+                            Some(true)
+                        },
+                    ));
+                }
+                for ch in t.chars() {
+                    match ch {
+                        '[' | '(' => open.push(ch),
+                        ']' | ')' => {
+                            open.pop();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            out.push((cmd, flags));
+        }
+        out
+    }
+
+    /// Every command's usage lines, FLAGS and examples agree, as a person
+    /// reads `ligus <command> --help`: a flag written in a usage line or an
+    /// example is in the FLAGS of the command it runs; every FLAGS entry
+    /// shows in one of that command's usage lines; a flag whose default says
+    /// it is optional isn't required in one usage line and optional in
+    /// another; and no exit code is listed twice.
+    #[test]
+    fn usage_flags_and_examples_agree() {
+        let common: BTreeSet<&str> = ["--help", "--color"].into();
+        let mut problems = Vec::new();
+        let mut shown: std::collections::BTreeMap<&str, BTreeSet<String>> = Default::default();
+        let mut forms: std::collections::BTreeMap<(&str, String), Vec<(Option<bool>, &str)>> =
+            Default::default();
+        for c in COMMANDS {
+            for (where_, lines) in [("usage", c.synopsis), ("example", c.examples)] {
+                for line in lines {
+                    // A usage line that continues the one above it.
+                    let full = if line.contains("ligus ") {
+                        line.to_string()
+                    } else {
+                        format!("ligus {} {line}", c.name)
+                    };
+                    for (cmd, flags) in command_lines(&full, where_ == "usage") {
+                        let doc = documented_flags(cmd);
+                        for (flag, required) in flags {
+                            if !doc.contains(&flag) && !common.contains(flag.as_str()) {
+                                problems.push(format!("ligus {}: {where_} `{line}` uses {flag}, which `ligus {} --help` FLAGS doesn't list", c.name, cmd.name));
+                            }
+                            if where_ == "usage" {
+                                shown.entry(cmd.name).or_default().insert(flag.clone());
+                                // A command's FLAGS may describe its
+                                // subcommands' flags its usage lines show.
+                                shown.entry(c.name).or_default().insert(flag.clone());
+                                forms
+                                    .entry((cmd.name, flag.clone()))
+                                    .or_default()
+                                    .push((required, line));
+                            }
+                        }
+                    }
+                }
+            }
+            let mut codes = BTreeSet::new();
+            for (code, _) in c.exit {
+                if !codes.insert(code) {
+                    problems.push(format!("ligus {}: exit {code} is listed twice", c.name));
+                }
+            }
+        }
+        // A flag one usage line shows as optional (bracketed) mustn't show
+        // as required in another (the command's own, or its parent's), when
+        // its default says it is optional. One side of a `|` choice is
+        // neither.
+        for ((name, flag), seen) in &forms {
+            let req = seen.iter().find(|(r, _)| *r == Some(true));
+            let opt = seen.iter().find(|(r, _)| *r == Some(false));
+            if let (Some((_, req)), Some((_, opt))) = (req, opt) {
+                if optional_default(name, flag) {
+                    problems.push(format!(
+                        "ligus {name}: {flag} is required in `{req}` but optional in `{opt}`"
+                    ));
+                }
+            }
+        }
+        for c in COMMANDS {
+            let in_usage = shown.get(c.name).cloned().unwrap_or_default();
+            for flag in documented_flags(c) {
+                if !in_usage.contains(&flag) {
+                    problems.push(format!(
+                        "ligus {}: FLAGS lists {flag}, but no usage line shows it",
+                        c.name
+                    ));
+                }
+            }
+        }
+        assert!(
+            problems.is_empty(),
+            "{} disagreements:\n{}",
+            problems.len(),
+            problems.join("\n")
+        );
+    }
+
+    /// Whether a FLAGS entry's default says the flag is optional.
+    fn optional_default(cmd: &str, flag: &str) -> bool {
+        find_cmd(cmd)
+            .and_then(|c| {
+                c.flags
+                    .iter()
+                    .find(|fl| fl.flag.split([' ', ',']).any(|w| w == flag))
+            })
+            .is_some_and(|fl| {
+                ["none", "off", "unchanged", "asked at a terminal"]
+                    .iter()
+                    .any(|p| fl.default.starts_with(p))
+            })
+    }
+
+    /// The parser the test above uses reads what it should.
+    #[test]
+    fn command_lines_parse() {
+        let l = command_lines("ligus devices approve <r> | --code-file PATH --fingerprint FP [--out PATH] && ligus sync", true);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].0.name, "devices approve");
+        let want: Vec<(String, Option<bool>)> = vec![
+            ("--code-file".into(), None),
+            ("--fingerprint".into(), Some(true)),
+            ("--out".into(), Some(false)),
+        ];
+        assert_eq!(l[0].1, want);
+        assert_eq!(l[1].0.name, "sync");
+        let l = command_lines("ligus whoami --json | jq -r .device", false);
+        assert_eq!((l.len(), l[0].0.name), (1, "whoami"));
+        let l = command_lines("LIGUS_DATA_DIR=~/.x ligus setup box --label=home (--to A | --code B) [--json [--dry-run]]", true);
+        assert_eq!(l[0].0.name, "setup box");
+        let want: Vec<(String, Option<bool>)> = vec![
+            ("--label".into(), Some(true)),
+            ("--to".into(), None),
+            ("--code".into(), None),
+            ("--json".into(), Some(false)),
+            ("--dry-run".into(), Some(false)),
+        ];
+        assert_eq!(l[0].1, want);
+        let l = command_lines(
+            "ligus repos [list] [--json] | rename <repo> <name> [--branch B]",
+            true,
+        );
+        assert_eq!((l[0].0.name, l[1].0.name), ("repos list", "repos rename"));
+        assert_eq!(l[1].1, vec![("--branch".to_string(), Some(false))]);
     }
 
     /// `ligus help --json` serialises the registry, and the overview keeps

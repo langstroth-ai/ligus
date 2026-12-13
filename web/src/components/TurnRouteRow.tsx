@@ -70,14 +70,40 @@ export function TurnRouteRow({
 /// How a finished reply ended, when it didn't post normally: one muted line
 /// ("Canceled", "Failed"). A posted reply shows nothing extra; which model
 /// answered rides the reply's own provenance.
-export function ReplyOutcomeLine({ outcome }: { outcome: ReplyOutcomeDto | null | undefined }) {
-  if (!outcome || outcome.status === "ok") return null;
+/// "Ran unsandboxed on Ana's mbp": the host reports this reply's turn ran
+/// without its sandbox (its person's switch). Self-reported by that host.
+export function unsandboxedLine(outcome: ReplyOutcomeDto): string | null {
+  if (!outcome.sandbox) return null;
+  const how = outcome.sandbox === "data-dir-guard" ? "Ran unsandboxed (Ligus data guarded)" : "Ran unsandboxed";
+  return outcome.host ? `${how} on ${outcome.host}` : how;
+}
+
+export function ReplyOutcomeLine({ outcome, interrupted }: { outcome: ReplyOutcomeDto | null | undefined; interrupted?: boolean }) {
+  // A reply whose device went silent mid-stream for longer than a turn may
+  // last: it stopped somewhere we can't see, so it isn't shown as live.
+  if (interrupted) {
+    return (
+      <div role="note" data-outcome="interrupted" className="py-0.5 pl-11 text-xs text-ink-soft">
+        Interrupted · nothing more came from the device that was writing it
+      </div>
+    );
+  }
+  if (!outcome) return null;
+  const unsandboxed = unsandboxedLine(outcome);
+  if (outcome.status === "ok") {
+    return unsandboxed ? (
+      <div role="note" data-outcome="unsandboxed" className="py-0.5 pl-11 text-xs text-ink-soft">
+        {unsandboxed}
+      </div>
+    ) : null;
+  }
   const label = outcome.status === "canceled" ? "Canceled" : "Failed";
   const where = [outcome.model, outcome.host].filter(Boolean).join(" on ");
   return (
     <div role="note" data-outcome={outcome.status} className="py-0.5 pl-11 text-xs text-ink-soft">
       {label}
       {where ? ` · ${where}` : ""}
+      {unsandboxed ? ` · ${unsandboxed.charAt(0).toLowerCase()}${unsandboxed.slice(1)}` : ""}
     </div>
   );
 }

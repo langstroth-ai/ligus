@@ -12,10 +12,26 @@ import { Button, Section } from "@/components/ui";
 import { confirmDialog } from "@/components/Dialog";
 import { toast, errMsg } from "@/components/Toast";
 import { BOX_UPGRADE_LINE, batchConfirm, goTo, rowActionTarget, rowMark, rowTone, runCleanup, unpairedItems } from "@/lib/setupChecklist";
+import { useSandboxSwitch } from "@/components/settings/UnsandboxedSwitch";
+import type { SandboxSwitchDto } from "@/bindings/SandboxSwitchDto";
+
+/// A row of this pane: the shared rows, plus this desktop's own.
+type PaneRow = Omit<SetupRow, "id"> & { id: SetupRow["id"] | "sandbox" };
+
+/// This desktop's own row (not one of the shared rows every surface shows):
+/// the sandbox, and whether this device's person turned it off.
+export function sandboxRow(s: SandboxSwitchDto): PaneRow {
+  if (!s.unsandboxed) {
+    return { id: "sandbox", title: "Sandbox", state: "done", detail: `On (${s.tier})` };
+  }
+  const how = s.keep ? "kept off" : "off until you quit Ligus";
+  const guard = s.guard === "data-dir-guard" ? "Ligus data guarded" : "no protection at all";
+  return { id: "sandbox", title: "Sandbox", state: "attention", detail: `Your agents: ${how} · ${guard}`, action: { id: "sandbox", label: "Review" } };
+}
 
 export const SETUP_CHECKLIST_KEY = ["setup-checklist"] as const;
 
-function Mark({ row }: { row: SetupRow }) {
+function Mark({ row }: { row: PaneRow }) {
   return (
     <span aria-hidden className="w-4 shrink-0 text-center text-[13px]" style={{ color: rowTone(row.state) }}>
       {rowMark(row.state)}
@@ -23,7 +39,7 @@ function Mark({ row }: { row: SetupRow }) {
   );
 }
 
-function RowLine({ row, onAction, open }: { row: SetupRow; onAction: (row: SetupRow) => void; open: boolean }) {
+function RowLine({ row, onAction, open }: { row: PaneRow; onAction: (row: PaneRow) => void; open: boolean }) {
   const greyed = row.state === "notSetUp";
   return (
     <div role="listitem" className="flex min-h-[36px] items-center gap-3 py-1.5" data-testid={`setup-row-${row.id}`} data-state={row.state}>
@@ -37,6 +53,29 @@ function RowLine({ row, onAction, open }: { row: SetupRow; onAction: (row: Setup
           {row.action.label}
         </Button>
       )}
+    </div>
+  );
+}
+
+/// The sandbox row's fix: the steps to paste in a terminal (Ligus never runs
+/// them: they need root), with a copy button.
+function SandboxFix({ fix }: { fix: string }) {
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(fix);
+      toast.success("Copied the fix.");
+    } catch (e) {
+      toast.error(`Couldn't copy: ${errMsg(e)}`);
+    }
+  }
+  return (
+    <div className="space-y-2 pb-2 pl-7" data-testid="setup-sandbox-fix">
+      <pre className="max-h-72 overflow-auto rounded-lg border p-2 font-mono text-[11px]" style={{ borderColor: "var(--ligus-line)" }}>
+        {fix}
+      </pre>
+      <Button size="sm" variant="quiet" onClick={() => void copy()}>
+        Copy
+      </Button>
     </div>
   );
 }
@@ -124,32 +163,44 @@ export function CleanupList({ items, onChanged }: { items: CleanupItem[]; onChan
 export function SetupChecklistPane({ initial }: { initial?: Checklist } = {}) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: SETUP_CHECKLIST_KEY, queryFn: setupChecklist, initialData: initial, refetchOnWindowFocus: true });
-  const [open, setOpen] = useState<"cleanup" | "boxUpgrade" | null>(null);
+  const [open, setOpen] = useState<"cleanup" | "boxUpgrade" | "sandboxFix" | null>(null);
   const unpaired = useQuery({ queryKey: ["unpaired-phones"], queryFn: listUnpairedPhones, enabled: open === "cleanup", retry: false });
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: SETUP_CHECKLIST_KEY });
     void qc.invalidateQueries({ queryKey: ["unpaired-phones"] });
   };
   const cleanup = q.data ? [...q.data.cleanup, ...unpairedItems(unpaired.data ?? [], q.data.cleanup)] : [];
+  const sandbox = useSandboxSwitch();
+  // The shared rows, with this desktop's sandbox row after Agents.
+  const rows: PaneRow[] = (() => {
+    const base = q.data?.rows ?? [];
+    if (!sandbox.data) return base;
+    const at = base.findIndex((r) => r.id === "agents");
+    const out: PaneRow[] = [...base];
+    out.splice(at < 0 ? out.length : at + 1, 0, sandboxRow(sandbox.data));
+    return out;
+  })();
 
-  function act(row: SetupRow) {
+  function act(row: PaneRow) {
+    if (row.action?.id === "sandbox") return goTo({ kind: "settings", tab: "sandbox" });
     const t = rowActionTarget(row.action?.id ?? "");
-    if (t.kind === "cleanup" || t.kind === "boxUpgrade") setOpen((o) => (o === t.kind ? null : t.kind));
+    if (t.kind === "cleanup" || t.kind === "boxUpgrade" || t.kind === "sandboxFix") setOpen((o) => (o === t.kind ? null : t.kind));
     else goTo(t);
   }
 
   return (
     <Section
       title="Set up Ligus"
-      info="One line for each part of your setup, the same on this desktop, in ligus setup, lt and your phone's Health. Grey means you haven't set it up (some parts are optional); a dot means it wants a look. Clean up lists what's left over and removes nothing until you confirm."
+      help="setup.checklist" info="One line for each part of your setup, the same on this desktop, in ligus setup, lt and your phone's Health. Grey means you haven't set it up (some parts are optional); a dot means it wants a look. Clean up lists what's left over and removes nothing until you confirm."
     >
       {q.isError && <p className="text-[13px] text-ink-soft">Couldn't read your setup: {errMsg(q.error)}</p>}
       {!q.data && !q.isError && <p className="text-[13px] text-ink-soft">Reading your setup…</p>}
       {q.data && (
         <div role="list" className="divide-y" style={{ borderColor: "var(--ligus-line)" }} data-testid="setup-checklist">
-          {q.data.rows.map((r) => (
+          {rows.map((r) => (
             <div key={r.id}>
-              <RowLine row={r} onAction={act} open={(r.id === "cleanup" && open === "cleanup") || (r.id === "box" && open === "boxUpgrade")} />
+              <RowLine row={r} onAction={act} open={(r.id === "cleanup" && open === "cleanup") || (r.id === "box" && open === "boxUpgrade") || (r.id === "sandbox" && open === "sandboxFix")} />
+              {r.id === "sandbox" && open === "sandboxFix" && r.fix && <SandboxFix fix={r.fix} />}
               {r.id === "box" && open === "boxUpgrade" && (
                 <p className="pb-2 pl-7 text-[12px] text-ink-soft" data-testid="setup-box-upgrade">
                   On the box, run <code>{BOX_UPGRADE_LINE}</code>: it upgrades, restarts and checks the box. Nothing upgrades on its own.

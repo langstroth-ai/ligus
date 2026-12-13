@@ -19,6 +19,7 @@ vi.mock("@/lib/ipc", () => ({
   removeAgent: vi.fn(async () => {}),
   revokeMyDevice: vi.fn(async () => {}),
   listUnpairedPhones: vi.fn(async () => []),
+  getSandboxSwitch: vi.fn(async () => null),
 }));
 vi.mock("@/components/Dialog", () => ({ confirmDialog: vi.fn(async () => true) }));
 vi.mock("@/components/Toast", () => ({
@@ -57,6 +58,22 @@ describe("Set up Ligus", () => {
       expect(within(el).queryAllByRole("button").length).toBe(r.action ? 1 : 0);
       if (r.action) expect(within(el).getByRole("button").textContent).toBe(r.action.label);
     }
+  });
+
+  it("shows this desktop's sandbox row after Agents, amber with Review while the sandbox is off", async () => {
+    const dto = {
+      unsandboxed: true, keep: false, sharedWorkspaces: false, setAt: "2026-12-01T10:00:00Z", via: "touch-id", guard: "data-dir-guard",
+      tier: "seatbelt", warning: "w", deviceHasSharedWorkspace: false, limit: "", presence: "touch-id", workspaceRule: "allowed",
+      canSetRule: false, solo: true, reminderDue: false, resetNote: "",
+    };
+    vi.mocked(ipc.getSandboxSwitch).mockResolvedValueOnce(dto);
+    renderPane(settled as ipc.SetupChecklist);
+    const row = await screen.findByTestId("setup-row-sandbox");
+    expect(row.dataset.state).toBe("attention");
+    expect(row.textContent).toContain("off until you quit Ligus · Ligus data guarded");
+    expect(within(row).getByRole("button").textContent).toBe("Review");
+    const ids = rowsOf().map((r) => r.dataset.testid);
+    expect(ids.indexOf("setup-row-sandbox")).toBe(ids.indexOf("setup-row-agents") + 1);
   });
 
   it("reads grey Not set up for what was never chosen, never red", () => {
@@ -130,10 +147,24 @@ describe("Set up Ligus", () => {
     expect(screen.getByTestId("setup-box-upgrade").textContent).toContain("ligus-local upgrade");
   });
 
+  it("shows the sandbox fix in place when the row has one", async () => {
+    const list = settled as ipc.SetupChecklist;
+    const fix = "sudo apparmor_parser -r /etc/apparmor.d/bwrap";
+    const sandbox: ipc.SetupRow = { id: "sandbox", title: "Sandbox", state: "attention", detail: "landlock tier", action: { id: "sandboxFix", label: "Show fix" }, fix };
+    renderPane({ ...list, rows: [list.rows[0], sandbox, ...list.rows.slice(1)] });
+    expect(screen.queryByTestId("setup-sandbox-fix")).toBeNull();
+    await userEvent.click(within(screen.getByTestId("setup-row-sandbox")).getByRole("button", { name: "Show fix" }));
+    expect(screen.getByTestId("setup-sandbox-fix").textContent).toContain(fix);
+  });
+
   it("maps every action id a row can carry", () => {
-    for (const id of ["profile", "passkey", "recovery", "deviceName", "addComputer", "devices", "addPhone", "addBox", "upgradeBox", "addAgent", "agents", "upgradeRules", "cleanup"]) {
+    for (const id of ["profile", "passkey", "recovery", "deviceName", "sandboxFix", "addComputer", "devices", "addPhone", "addBox", "upgradeBox", "addAgent", "agents", "upgradeRules", "cleanup"]) {
       expect(rowActionTarget(id).kind, id).not.toBe("none");
     }
     expect(rowActionTarget("push").kind).toBe("none");
+  });
+
+  it("sends the workspace rules Upgrade to Workspace rules, not Passkeys", () => {
+    expect(rowActionTarget("upgradeRules")).toEqual({ kind: "settings", tab: "rules" });
   });
 });

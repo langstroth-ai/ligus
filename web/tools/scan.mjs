@@ -43,8 +43,15 @@ export const THEMES = [
   ["obsidian", "dark"],
 ];
 
+// A pane is an icon in the sidebar's bottom row ("Review, 1 waiting"), or
+// on the side panel's own pane icons.
 const pane = (name) => async (p) => {
-  await p.getByRole("button", { name: new RegExp(`^${name}( \\d+)?$`) }).first().click();
+  const direct = p.getByRole("button", { name: new RegExp(`^${name}(, \\d+ waiting| \\d+)?$`) }).first();
+  if (await direct.count()) return direct.click();
+  // Otherwise from the side panel's own pane icons.
+  const side = p.getByRole("button", { name: "Side panel" });
+  if ((await side.getAttribute("aria-pressed")) !== "true") await side.click();
+  await p.getByRole("button", { name: `${name} pane`, exact: true }).first().click();
 };
 const settings = (tab) => async (p) => {
   await p.keyboard.press("Meta+,");
@@ -63,6 +70,8 @@ const approvalSheet = async (p) => {
 
 export const VIEWS = [
   ["chat", "", null],
+  // The first run's one screen.
+  ["onboarding", "scenario=onboarding", null],
   ["chat-guards", "dearth=1&lockdown=1", null],
   ["review", "", pane("Review")],
   ["workflows", "", pane("Workflows")],

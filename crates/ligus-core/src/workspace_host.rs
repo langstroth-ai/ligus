@@ -118,18 +118,13 @@ impl HostOffer {
     /// short `[A-Za-z0-9-]` harness and wire strings, and nothing that looks
     /// like an address or a key ([`looks_sensitive`]).
     pub fn well_formed(&self) -> bool {
-        let field = |s: &str| {
-            s.len() <= MAX_OFFER_FIELD
-                && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                && !looks_sensitive(s)
-        };
+        let field = |s: &str| s.len() <= MAX_OFFER_FIELD && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') && !looks_sensitive(s);
         HostModelGateway::valid_name(&self.name)
             && self.kind != OfferKind::Other
             && field(&self.harness)
             && field(&self.wire)
             && !looks_sensitive(&self.name)
-            && (self.kind != OfferKind::Gateway
-                || matches!(self.wire.as_str(), "openai" | "anthropic"))
+            && (self.kind != OfferKind::Gateway || matches!(self.wire.as_str(), "openai" | "anthropic"))
     }
 }
 
@@ -139,22 +134,8 @@ impl HostOffer {
 /// writers drop such strings and readers ignore them.
 pub fn looks_sensitive(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
-    const KEY_PREFIXES: &[&str] = &[
-        "sk-",
-        "sk_",
-        "ghp_",
-        "gho_",
-        "ghs_",
-        "ghu_",
-        "github_pat_",
-        "xoxb-",
-        "xoxp-",
-        "akia",
-        "aiza",
-        "glpat-",
-        "hf_",
-        "eyj",
-    ];
+    const KEY_PREFIXES: &[&str] =
+        &["sk-", "sk_", "ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "xoxb-", "xoxp-", "akia", "aiza", "glpat-", "hf_", "eyj"];
     lower.contains("://")
         || lower.starts_with("file:")
         || lower.contains('@') && (lower.contains(':') || lower.contains('.'))
@@ -183,6 +164,15 @@ pub struct HostStatus {
     /// readers ignore it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub refused_agents: Vec<crate::outcome::AgentRefusal>,
+    /// The host's operating system (`macos`, `linux`, `windows`; empty:
+    /// not reported), so a placement picker can tell which harnesses run
+    /// there ([`crate::host_fit`]). Additive; older readers ignore it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub os: String,
+    /// The host's agent sandbox tier (`seatbelt`, `bwrap`, `landlock`,
+    /// `unconfined`; empty: not reported). Additive.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub sandbox: String,
 }
 
 /// One offer's readiness and models.
@@ -215,6 +205,8 @@ pub const MAX_REFUSALS: usize = 8;
 pub const MAX_REFUSED_AGENTS: usize = 32;
 /// The longest build string.
 pub const MAX_BUILD: usize = 32;
+/// The longest OS or sandbox tier word a status keeps.
+pub const MAX_PLATFORM_WORD: usize = 16;
 /// A status larger than this (serialized) drops its model lists first, so a
 /// beat stays well inside the relay's presence bound.
 pub const MAX_STATUS_BYTES: usize = 12 * 1024;
@@ -227,40 +219,23 @@ impl HostStatus {
     pub fn sanitized(mut self) -> Self {
         let clean = |s: &str, max: usize| -> Option<String> {
             let t = s.trim();
-            (!t.is_empty()
-                && t.len() <= max
-                && !looks_sensitive(t)
-                && !t.chars().any(char::is_control))
-            .then(|| t.to_string())
+            (!t.is_empty() && t.len() <= max && !looks_sensitive(t) && !t.chars().any(char::is_control)).then(|| t.to_string())
         };
-        self.build = clean(&self.build, MAX_BUILD)
-            .filter(|b| {
-                b.bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c))
-            })
-            .unwrap_or_default();
+        self.build = clean(&self.build, MAX_BUILD).filter(|b| b.bytes().all(|c| c.is_ascii_alphanumeric() || b".-+".contains(&c))).unwrap_or_default();
         self.offers.truncate(MAX_HOST_OFFERS);
-        self.offers
-            .retain(|o| HostModelGateway::valid_name(&o.name));
+        self.offers.retain(|o| HostModelGateway::valid_name(&o.name));
         for o in &mut self.offers {
             o.why = clean(&o.why, MAX_REASON).unwrap_or_default();
             let before = o.models.len();
-            o.models = o
-                .models
-                .iter()
-                .filter_map(|m| clean(m, MAX_MODEL_NAME))
-                .take(MAX_STATUS_MODELS)
-                .collect();
+            o.models = o.models.iter().filter_map(|m| clean(m, MAX_MODEL_NAME)).take(MAX_STATUS_MODELS).collect();
             if o.models.len() != before {
                 o.complete = false;
             }
         }
-        self.refuses = self
-            .refuses
-            .iter()
-            .filter_map(|r| clean(r, MAX_REASON))
-            .take(MAX_REFUSALS)
-            .collect();
+        self.refuses = self.refuses.iter().filter_map(|r| clean(r, MAX_REASON)).take(MAX_REFUSALS).collect();
+        let word = |s: &str| clean(s, MAX_PLATFORM_WORD).filter(|w| w.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())).unwrap_or_default();
+        self.os = word(&self.os);
+        self.sandbox = word(&self.sandbox);
         self.refused_agents.truncate(MAX_REFUSED_AGENTS);
         for r in &mut self.refused_agents {
             r.why = clean(&r.why, MAX_REASON).unwrap_or_default();
@@ -277,6 +252,12 @@ impl HostStatus {
     /// Why this host won't run `agent`, if it said so.
     pub fn refusal_of(&self, agent: uuid::Uuid) -> Option<&crate::outcome::AgentRefusal> {
         self.refused_agents.iter().find(|r| r.agent_id == agent)
+    }
+
+    /// Whether this host can run harness `kind`, from the OS and sandbox
+    /// tier it reported ([`crate::host_fit::can_host_runtime`]).
+    pub fn fit_for(&self, kind: crate::runtime::ModelProviderKind) -> crate::host_fit::HostFit {
+        crate::host_fit::can_host_runtime(kind, &self.os, &self.sandbox)
     }
 
     /// The status of offer `name`.
@@ -306,9 +287,7 @@ impl HostModelGateway {
     pub fn valid_name(name: &str) -> bool {
         !name.is_empty()
             && name.len() <= MAX_GATEWAY_NAME
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
             && !name.starts_with('-')
             && !name.ends_with('-')
     }
@@ -318,11 +297,7 @@ impl HostModelGateway {
 /// the field (an older writer) keeps the offers the host last listed.
 pub fn upsert_sticky(hosts: &mut Vec<WorkspaceHost>, host: &WorkspaceHost) {
     if let Some(slot) = hosts.iter_mut().find(|h| h.id == host.id) {
-        let kept = if host.offers.is_none() {
-            slot.offers.take()
-        } else {
-            None
-        };
+        let kept = if host.offers.is_none() { slot.offers.take() } else { None };
         *slot = host.clone();
         if kept.is_some() {
             slot.offers = kept;
@@ -339,11 +314,7 @@ pub fn signed_by_own_device(host_id: &str, signer: Option<Uuid>) -> bool {
 
 /// Note who signed each allowed host event (`AuthzState::host_signers`): a
 /// record's signer by its id; a removal forgets the id.
-pub fn fold_signers(
-    signers: &mut std::collections::BTreeMap<String, Option<Uuid>>,
-    event: &crate::events::SessionEvent,
-    signer: Option<Uuid>,
-) {
+pub fn fold_signers(signers: &mut std::collections::BTreeMap<String, Option<Uuid>>, event: &crate::events::SessionEvent, signer: Option<Uuid>) {
     use crate::events::SessionEvent;
     match event {
         SessionEvent::WorkspaceHostUpserted { host } => {
@@ -364,19 +335,8 @@ pub fn fold_signers(
 
 /// The hosts readers and pickers use: those whose latest record was signed
 /// by the device whose id it carries (workspace model v3, 5.1, H11).
-pub fn bound_hosts(
-    hosts: &[WorkspaceHost],
-    signers: &std::collections::BTreeMap<String, Option<Uuid>>,
-) -> Vec<WorkspaceHost> {
-    hosts
-        .iter()
-        .filter(|h| {
-            signers
-                .get(&h.id)
-                .is_some_and(|s| signed_by_own_device(&h.id, *s))
-        })
-        .cloned()
-        .collect()
+pub fn bound_hosts(hosts: &[WorkspaceHost], signers: &std::collections::BTreeMap<String, Option<Uuid>>) -> Vec<WorkspaceHost> {
+    hosts.iter().filter(|h| signers.get(&h.id).is_some_and(|s| signed_by_own_device(&h.id, *s))).cloned().collect()
 }
 
 impl WorkspaceHost {
@@ -398,28 +358,17 @@ impl WorkspaceHost {
     /// window ([`HOST_ONLINE_WINDOW_SECS`]) of `now`. Readers with a presence
     /// view use `HostPresence::is_online`, which also counts the beat.
     pub fn is_online(&self, now: &Timestamp) -> bool {
-        now.inner().unix_timestamp() - self.last_seen.inner().unix_timestamp()
-            <= HOST_ONLINE_WINDOW_SECS
+        now.inner().unix_timestamp() - self.last_seen.inner().unix_timestamp() <= HOST_ONLINE_WINDOW_SECS
     }
 
     /// The well-formed offers this host lists (bounded; malformed or unknown
     /// ones dropped). A record from an older writer lists only its gateways.
     pub fn listed_offers(&self) -> Vec<HostOffer> {
         match &self.offers {
-            Some(offers) => offers
-                .iter()
-                .take(MAX_HOST_OFFERS)
-                .filter(|o| o.well_formed())
-                .cloned()
-                .collect(),
+            Some(offers) => offers.iter().take(MAX_HOST_OFFERS).filter(|o| o.well_formed()).cloned().collect(),
             None => self
                 .offered_gateways()
-                .map(|g| HostOffer {
-                    name: g.name.clone(),
-                    kind: OfferKind::Gateway,
-                    harness: String::new(),
-                    wire: g.api.clone(),
-                })
+                .map(|g| HostOffer { name: g.name.clone(), kind: OfferKind::Gateway, harness: String::new(), wire: g.api.clone() })
                 .filter(HostOffer::well_formed)
                 .collect(),
         }
@@ -433,10 +382,7 @@ impl WorkspaceHost {
     /// The well-formed gateways this host offers (bounded; malformed names
     /// dropped).
     pub fn offered_gateways(&self) -> impl Iterator<Item = &HostModelGateway> {
-        self.model_gateways
-            .iter()
-            .take(MAX_HOST_GATEWAYS)
-            .filter(|g| HostModelGateway::valid_name(&g.name))
+        self.model_gateways.iter().take(MAX_HOST_GATEWAYS).filter(|g| HostModelGateway::valid_name(&g.name))
     }
 
     /// Whether this host offers gateway `name`.

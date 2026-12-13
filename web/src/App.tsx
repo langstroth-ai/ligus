@@ -11,6 +11,7 @@ import {
   listWorkspaces,
   getChat,
   listChats,
+  listChannels,
   getContextTelemetry,
   listRuntimes,
   maybeRespond,
@@ -30,10 +31,13 @@ import {
   setWorkspaceRoot,
   getChatLockdown,
   getDearthState,
+  readWorkspaceFile,
 } from "@/lib/ipc";
 import { setShownWorkspace } from "@/lib/shownWorkspace";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatView, runtimePickerLabel } from "@/components/ChatView";
+import { ChatContextCard } from "@/components/ChatContextCard";
+import { useMediaQuery } from "@/lib/useMediaQuery";
 import { ChatRunsOn } from "@/components/ChatRepoChip";
 import { editorStore } from "@/state/editorStore";
 import { liveTurns } from "@/state/liveTurns";
@@ -56,7 +60,7 @@ import { LockdownBar } from "@/components/guards/LockdownBar";
 import { AppStatusBar } from "@/components/AppStatusBar";
 import { blockingBanner } from "@/lib/banners";
 import { DialogHost, promptDialog } from "@/components/Dialog";
-import { IconPencil, IconHexagon, IconStateNeedsYou } from "@/lib/icons";
+import { IconPencil, IconStateNeedsYou, IconMessage, IconDiffFile, IconCode, IconPanelLeft, IconPanelRight, IconGauge } from "@/lib/icons";
 import { CanvasLoading, EmptyCanvas } from "@/components/EmptyCanvas";
 import { CommandPalette } from "@/components/CommandPalette";
 import { ShortcutsSheet } from "@/components/ShortcutsSheet";
@@ -67,7 +71,6 @@ import { useDockBadge, useNeedsYou } from "@/state/useNeedsYou";
 import { needsYouCount, needsYouLabel } from "@/lib/needsYou";
 import { keyLabel, matchShortcut, shortcutKey } from "@/lib/shortcuts";
 import { AdmitBoxModal } from "@/components/AdmitBoxModal";
-import { WorkspaceRail } from "@/components/WorkspaceRail";
 import { FriendsView } from "@/components/FriendsView";
 import { AddWorkspaceModal } from "@/components/AddWorkspaceModal";
 import { BindWorkspacePrompt } from "@/components/BindWorkspacePrompt";
@@ -81,6 +84,19 @@ import { AddAgentSheet } from "@/components/setup/AddAgentSheet";
 import { isSetupFlow } from "@/lib/setup";
 import type { SetupFlowId } from "@/lib/ipc";
 import { useCustomThemes } from "@/lib/customThemes";
+import { knownPane } from "@/lib/panes";
+import {
+  loadChatUi,
+  loadLastChat,
+  loadView,
+  pickRestoredChat,
+  saveChatCode,
+  saveChatMode,
+  saveLastChat,
+  saveView,
+  type CanvasMode,
+} from "@/lib/persistedUi";
+import { createCodeTabsKeeper, type CodeTabsKeeper } from "@/state/codeTabsKeeper";
 import {
   applyActiveTheme,
   loadMode,
@@ -93,7 +109,6 @@ import {
 } from "@/lib/theme";
 
 type View = "workspace" | "friends" | "inbox";
-type CanvasMode = "chat" | "diff" | "code";
 type UtilityPane =
   | "tools"
   | "review"
@@ -101,7 +116,6 @@ type UtilityPane =
   | "vaults"
   | "skills"
   | "workflows"
-  | "flow"
   | "memory"
   | "activity"
   | "context";
@@ -119,6 +133,11 @@ const MAX_MENU_PANE_WIDTH = 420;
 const MIN_UTILITY_PANE_WIDTH = 220;
 const MAX_UTILITY_PANE_WIDTH = 520;
 const MIN_CHAT_WIDTH = 420;
+
+/// The canvas mode a chat was last left in (Chat when it has none saved).
+function savedModeFor(chatId: string): CanvasMode {
+  return loadChatUi(chatId).mode ?? "chat";
+}
 
 function clampUiScale(value: number) {
   return Math.min(MAX_UI_SCALE, Math.max(MIN_UI_SCALE, value));
@@ -150,7 +169,9 @@ export function App() {
   const [palette, setPaletteState] = useState<ThemeName>(loadTheme());
   const [appearanceMode, setAppearanceModeState] = useState<AppearanceMode>(loadMode());
   const customTheme = useCustomThemes();
-  const [view, setView] = useState<View>("workspace");
+  // Reopen where you left off: the workspace, Inbox or Friends view comes back
+  // on relaunch (Settings is a sheet over it and is never restored).
+  const [view, setView] = useState<View>(() => loadView());
   // Settings is a presented sheet over the workspace, not a view — opening it
   // never unmounts the chat behind it. A nonce remounts the sheet so a repeat
   // open (including repeat tray clicks) re-applies the requested tab.
@@ -166,6 +187,8 @@ export function App() {
     setSettingsOpen(true);
   }
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const selectedIdRef = useRef(selectedId);
+  selectedIdRef.current = selectedId;
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [errorsOpen, setErrorsOpen] = useState(false);
@@ -304,6 +327,19 @@ export function App() {
     }
     tourSnapshot.current = null;
   }
+  // Remember the view, and each chat's canvas mode, for the next launch. The
+  // tour rearranges both and puts them back, so nothing is saved while it runs.
+  useEffect(() => {
+    if (!tourOpen) saveView(view);
+  }, [view, tourOpen]);
+  const skipModeSave = useRef(false);
+  useEffect(() => {
+    if (skipModeSave.current) {
+      skipModeSave.current = false;
+      return;
+    }
+    if (selectedId && !tourOpen) saveChatMode(selectedId, mode);
+  }, [selectedId, mode, tourOpen]);
   // Auto-run once per data dir, right after setup.
   const autoTour = shouldAutoTour(settings.data);
   useEffect(() => {
@@ -617,6 +653,25 @@ export function App() {
       .catch(() => {});
   }, [qc, selectedId]);
 
+  // Once the chat's tree is active, its code tabs from last time come back.
+  const codeTabs = useRef<CodeTabsKeeper | null>(null);
+  useEffect(() => {
+    const keeper = createCodeTabsKeeper({
+      store: editorStore,
+      load: loadChatUi,
+      save: saveChatCode,
+      exists: (path) => readWorkspaceFile(path).then(() => true, () => false),
+    });
+    codeTabs.current = keeper;
+    const flush = () => keeper.flush();
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      keeper.dispose();
+      codeTabs.current = null;
+    };
+  }, []);
+
   // Point the backend's effective code dir at the active chat's isolated worktree
   // so the editor/terminal/diff operate on that chat's tree; refetch settings +
   // diffs so workspaceRoot-derived views follow. No-op fallback on a non-git or
@@ -627,6 +682,8 @@ export function App() {
       .then(() => {
         qc.invalidateQueries({ queryKey: ["settings"] });
         qc.invalidateQueries({ queryKey: ["diffs"] });
+        // Only for the chat still open (a quick switch can resolve out of order).
+        if (selectedIdRef.current === selectedId) return codeTabs.current?.switchTo(selectedId);
       })
       .catch(() => {});
   }, [qc, selectedId, view]);
@@ -697,7 +754,7 @@ export function App() {
   // Settings and grant commands act on this workspace, the one on screen.
   setShownWorkspace(activeWorkspaceId);
   const activeWorkspaceName = activeWorkspace?.name?.trim();
-  // The one banner: a lockdown of the open chat, else dearth mode.
+  // The one banner: a lockdown of the open chat, else Guarded mode.
   const lockdown = useQuery({
     queryKey: ["chat-lockdown", selectedId],
     queryFn: () => getChatLockdown(selectedId!),
@@ -737,21 +794,28 @@ export function App() {
     const remembered = lastChatByWs.current.get(wsId);
     if (remembered) {
       setSelectedId(remembered);
+      setMode(savedModeFor(remembered));
       return;
     }
+    // First visit this launch: reopen the chat you had open here last time if
+    // it still exists and isn't archived, else the most recent one.
+    const saved = loadLastChat(wsId);
     let cancelled = false;
     void listChats()
       .then((all) => {
         if (cancelled) return;
         const live = all.filter((c) => !c.archived);
-        const mostRecent = live.length
-          ? [...live].sort(
-              (a, b) => new Date(b.lastActivityAt).getTime() - new Date(a.lastActivityAt).getTime(),
-            )[0]
-          : null;
-        if (!mostRecent) return; // no chats (or transient empty) - leave as-is
-        lastChatByWs.current.set(wsId, mostRecent.id);
-        setSelectedId((prev) => (prev && live.some((c) => c.id === prev) ? prev : mostRecent.id));
+        const pick = pickRestoredChat(saved, all);
+        if (!pick) return; // no chats (or transient empty) - leave as-is
+        // A chat picked by hand while we waited wins.
+        const prev = selectedIdRef.current;
+        if (prev && live.some((c) => c.id === prev)) {
+          lastChatByWs.current.set(wsId, prev);
+          return;
+        }
+        lastChatByWs.current.set(wsId, pick);
+        setSelectedId(pick);
+        setMode(savedModeFor(pick));
       })
       .catch(() => {});
     return () => {
@@ -762,7 +826,9 @@ export function App() {
   // restored on return. Called from the select handlers below.
   const rememberChat = useCallback(
     (id: string) => {
-      if (activeWorkspaceId) lastChatByWs.current.set(activeWorkspaceId, id);
+      if (!activeWorkspaceId) return;
+      lastChatByWs.current.set(activeWorkspaceId, id);
+      saveLastChat(activeWorkspaceId, id);
     },
     [activeWorkspaceId],
   );
@@ -798,7 +864,7 @@ export function App() {
     rememberChat(next);
     setSelectedId(next);
     setView("workspace");
-    setMode("chat");
+    setMode(savedModeFor(next));
     document.querySelector<HTMLElement>(`[data-chat-id="${CSS.escape(next)}"]`)?.scrollIntoView({ block: "nearest" });
   };
   togglePaneRef.current = (pane) => {
@@ -807,7 +873,7 @@ export function App() {
     else openUtilityPane(pane);
   };
 
-  // Cross-surface jumps (Flow board → chat, …): select the chat, then flash the
+  // Cross-surface jumps (Review → chat, …): select the chat, then flash the
   // message if one was named.
   useEffect(() => {
     const onOpen = (e: Event) => {
@@ -864,13 +930,36 @@ export function App() {
   }
 
   function openUtilityPane(pane: UtilityPane) {
-    setUtilityPane(pane);
+    setUtilityPane(knownPane(pane));
     setShowUtilityPane(true);
     // Asking for a pane leaves focus mode, so the pane actually shows.
     setFocusMode(false);
   }
   const showSidebar = sidebarVisible && !focusMode;
   const showRail = showUtilityPane && !focusMode;
+  // The chat's context card sits beside the transcript when no pane is open
+  // and the window is wide enough for both; otherwise the header keeps its
+  // context pill.
+  const wideEnough = useMediaQuery("(min-width: 1180px)");
+  // The open chat's channel, for the header's breadcrumb (same keys as the
+  // sidebar's queries, so they're shared).
+  const crumbChats = useQuery({ queryKey: ["chats", activeWorkspaceId], queryFn: listChats });
+  const crumbChannels = useQuery({ queryKey: ["channels", activeWorkspaceId], queryFn: listChannels });
+  const activeChannelName = useMemo(() => {
+    const ch = (crumbChats.data ?? []).find((c) => c.id === selectedId)?.channelId;
+    return ch ? (crumbChannels.data ?? []).find((x) => x.id === ch)?.name?.toLowerCase() : undefined;
+  }, [crumbChats.data, crumbChannels.data, selectedId]);
+  const showContextCard = mode === "chat" && !showRail && !focusMode && wideEnough && !!selectedId;
+  const contextPct = contextTelemetry.data
+    ? Math.min(
+        100,
+        Math.round(
+          ((contextTelemetry.data.systemPromptTokens + contextTelemetry.data.keptTokens) /
+            Math.max(1, contextTelemetry.data.contextWindowTokens)) *
+            100,
+        ),
+      )
+    : null;
 
   function startMenuResize(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -993,13 +1082,13 @@ export function App() {
   const tourSteps: TourStep[] = [
     {
       title: "Welcome to Ligus",
-      body: "A 30-second tour of the workspace. Skip anytime — you can reopen this from the ⓘ button in the left rail, or ⌘K → “Take the tour.”",
+      body: "A 30-second tour of the workspace. Skip anytime — you can reopen it from ⌘K → “Take the tour.”",
     },
     {
       anchor: "workspaces",
       placement: "right",
       title: "Your workspaces",
-      body: "Each workspace is a project — and, once you connect a relay, a team. Switch between them here, or use + to create or join one.",
+      body: "Each workspace is a project — and, once you connect a relay, a team. Click the workspace's name to switch, or to create or join another.",
       before: () => setView("workspace"),
     },
     {
@@ -1048,7 +1137,7 @@ export function App() {
       anchor: "help",
       placement: "right",
       title: "You’re all set",
-      body: "That’s the tour. Reopen it anytime from this ⓘ button, or press ⌘K and search “tour.” Happy building.",
+      body: "That’s the tour. Reopen it anytime: press ⌘K and search “tour.” Happy building.",
       before: () => setShowUtilityPane(tourSnapshot.current?.utility ?? false),
     },
   ];
@@ -1096,10 +1185,12 @@ export function App() {
               await qc.invalidateQueries({ queryKey: ["chats"] });
               await qc.invalidateQueries({ queryKey: ["settings"] });
               lastChatByWs.current.set(workspaceId, id);
+              saveLastChat(workspaceId, id);
             } else {
               rememberChat(id);
             }
             setSelectedId(id);
+            setMode(savedModeFor(id));
             setView("workspace");
           },
           selectWorkspace: async (id) => {
@@ -1166,17 +1257,6 @@ export function App() {
             window.setTimeout(() => document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")?.focus(), 0),
         }}
       />
-      {!focusMode && (
-      <WorkspaceRail
-        onJoinRoom={() => setAddWsOpen(true)}
-        onOpenFriends={() => setView("friends")}
-        sidebarVisible={sidebarVisible}
-        onToggleSidebar={() => setSidebarVisible((v) => !v)}
-        onOpenSettings={() => openSettings()}
-        onOpenHelp={() => startTour()}
-        settingsActive={settingsOpen}
-      />
-      )}
       <AddWorkspaceModal open={addWsOpen} onClose={() => setAddWsOpen(false)} />
       {showSidebar && (
       <Sidebar
@@ -1191,11 +1271,16 @@ export function App() {
         displayName={settings.data?.displayName ?? "You"}
         utilityPane={utilityPane}
         onAdmitBox={activeWorkspace?.kind === "room" ? () => setAdmitBoxOpen(true) : undefined}
+        workspaceIcon={activeWorkspace?.iconUrl ?? null}
+        workspaceIsLocal={activeWorkspace?.kind === "local"}
+        onJoinWorkspace={() => setAddWsOpen(true)}
+        onOpenPeople={() => setView("friends")}
+        paneOpen={showRail}
         onSelect={(id) => {
           rememberChat(id);
           setSelectedId(id);
           setView("workspace");
-          setMode("chat");
+          setMode(savedModeFor(id));
         }}
         onOpenSettings={() => openSettings()}
         onAddWorkspace={async () => {
@@ -1212,6 +1297,9 @@ export function App() {
           await setWorkspaceRoot(path);
           // Don't blank the selection — the default-view effect restores the chat
           // (and channel) you last had open in this workspace once it re-fires.
+          // This reset isn't your choice for the chat still selected, so it
+          // isn't saved as that chat's mode.
+          if (modeRef.current !== "chat") skipModeSave.current = true;
           setMode("chat");
           setUtilityPane("tools");
           await refreshWorkspaceShell();
@@ -1335,8 +1423,10 @@ export function App() {
           <>
             <ChatHeaderBar
               title={activeChat.data?.title ?? "New Chat"}
+              channelCrumb={activeChannelName}
+              onShowSidebar={!showSidebar && !focusMode ? () => setSidebarVisible(true) : undefined}
               runsOn={
-                selectedId ? (
+                selectedId && !showContextCard ? (
                   <ChatRunsOn
                     sessionId={selectedId}
                     runtime={currentRuntime ? runtimePickerLabel(currentRuntime) : null}
@@ -1344,19 +1434,7 @@ export function App() {
                   />
                 ) : undefined
               }
-              contextPct={
-                contextTelemetry.data
-                  ? Math.min(
-                      100,
-                      Math.round(
-                        ((contextTelemetry.data.systemPromptTokens +
-                          contextTelemetry.data.keptTokens) /
-                          Math.max(1, contextTelemetry.data.contextWindowTokens)) *
-                          100,
-                      ),
-                    )
-                  : null
-              }
+              contextPct={showContextCard ? null : contextPct}
               onOpenContext={() => openUtilityPane("context")}
               workspaceCrumb={showSidebar ? undefined : workspaceLabel}
               focus={focusMode ? { needsYou: needsYouCount(needsYou), onExit: () => setFocusMode(false), onOpenInbox: () => { setFocusMode(false); setView("inbox"); } } : undefined}
@@ -1395,6 +1473,7 @@ export function App() {
                 {mode === "chat" && (
                   <ChatView
                     sessionId={selectedId}
+                    hideRepoChip={showContextCard}
                     runtimes={runtimeItems}
                     currentRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                     onOpenTools={() => openUtilityPane("tools")}
@@ -1433,6 +1512,17 @@ export function App() {
                 </PaneErrorBoundary>
               </div>
 
+              {showContextCard && selectedId && (
+                <PaneErrorBoundary label="This panel">
+                  <ChatContextCard
+                    sessionId={selectedId}
+                    contextPct={contextPct}
+                    onOpenDiff={() => setMode("diff")}
+                    onOpenContext={() => openUtilityPane("context")}
+                  />
+                </PaneErrorBoundary>
+              )}
+
               {showRail && (
                 <>
                   <PaneResizeHandle
@@ -1448,10 +1538,10 @@ export function App() {
                       activeRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                       onChangePane={setUtilityPane}
                       onClose={() => setShowUtilityPane(false)}
-                      // The pane's own icon rail duplicates the sidebar's
-                      // Workspace list (F10) — only show it when the sidebar is
-                      // hidden, so panes stay reachable without doubling nav.
-                      showPaneRail={!sidebarVisible}
+                      // The sidebar keeps only Review and Agents & tools, so
+                      // the panel's own icon rail is how the other panes
+                      // (context, skills, vaults…) are reached.
+                      showPaneRail
                     />
                   </PaneErrorBoundary>
                 </>
@@ -1460,7 +1550,7 @@ export function App() {
           </>
         )}
         {/* State that doesn't need you lives here, at the foot of the canvas;
-            only a blocking state (Lockdown, Dearth) gets the one banner up top. */}
+            only a blocking state (Lockdown, Guarded mode) gets the one banner up top. */}
         <AppStatusBar
           onOpenSettings={(tab) => openSettings(tab)}
           onOpenReview={() => {
@@ -1487,6 +1577,11 @@ export function App() {
           onAppearanceModeChange={setAppearanceMode}
           onClose={() => setSettingsOpen(false)}
           activeChat={selectedId ? { id: selectedId, title: activeChat.data?.title ?? "" } : null}
+          onOpenPeople={() => {
+            setSettingsOpen(false);
+            setView("workspace");
+            openUtilityPane("people");
+          }}
         />
       )}
       {/* After Settings so it stacks above it when opened from there. */}
@@ -1511,12 +1606,11 @@ function PaneResizeHandle({
       role="separator"
       aria-orientation="vertical"
       aria-label={ariaLabel}
-      className="relative w-1.5 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[color:var(--ligus-overlay)] active:bg-[color:var(--ligus-overlay)]"
-      style={{ touchAction: "none" }}
+      // No width and no line of its own: it sits on the neighbouring pane's
+      // border, with a grab area either side (styles.css .col-grip).
+      className="col-grip"
       onPointerDown={onPointerDown}
-    >
-      <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-[color:var(--ligus-line)]" />
-    </div>
+    />
   );
 }
 
@@ -1531,16 +1625,16 @@ function CanvasModeTabs({
   mode: CanvasMode;
   onChangeMode: (m: CanvasMode) => void;
 }) {
-  const tabs: { id: CanvasMode; label: string }[] = [
-    { id: "chat", label: "Chat" },
-    { id: "diff", label: "Diff" },
-    { id: "code", label: "Code" },
+  const tabs: { id: CanvasMode; label: string; icon: ReactNode }[] = [
+    { id: "chat", label: "Chat", icon: <IconMessage size={15} /> },
+    { id: "diff", label: "Diff", icon: <IconDiffFile size={15} /> },
+    { id: "code", label: "Code", icon: <IconCode size={15} /> },
   ];
   return (
     <div
       data-tour="canvas-tabs"
-      className="flex shrink-0 items-center gap-0.5 rounded-xl border p-0.5"
-      style={{ borderColor: "var(--ligus-line)", background: "var(--ligus-mist)" }}
+      className="flex shrink-0 items-center gap-0.5 rounded-lg p-0.5"
+      style={{ background: "var(--ligus-mist)" }}
       role="tablist"
       aria-label="Canvas mode"
     >
@@ -1548,17 +1642,18 @@ function CanvasModeTabs({
         <button
           key={t.id}
           role="tab"
-          data-tip={CANVAS_TAB_HINT[t.id]}
+          data-tip={`${t.label}: ${CANVAS_TAB_HINT[t.id]}`}
+          aria-label={t.label}
           aria-selected={mode === t.id}
           onClick={() => onChangeMode(t.id)}
-          className="rounded-lg px-3 py-1 text-sm font-medium transition-colors hover:text-ink"
+          className="grid h-7 w-8 place-items-center rounded-md transition-colors hover:text-ink"
           style={{
             background: mode === t.id ? "var(--ligus-panel)" : "transparent",
             color: mode === t.id ? "var(--ligus-ink)" : "var(--ligus-ink-soft)",
             boxShadow: mode === t.id ? "var(--ligus-shadow-1)" : undefined,
           }}
         >
-          {t.label}
+          {t.icon}
         </button>
       ))}
     </div>
@@ -1595,6 +1690,13 @@ function FocusControls({ needsYou, onExit, onOpenInbox }: { needsYou: number; on
   );
 }
 
+/// A chat named like its channel ("general" in #general) is the channel's own
+/// chat: its breadcrumb is just "#general", not "#general / general".
+export function sameAsChannel(title: string, channel: string): boolean {
+  const norm = (s: string) => s.trim().replace(/^#/, "").toLowerCase();
+  return norm(title) === norm(channel);
+}
+
 /// Single compact chat header: title + rename, where the chat runs, the
 /// Chat/Diff mode tabs, and the Tools toggle. Sync state lives in the status
 /// bar at the foot of the canvas.
@@ -1609,8 +1711,14 @@ function ChatHeaderBar({
   contextPct,
   onOpenContext,
   workspaceCrumb,
+  channelCrumb,
+  onShowSidebar,
   focus,
 }: {
+  /// The chat's channel, for the "#general / title" breadcrumb.
+  channelCrumb?: string;
+  /// The sidebar is hidden: a way back.
+  onShowSidebar?: () => void;
   title: string;
   /// One quiet line under the title: where the chat runs.
   runsOn?: ReactNode;
@@ -1630,31 +1738,42 @@ function ChatHeaderBar({
   focus?: { needsYou: number; onExit: () => void; onOpenInbox: () => void };
 }) {
   return (
-    <div
-      className="flex items-center gap-3 border-b px-4 py-2"
-      style={{ borderColor: "var(--ligus-line)" }}
-    >
-      <div className="flex min-w-0 flex-1 flex-col">
-      <div className="flex min-w-0 items-center gap-1.5">
+    <div className="flex h-[52px] shrink-0 items-center gap-2 px-4">
+      {onShowSidebar && (
+        <button
+          className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-ink-soft transition-colors hover:bg-[color:var(--ligus-hover)] hover:text-ink"
+          data-tip="Show sidebar (⌘B)"
+          aria-label="Show sidebar"
+          onClick={onShowSidebar}
+        >
+          <IconPanelLeft size={15} />
+        </button>
+      )}
+      <div className="group/title flex min-w-0 flex-1 items-center gap-2 text-[14px]">
         {workspaceCrumb && (
           <>
-            <span className="shrink-0 truncate text-base font-semibold tracking-tight text-ink-soft">
-              {workspaceCrumb}
-            </span>
-            <span className="shrink-0 text-ink-soft" aria-hidden>/</span>
+            <span className="shrink-0 truncate text-ink-soft">{workspaceCrumb}</span>
+            <span className="shrink-0 text-ink-faint" aria-hidden>/</span>
           </>
         )}
-        <h1 className="ligus-title truncate">{title}</h1>
+        {channelCrumb && !sameAsChannel(title, channelCrumb) && (
+          <>
+            <span className="shrink-0 truncate text-ink-soft">#{channelCrumb}</span>
+            <span className="shrink-0 text-ink-faint" aria-hidden>/</span>
+          </>
+        )}
+        <h1 className="ligus-title chat-crumb-title min-w-0 truncate" onDoubleClick={onRename}>
+          {channelCrumb && sameAsChannel(title, channelCrumb) ? `#${channelCrumb}` : title}
+        </h1>
         <button
-          className="shrink-0 rounded-md p-1 text-ink-faint transition-colors hover:bg-[color:var(--ligus-hover)] hover:text-ink"
+          className="shrink-0 rounded-md p-1 text-ink-faint opacity-0 transition hover:bg-[color:var(--ligus-hover)] hover:text-ink focus:opacity-100 group-hover/title:opacity-100"
           data-tip="Rename chat"
           aria-label="Rename chat"
           onClick={onRename}
         >
-          <IconPencil size={13} />
+          <IconPencil size={12} />
         </button>
-      </div>
-      {runsOn}
+        {runsOn && <span className="ml-1 min-w-0 truncate">{runsOn}</span>}
       </div>
 
       {focus && <FocusControls {...focus} />}
@@ -1664,15 +1783,11 @@ function ChatHeaderBar({
           onClick={onOpenContext}
           data-tip={`${contextPct}% of the model's context window in use — open the Context pane`}
           aria-label="Context usage"
-          className="flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors hover:border-[color:var(--ligus-accent-cool)]"
-          style={{
-            borderColor: "var(--ligus-line)",
-            background: "var(--ligus-mist)",
-            color: contextPct >= 80 ? "var(--ligus-warn-ink)" : "var(--ligus-ink)",
-          }}
+          className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs transition-colors hover:bg-[color:var(--ligus-hover)]"
+          style={{ color: contextPct >= 80 ? "var(--ligus-warn-ink)" : "var(--ligus-ink-soft)" }}
         >
-          <IconHexagon size={11} />
-          {contextPct}% context
+          <IconGauge size={12} />
+          {contextPct}%
         </button>
       )}
 
@@ -1681,18 +1796,15 @@ function ChatHeaderBar({
       <button
         onClick={onToggleTools}
         aria-pressed={utilityPaneVisible}
-        className="shrink-0 rounded-xl border px-3 py-1 text-sm font-medium transition-colors"
+        data-tip={utilityPaneVisible ? "Close the side panel" : "Open the side panel: agents, tools, review, context…"}
+        aria-label="Side panel"
+        className="grid h-7 w-8 shrink-0 place-items-center rounded-md transition-colors hover:bg-[color:var(--ligus-hover)]"
         style={{
-          borderColor: utilityPaneVisible
-            ? "color-mix(in srgb, var(--ligus-accent-cool) 40%, transparent)"
-            : "var(--ligus-line)",
-          background: utilityPaneVisible
-            ? "color-mix(in srgb, var(--ligus-accent-cool) 18%, transparent)"
-            : "var(--ligus-mist)",
-          color: "var(--ligus-ink)",
+          color: utilityPaneVisible ? "var(--ligus-ink)" : "var(--ligus-ink-soft)",
+          background: utilityPaneVisible ? "var(--ligus-mist)" : undefined,
         }}
       >
-        Tools
+        <IconPanelRight size={15} />
       </button>
     </div>
   );

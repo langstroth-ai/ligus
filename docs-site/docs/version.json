@@ -1,6 +1,6 @@
 {
-  "tag": "v0.5.0",
-  "name": "Ligus 0.5.0",
+  "tag": "v0.8.2",
+  "name": "Ligus 0.8.2",
   "url": "https://github.com/langstroth-ai/ligus/releases/latest",
-  "notes": "Ligus (short for ligustica) 0.5.0 makes you one person on all your devices: link a new device with a short code, and one link brings all your workspaces. Adding an agent is one step, with its model and where it runs. A turn that can't run says so instead of quietly falling back, and a Set up Ligus checklist shows what's left. Update the box and every device first. See https://docs.langstroth.ai/ligus/reference/whats-new/."
+  "notes": "Ligus (short for ligustica) 0.8.2 fixes chats that showed a reply as \"generating\" forever or drew your message twice, makes Stop and turn-taking behave in chats with several people and agents, and finds MCP servers you've already set up for other tools. See https://docs.langstroth.ai/ligus/reference/whats-new/."
 }

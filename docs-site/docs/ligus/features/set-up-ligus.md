@@ -9,7 +9,7 @@ what's left over, and nothing is removed until you confirm it.
 ![Settings, Set up Ligus: you, your passkeys, this device, your other devices, your phone, a box with an update available, your agents, the workspace on rules 3 with Upgrade, and Clean up (demo data)](../images/desktop-setup-checklist-light.png#only-light){ width="920" loading=lazy }
 ![Settings, Set up Ligus: you, your passkeys, this device, your other devices, your phone, a box with an update available, your agents, the workspace on rules 3 with Upgrade, and Clean up (demo data)](../images/desktop-setup-checklist-dark.png#only-dark){ width="920" loading=lazy }
 
-## The rows
+## The rows {#the-rows}
 
 ```
 ✓ You          Ana · picture
@@ -20,6 +20,7 @@ what's left over, and nothing is removed until you confirm it.
 ✓ Box          box-1 · 0.4.1 (0.5.0 out)                                  How to upgrade
 ✓ Agents       @coder on box-1 · @reviewer on your devices
 ✓ Workspace    Team · rules 3 · Upgrade available                         Upgrade
+• Workspace home  This device starts chats from dev; home uses main       Review
 • Clean up     1 member who asked to leave · 1 device never finished      Clean up
 ```
 
@@ -28,12 +29,22 @@ what's left over, and nothing is removed until you confirm it.
 | **You** | your profile name, and whether it has a picture | **Set your name** when you never set one |
 | **Passkey** | how many passkeys you hold and whether you saved a recovery key | **Add a passkey**, or **Save a recovery key** when you have passkeys but no recovery key |
 | **This device** | the name every member sees for this device | **Name it** when it has none |
+| **Sandbox** | desktop on Linux only, and only when AppArmor keeps bubblewrap out: the sandbox tier in use, and that local servers stay off | **Show fix**: the [AppArmor profile for bwrap](../../operate/ops/linux-sandbox.md#apparmor-profile) to paste in a terminal, with Copy (Ligus never runs it) |
 | **My devices** | your other computers, terminals and boxes; a dot when one was approved and never used, or has been idle for 30 days | **Add a computer** when this is your only device, **Review** otherwise |
 | **Phone** | your phones, and push when the surface can tell (the phone and its box can; the desktop can't) | **Add a phone**; **Turn on push** on the phone when it's off |
 | **Box** | the workspace's always-on boxes and workers, their release, a newer one when there is one, and offline | **Add a box** (optional), **How to upgrade** when a newer release is out: run `ligus-local upgrade` on the box. Nothing upgrades a box on its own |
 | **Agents** | each agent and where it answers: a host's name, "your devices", or a teammate's devices; why one doesn't answer ("offline", "host removed") | **Add an agent** when there are none, **Review** when none of them would answer now |
 | **Workspace** | the workspace's name and its rules version | **Upgrade** for Owners when this build supports a newer rules version (Settings > Passkeys & keys) |
+| **Workspace home** | shown only when this device's relay or base branch differs from the workspace home an Admin published, and how | **Review** opens Settings → Folder & Git → **Workspace home**, where an Admin can also publish this device's setup as home |
 | **Clean up** | how many leftovers there are, by kind | **Clean up** |
+
+On the desktop, one more row follows **Agents**: **Sandbox**, ✓ with this
+device's sandbox tier, or a dot while your own agents run
+[without the sandbox](../concepts/security.md#unsandboxed) here (until you
+quit Ligus or kept off, and whether Ligus's own data stays guarded), with
+**Review** to open Settings → Sandbox. It is this desktop's own row: `ligus
+setup`, `lt` and the phone show the shared rows above (`ligus sandbox status`
+on a box).
 
 The marks:
 
@@ -75,7 +86,7 @@ devices on the desktop).
 
     **Settings > Set up Ligus** (the first item under **You**). Also: the
     quiet **Set up Ligus** link on the empty Home, **⌘K** > **Set up Ligus**,
-    and **See what's left to set up** at the end of the first run. Each row's
+    and **Set up after Start** on the first run's Phone row. Each row's
     button opens the place that does it (Profile, Passkeys & keys, My devices,
     Add a phone, the Add a box or Add an agent setup). Clean up opens in place.
 

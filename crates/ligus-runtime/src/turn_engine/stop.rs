@@ -68,10 +68,14 @@ impl StopSignal {
     }
 }
 
+/// A registered turn: its signal, and the person who started it (`None`:
+/// not attributed).
+type Entry = (StopSignal, Option<String>);
+
 /// The turns (and dispatch waits) running on this host, per chat.
 #[derive(Debug, Default)]
 pub struct TurnStops {
-    chats: Mutex<HashMap<Uuid, Vec<StopSignal>>>,
+    chats: Mutex<HashMap<Uuid, Vec<Entry>>>,
     /// Shutting down: every turn registered from now on is born stopped.
     closed: std::sync::atomic::AtomicBool,
 }
@@ -84,12 +88,19 @@ impl TurnStops {
     /// A fresh signal for a turn in `chat`, registered until the returned
     /// guard drops.
     pub fn register(self: &Arc<Self>, chat: Uuid) -> TurnStopGuard {
+        self.register_as(chat, None)
+    }
+
+    /// [`Self::register`] for a turn `requester` (a person) started, so a
+    /// Stop from this device's person ([`Self::stop_requested_by`]) leaves
+    /// a teammate's turn running here alone.
+    pub fn register_as(self: &Arc<Self>, chat: Uuid, requester: Option<String>) -> TurnStopGuard {
         let signal = StopSignal::new();
         let mut chats = self.lock();
         if self.closed.load(std::sync::atomic::Ordering::SeqCst) {
             signal.stop();
         }
-        chats.entry(chat).or_default().push(signal.clone());
+        chats.entry(chat).or_default().push((signal.clone(), requester));
         drop(chats);
         TurnStopGuard { stops: self.clone(), chat, signal }
     }
@@ -101,7 +112,7 @@ impl TurnStops {
         let chats = self.lock();
         let Some(list) = chats.get(&chat) else { return 0 };
         let mut n = 0;
-        for s in list {
+        for (s, _) in list {
             if message.is_none() || s.message_id() == message {
                 s.stop();
                 n += 1;
@@ -110,15 +121,36 @@ impl TurnStops {
         n
     }
 
+    /// The Stop button of `requester`'s device: the turn whose reply is
+    /// `message` when it is given, else only the turns and dispatch waits in
+    /// `chat` that `requester` started (and unattributed ones), never a
+    /// teammate's turn that runs on this device. Returns how many were
+    /// stopped.
+    pub fn stop_requested_by(&self, chat: Uuid, message: Option<Uuid>, requester: &str) -> usize {
+        if message.is_some() {
+            return self.stop(chat, message);
+        }
+        let chats = self.lock();
+        let Some(list) = chats.get(&chat) else { return 0 };
+        let mine = list.iter().filter(|(_, who)| who.as_deref().is_none_or(|w| w == requester));
+        mine.map(|(s, _)| s.stop()).count()
+    }
+
     /// Shutdown: stop every turn, and every turn registered after this.
     pub fn close(&self) -> usize {
         let chats = self.lock();
         self.closed.store(true, std::sync::atomic::Ordering::SeqCst);
-        chats.values().flatten().map(StopSignal::stop).count()
+        chats.values().flatten().map(|(s, _)| s.stop()).count()
     }
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// The running turns that have begun their reply: `(chat, reply)`.
+    pub fn running_replies(&self) -> Vec<(Uuid, Uuid)> {
+        let chats = self.lock();
+        chats.iter().flat_map(|(c, list)| list.iter().filter_map(|(s, _)| s.message_id().map(|m| (*c, m)))).collect()
     }
 
     /// How many turns are registered for `chat`.
@@ -126,7 +158,7 @@ impl TurnStops {
         self.lock().get(&chat).map_or(0, Vec::len)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Vec<StopSignal>>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Uuid, Vec<Entry>>> {
         self.chats.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -149,7 +181,7 @@ impl Drop for TurnStopGuard {
     fn drop(&mut self) {
         let mut chats = self.stops.lock();
         if let Some(list) = chats.get_mut(&self.chat) {
-            list.retain(|s| !s.same(&self.signal));
+            list.retain(|(s, _)| !s.same(&self.signal));
             if list.is_empty() {
                 chats.remove(&self.chat);
             }
@@ -187,6 +219,28 @@ mod tests {
         assert_eq!(stops.running(chat), 1);
         drop(b);
         assert_eq!(stops.running(chat), 0);
+    }
+
+    /// A message-less Stop from this device's person stops only the turns
+    /// they started: a teammate's turn running here keeps running, unless
+    /// named by its reply, and shutdown stops it.
+    #[test]
+    fn a_chat_stop_leaves_a_teammates_turn_alone() {
+        let stops = TurnStops::new();
+        let chat = Uuid::new_v4();
+        let mine = stops.register_as(chat, Some("me".into()));
+        let theirs = stops.register_as(chat, Some("teammate".into()));
+        let unattributed = stops.register(chat);
+        assert_eq!(stops.stop_requested_by(chat, None, "me"), 2);
+        assert!(mine.signal().is_stopped() && unattributed.signal().is_stopped());
+        assert!(!theirs.signal().is_stopped(), "a teammate's turn runs on");
+        let m = Uuid::new_v4();
+        theirs.signal().bind_message(m);
+        assert_eq!(stops.stop_requested_by(chat, Some(m), "me"), 1, "named by its reply");
+        assert!(theirs.signal().is_stopped());
+        let other = stops.register_as(chat, Some("teammate".into()));
+        stops.close();
+        assert!(other.signal().is_stopped(), "shutdown stops every turn");
     }
 
     #[test]

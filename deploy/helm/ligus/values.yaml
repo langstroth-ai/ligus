@@ -164,11 +164,13 @@ worker:
   #     existingSecret: acme-build-1-admission   # admission code
   #     secretKey: admission
   #   permissionMode: acceptEdits   # overrides worker.permissionMode
-  #   resources: {}
-  #   podSecurityContext: {}      # replaces the chart's (UID 65532, ...) for
-  #   securityContext: {}         # images that need another UID or a
-  #                               # writable root; keep Pod Security
-  #                               # "restricted" (non-root, no caps)                 # overrides worker.resources
+  #   resources: {}               # overrides worker.resources
+  #   podSecurityContext: {}      # merged over the chart's (UID 65532, ...)
+  #   securityContext: {}         # for images that need another UID or a
+  #                               # writable root; the chart refuses one that
+  #                               # leaves Pod Security "restricted" (drop
+  #                               # ALL, no privilege escalation, non-root,
+  #                               # seccomp)
   # LIGUS_WORKER_PERMISSION_MODE for CLI agents (for example acceptEdits).
   permissionMode: ""
   terminationGracePeriodSeconds: 60

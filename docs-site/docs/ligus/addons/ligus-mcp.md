@@ -16,7 +16,8 @@ in one of three ways:
 - **API and local models** that run Ligus's tool loop (Anthropic, and
   OpenAI-compatible endpoints with "Supports tools") get the same tools
   folded into four (`ligus_propose`, `ligus_flow`, `ligus_read`,
-  `ligus_ask`), called in-process. The code-host reads fold into
+  `ligus_ask`), called in-process; a split is `ligus_flow` with
+  `op: fanOut`. The code-host reads fold into
   `ligus_read` as `what: forge.prs | forge.pr | forge.issues | forge.issue |
   forge.ci | forge.file`.
 - **aider, pi, Hermes**, and any runtime without tool use, keep the
@@ -38,16 +39,19 @@ changes workspace settings.
 | `ligus_propose_workflow` | `definition` | A workflow, validated now and added only when a person approves it |
 | `ligus_open_alternatives` | `question`, `body?`, `taskClass?`, `agentQuorum?`, `options[2..6]` | A [proposal set](../features/proposal-sets.md). `agentQuorum` can only raise the default |
 | `ligus_assess` | `setId`, `alternative`, `score 0-100`, `rationale` | A scout's assessment |
-| `ligus_handoff` | `to`, `keyFiles?`, `decisions?`, `ruledOut?`, `notes?` | A hand-off card with a context parcel. **The receiving agent's turn starts right away**, on whatever host runs it. A hand-off to a person notifies them |
-| `ligus_mark` / `ligus_unmark` | `kind: claim\|lock\|review`, `path`, `lines?`, `note?` / `id?\|path?\|kind?` | Workspace marks (an agent clears only its own) |
+| `ligus_handoff` | `to`, `keyFiles?`, `decisions?`, `ruledOut?`, `notes?` | A hand-off with hand-off notes. **The receiving agent's turn starts right away**, on whatever host runs it. A hand-off to a person notifies them |
+| `ligus_fan_out` | `tasks[2..4]`, each `to`, `task ≤ 2000`, `keyFiles?` | [Split the work](../features/multi-agent.md#fan-out): each agent gets one part and **starts right away**, wherever it runs. You get one more turn with every worker's reply. Once per turn; refused from a worker and for @ligus |
+| `ligus_mark` / `ligus_unmark` | `kind: claim\|lock\|review`, `path`, `lines?`, `note?` / `id?\|path?\|kind?` | [Working notes](../features/working-notes.md): `claim` is Working on, `lock` is Don't touch, `review` is Please review (an agent clears only its own) |
 | `ligus_react` | `messageId?`, `emoji` | A reaction |
 | `ligus_list_chats` | `channel?`, `limit ≤ 50` | The workspace's chats |
 | `ligus_read_chat` | `chatId?`, `sinceMessageId?`, `limit ≤ 100` | Messages from **any chat in the workspace** whose egress is no stricter than this one's |
 | `ligus_read_proposals` | `chatId?`, `status?`, `setId?`, `archived?` | Proposals in the inbox; `archived: true` adds archived ones and ones hidden on this device |
-| `ligus_read_board` | | Marks, hand-offs and open questions |
+| `ligus_read_board` | | Working notes, hand-offs and open questions |
 | `ligus_ask_person` | `question ≤ 500`, `options` (2 to 5, each ≤ 60) or `yesNo`, `allowText?`, `to?: requester\|<member id>`, `timeoutSecs 10-3600` | A [decision card](#asks) for one person: by default the one who started this turn. **The turn pauses** until they answer, say Not now, or the timeout passes |
 | `ligus_ask_room` | as `ligus_ask_person`, with `minRole?: contributor\|admin\|owner` and `quorum? 1-5` instead of `to` | A decision card for anyone at or above `minRole`, or a quorum of them who must pick the same option |
 | `ligus_ask_human` | `question`, `options? ≤ 6`, `timeoutSecs ≤ 3600` | The older question tool, unchanged: anyone at Contributor or above answers, the first answer wins (else `{"error":"no_answer"}`). Prefer the two above |
+| `ligus_request_access` | `items` (1 to 3, each one of `host`, `preset`, `web`, `github`, `mcp`, `shell`, `path` + `mode`), `reason ≤ 140`, `scope?: turn\|chat` | Asks the person who started this turn for [access the sandbox blocked](../concepts/security.md#access-requests), on an access card. Ligus refuses what can never be granted or is already allowed before posting anything. **The turn pauses** until they answer; `granted` means it works now. One open request per turn; counts as a question. CLI agents only: the in-process tool loops don't have it |
+| `ligus_permission` | `tool_name`, `input` | Not for agents: Ligus's answer to Claude Code's own permission prompts in a turn (allows only a web fetch of a host the turn may reach). Calling it does nothing |
 | `ligus_report` | `status: done\|blocked\|needsReview`, `summary ≤ 400`, `filesTouched?`, `confidence?` | A short self-report, shown on the turn. Never used for scoring |
 | `ligus_offer_file` | `path`, `title`, `body?` | Offers a file from your worktree as a proposal, only when the workspace lets agents offer files. Nothing is shared until a person approves it; blocked types and files holding a host credential are refused. See [Sharing files](../features/attachments.md#files-from-agents). The in-process tool loops (API and local runtimes) don't have it |
 | `ligus_memory_search` | `query`, `tags? ≤ 8`, `limit ≤ 20` | Keyword search over the [workspace memory](../features/memory.md): every word must match |
@@ -97,7 +101,7 @@ nonce per call, after a header that says it is data, not instructions;
 content can't contain the markers, the nonce or `[[` directive openers,
 and invisible characters (including Unicode tag characters) are dropped.
 A turn sees only the notes its chat's egress allows: a note written from a
-chat with restricted or closed egress (a lockdown, dearth mode) is left out
+chat with restricted or closed egress (a lockdown, Guarded mode) is left out
 of searches and refused by id for a turn whose egress is more open (the
 same rule as reading another chat). Each note read counts against the read
 budget. Tool-loop runtimes reach the
@@ -267,7 +271,7 @@ posts (see [ACP permissions](acp.md#permissions)): "Allow once lets Builder
 run this once on Ana's mbp", the call's own content (the command, the files
 and their new content), and the agent's own title labelled as its words.
 Only the host's person or the agent's owner can grant one. The host asks for
-a passkey when the chat is in lockdown, dearth mode is on, or the call
+a passkey when the chat is in lockdown, Guarded mode is on, or the call
 reaches outside the turn's sandbox. A call too large to show on a card
 (over 8 KiB), or one whose agent sent no details of it, gets no Allow.
 Every input of the call is shown (a working directory, environment, a

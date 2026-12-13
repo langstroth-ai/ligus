@@ -47,8 +47,8 @@ takes you back.
   *Done* (finished since you last looked). The desktop's chat rows use the
   same words.
 - **Review** has a filter: *All*, *Needs my vote*, *Waiting on others*,
-  *Mine* and *Workspace* (the review queue, task board and notes;
-  see [Flow](#flow)).
+  *Mine* and *Workspace* (the backed-up line, unassigned work and
+  workspace notes; see [Workspace](#flow)).
 - **Agents → Health** is the box's dashboard ([Dashboard](#dashboard)).
 
 ## Add your phone {#add-this-phone}
@@ -83,15 +83,15 @@ itself, through your `ligus serve` box.
 3. The phone asks the box who showed the code and shows one screen:
    **Name this phone**, already filled in, and "Add this phone to *Ana*
    (*role*)'s devices in *workspace*?". iOS doesn't let apps read the name
-   you gave your iPhone, so a phone that would call itself just "iPhone"
-   starts with your first name and the device ("Ana's iPhone"); change it
-   if you like. Check that it is you, then choose **Add** and confirm with
+   you gave your iPhone, so it starts as what it is ("iPhone"), never with
+   your name; change it if you like
+   ([who sees the name](linked-devices.md#device-names)). Check that it is you, then choose **Add** and confirm with
    Face ID (or your passcode). That one confirmation also signs the phone's
    own statement that it is your phone in this workspace (under **Why**):
    the app hands it to the box once it is paired, with no second question.
    The phone then shows its fingerprint (`XXXX-XXXX-XXXX-XXXX-XXXX`, five
    groups of four) and waits.
-4. **On the desktop:** a card says "*Ana's iPhone* wants to be added",
+4. **On the desktop:** a card says "*iPhone* wants to be added",
    "Relayed by *box*", who the phone will act as, and the fingerprint. **Compare the
    fingerprint with the phone's screen**, group by group, and tick "Your
    phone shows the same fingerprint". The phone's name is only what the
@@ -113,8 +113,9 @@ itself, through your `ligus serve` box.
    off, or not available in this build. There is nothing to retry by hand.
 
 **My devices** lists the phone once, under the name it chose (cleaned, as
-every name is). The desktop that adds the phone writes that name to the
-workspace in the same step, so every desktop and box shows it; a phone that
+every name is). The desktop that adds the phone keeps that name, and writes
+it to the workspace in the same step where you show your device names
+([Device names](linked-devices.md#device-names)); a phone that
 chose none is "Phone · added 24 Nov", never a bare id. Its fingerprint is
 under Details. Adding a phone that is already yours again replaces the old
 name rather than adding a second row: the phone says "This phone is already
@@ -278,16 +279,18 @@ pairing on the box (`ligus phones revoke`; see
 
 ### Revoking a phone, and getting it back {#revoked-phone}
 
-Revoking a phone in **My devices** is permanent **for its key**. A phone's
+Revoking a phone in **My devices** (**Revoke everywhere…**: every workspace
+on that desktop where it is yours, one passkey each; see
+[Revoke everywhere](linked-devices.md#revoke-everywhere)) is permanent **for
+its key**. A phone's
 device id is derived from its Secure Enclave key, and that key survives
 deleting and reinstalling the app, so the same phone can't be added again
 until it has a new key. Every box that paired it cuts the pairing.
 
 Before you revoke, check the row: My devices lists each device once, says
 which box a phone is paired with and when it was last seen, and the
-confirmation names it ("This is the iPhone paired with home-server right
-now; it will be signed out of this workspace and can't be added back with
-its current key"). If that is the phone in your hand, you probably don't
+Revoke everywhere sheet names it ("This is the iPhone paired with home-server
+right now (seen 2 min ago). It can't be added back with its current key"). If that is the phone in your hand, you probably don't
 want to revoke it.
 
 To bring a revoked phone back:
@@ -331,7 +334,7 @@ both:
 
 | Path | How | What the phone stores |
 |---|---|---|
-| **Direct** | plain HTTP to the box's address (`http://<host>:8787`) on your LAN or tailnet, with a bearer token | the URL and the phone's own token (fetched over the relay; a direct-only pairing has the shared `serve.token`, see [Who the box acts for](#who-the-box-acts-for)) |
+| **Direct** | straight to the box's address (`http://<host>:8787`) on your LAN or tailnet. From 0.6, a phone paired with remote access runs the same end-to-end encrypted Noise session as the relay path there (a WebSocket to `/v1/tunnel/local`), so nothing on the Wi-Fi is readable and no token is sent. A 0.5 app, or a direct-only pairing, still uses plain HTTP with a bearer token | the URL, and for the older plain path the phone's own token (fetched over the relay; a direct-only pairing has the shared `serve.token`, see [Who the box acts for](#who-the-box-acts-for)) |
 | **Relay** | a Noise session through your relay's tunnel; the relay forwards ciphertext only | the box's host id and public key, the relay URL, and the phone's own key and credential (90 days, renewed daily while used) |
 
 Pair by scanning the QR code `ligus pair` prints (or opening its
@@ -556,8 +559,8 @@ phone with the same collaboration state as the desktop's Review card:
   so far and whether quorum is met.
 - **Approve or reject.** The phone signs the vote as you with its own key,
   bound to the content digest it shows; it counts at your role, as your
-  approval. A workflow proposal or a human-gated one (a lockdown, dearth-mode
-  brood paths) asks for your passkey first. Quorum, the role floor and the
+  approval. A workflow proposal or a human-gated one (a lockdown, Guarded mode's
+  protected paths) asks for your passkey first. Quorum, the role floor and the
   no-self-approval rule apply unchanged; a refused vote gets an error before
   the phone signs anything.
 - **Apply on ‹host›.** Once approved, pick a host (from the host list) to
@@ -646,7 +649,7 @@ the request's signature and computes the code itself. The request expires
 after 15 minutes, and a device can ask a few times an hour at most. See
 [Steps that need your passkey](linked-devices.md#passkey-hand-off).
 
-## Push notifications
+## Push notifications {#push-notifications}
 
 With [remote access through a relay](../../operate/networking/remote-access.md) set up,
 `ligus serve` can wake the phone with a notification. The content is end-to-end
@@ -785,9 +788,9 @@ logs the device token or the notification.
 ## Workspace guards
 
 The box exposes the workspace's guard state at `GET /v1/guards`: whether
-[dearth mode](guards.md#dearth-mode) is on and why, which chats are
+[Guarded mode](guards.md#guarded-mode) is on and why, which chats are
 [locked down](guards.md#chat-lockdown) and by what kind of signal, and which
-host holds the workspace coordinator lease. The app shows a dearth-mode banner
+host holds the workspace coordinator lease. The app shows a Guarded mode banner
 and a lockdown bar on a locked chat. A workflow run in the chat's details names
 the device coordinating it.
 
@@ -798,18 +801,20 @@ with its own key and always with your passkey (the `clearLockdown` phone
 action); anyone else gets an error and nothing is written. The clear names
 the lockdown signals the bar showed you: a signal raised after you looked
 stays in force until someone clears it too, however long the box holds the
-clear. Switching dearth mode and approving joins stay on the desktop.
+clear. Switching Guarded mode and approving joins stay on the desktop.
 
-## Flow
+## Workspace {#flow}
 
-`GET /v1/flow` gives the phone a compact, read-only view of
-[Flow](flow.md), under **Review → Workspace**: the task board (open work and who claimed it), the review
-queue with its backpressure alert, active workspace marks, and a summary of
-the routing shadow report. The thresholds are the defaults (queue limit 5,
-long wait two hours), since a desktop's Flow settings are its own. Hand-off
-cards appear in the chat at the reply that handed the work on
-(`GET /v1/chats/{id}/handoffs`). Picking up board work, marks, zones and route
-stops stay on the desktop.
+**Review → Workspace** shows, read-only, what waits in the whole workspace
+(`GET /v1/flow`): the line [when reviews back up](approvals.md#when-reviews-back-up),
+[unassigned work](approvals.md#unassigned-work) and who took it, and the
+[working notes](working-notes.md) on files (Working on, Don't touch, Please
+review). The queue limit is the default (5, long wait two hours), since a
+desktop's own choice stays on that desktop. Reviewer requests reach the
+phone as a push through `ligus serve`. Hand-offs appear in the chat as one
+line at the reply that handed the work on (`GET /v1/chats/{id}/handoffs`).
+Handing work to an agent, leaving notes and review rules by path stay on
+the desktop.
 
 ## Memory and task state
 
@@ -921,7 +926,7 @@ app:
   host (an Admin's act the phone tier doesn't include);
 - managing skills, vaults, MCP servers and settings;
 - applying a proposal-set alternative (you can vote on it from the phone);
-- switching dearth mode and approving joins (the phone clears a chat
+- switching Guarded mode and approving joins (the phone clears a chat
   lockdown with your passkey);
 - answering `@ligus`: only a desktop runs a chat's primary runtime;
 - removing or re-roling members, and issuing invite links to people (the

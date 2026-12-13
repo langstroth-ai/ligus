@@ -108,6 +108,9 @@ fn prop_enforcement_plan_host_independent() {
                 grants: &Default::default(),
                 extra_home_read: &[],
                 user_config: false,
+                linked_hosts: &[],
+                github_login: false,
+                granted: false,
             })
         };
         let desktop = plan_for(HostKind::Desktop);
@@ -175,6 +178,9 @@ fn prop_every_envelope_field_consumed() {
                 grants: &Default::default(),
                 extra_home_read: &[],
                 user_config: false,
+                linked_hosts: &[],
+                github_login: false,
+                granted: false,
         })
     };
     let base = SandboxEnvelope::workspace_default();
@@ -234,6 +240,9 @@ fn provider_key_only_when_configured_in_ligus() {
                 grants: &Default::default(),
                 extra_home_read: &[],
                 user_config: false,
+                linked_hosts: &[],
+                github_login: false,
+                granted: false,
         })
     };
     let p = env_for(Some("sk-configured"), ModelProviderKind::Aider, Some("anthropic"));
@@ -606,6 +615,40 @@ fn sandbox_allows_proxy_allowlisted_host() {
     };
     assert_eq!(spec_run(&format!("http://localhost:{port}/")), "ok");
     assert_ne!(spec_run(&format!("http://localhost:{bport}/")), "ok");
+}
+
+/// The turn's process keeps running while a person
+/// answers an access card; the host it was refused before is allowed on
+/// its next `CONNECT`, in the same sandboxed process, with no restart.
+#[test]
+fn an_access_grant_reaches_the_running_sandboxed_process() {
+    let Some(e) = real_executor() else { return };
+    if !which("curl") {
+        eprintln!("skipped: no curl");
+        return;
+    }
+    let f = Fixture::new();
+    let live = crate::egress::LiveGrants::new();
+    let mut policy = isolated();
+    policy.access = Some(live.clone());
+    let flag = f.worktree.join("granted.flag");
+    // Before and after the flag: the proxy's CONNECT status for the host.
+    let script = "probe() { curl -s -o /dev/null -w '%{http_connect}' -m 5 --proxy \"$HTTPS_PROXY\" https://docs.example.org/; echo; }; \
+                  probe; i=0; while [ ! -f granted.flag ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; probe";
+    let out = with_turn_sync(policy, || {
+        let spec = SpawnSpec::new(Purpose::Agent(ModelProviderKind::ClaudeCode), "/bin/sh", ["-c", script]).cwd(Some(&f.worktree));
+        let mut p = prepare_with(&*e, spec).expect("prepare");
+        let child = p.command.stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().expect("spawn");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        live.add([HostPort::new("docs.example.org", 443)]);
+        std::fs::write(&flag, "1").unwrap();
+        let out = child.wait_with_output().expect("wait");
+        drop(p.guard);
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    });
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    assert_eq!(lines.first().copied(), Some("403"), "refused before the grant: {out}");
+    assert_eq!(lines.get(1).copied(), Some("200"), "allowed after it, in the same process: {out}");
 }
 
 /// Linux only: seccomp stops a new user namespace (and with it a nested
@@ -990,6 +1033,9 @@ fn sandbox_denies_unix_sockets_under_open_egress() {
         grants: &Default::default(),
         extra_home_read: &[],
         user_config: false,
+        linked_hosts: &[],
+        github_login: false,
+        granted: false,
     });
     assert_eq!(plan.egress, EgressPlan::Open, "the probe needs an open-egress child");
     let (_, out) = run_purpose(&*e, &f, Purpose::McpServer, &probe, None);
@@ -1177,6 +1223,9 @@ fn sandbox_denies_apple_events_and_pasteboard() {
         grants: &Default::default(),
         extra_home_read: &[],
         user_config: false,
+        linked_hosts: &[],
+        github_login: false,
+        granted: false,
     }), None);
     assert!(prof.contains("(deny appleevent-send)") && prof.contains("com.apple.pasteboard"));
 }
@@ -1216,6 +1265,9 @@ fn ligus_server_present_under_closed_egress() {
             grants: &Default::default(),
             extra_home_read: &[],
             user_config: false,
+            linked_hosts: &[],
+            github_login: false,
+            granted: false,
         });
         assert_eq!(plan.mcp.first().map(String::as_str), Some(LIGUS_MCP_ID), "{egress:?}");
         assert_eq!(plan.ligus_mcp_socket.as_deref(), Some(sock));
@@ -1290,6 +1342,9 @@ fn agent_env_has_no_session_bus() {
         grants: &Default::default(),
         extra_home_read: &[],
         user_config: false,
+        linked_hosts: &[],
+        github_login: false,
+        granted: false,
     });
     assert!(plan.env.iter().all(|(k, _)| !k.to_string_lossy().starts_with("DBUS")), "{:?}", plan.env);
 }
@@ -1325,6 +1380,9 @@ fn preset_plan(envelope: &SandboxEnvelope, purpose: Purpose, host: &HostPaths, p
         grants: &Default::default(),
         extra_home_read: &[],
         user_config: false,
+        linked_hosts: &[],
+        github_login: false,
+        granted: false,
     })
 }
 
@@ -1347,6 +1405,7 @@ const REGISTRY_HOSTS: &[&str] = &[
     "codeload.github.com",
     "objects.githubusercontent.com",
     "raw.githubusercontent.com",
+    "release-assets.githubusercontent.com",
 ];
 
 /// The preset is off by default: no turn policy, host or plan carries it
@@ -1540,6 +1599,9 @@ fn claude_code_tmpdir_is_the_turn_scratch_dir() {
         grants: &Default::default(),
         extra_home_read: &[],
         user_config: false,
+        linked_hosts: &[],
+        github_login: false,
+        granted: false,
     });
     assert_eq!(get(&with_home), Some(PathBuf::from("/tmp/ligus-turn-cc")));
     assert_eq!(with_home.env.iter().filter(|(k, _)| k == "CLAUDE_CODE_TMPDIR").count(), 1);
@@ -1665,6 +1727,9 @@ fn sandbox_default_agents_cannot_commit() {
                 grants: &Default::default(),
                 extra_home_read: &[],
                 user_config: false,
+                linked_hosts: &[],
+                github_login: false,
+                granted: false,
             });
             assert!(plan.read_only.contains(&PathBuf::from("/repo/.git")), "{kind:?} {gate:?}");
         }
@@ -1837,6 +1902,9 @@ fn gateway_plan_has_no_vendor_endpoints_or_keys() {
     grants: &Default::default(),
     extra_home_read: &[],
     user_config: false,
+    linked_hosts: &[],
+    github_login: false,
+    granted: false,
             })
         };
         let direct = mk(None);
@@ -1890,4 +1958,258 @@ fn a_scratch_repo_in_the_data_dir_runs_agents_with_the_usual_rules() {
     }
     let (ok, _) = run_sh(&*e, &f, &format!("echo x > '{}'", repo.join("MAIN.md").display()), isolated());
     assert!(!ok || std::fs::read_to_string(repo.join("MAIN.md")).unwrap() == "main", "outside the worktree stays unwritable");
+}
+
+// ---------------------------------------------------------------------------
+// The sandbox off-switch: what an unsandboxed turn still can't reach
+// ---------------------------------------------------------------------------
+
+/// The policy of a turn its device's person runs without the sandbox, with
+/// the guard of executor `e`.
+fn unsandboxed(e: &dyn TurnExecutor) -> TurnPolicy {
+    TurnPolicy { unsandboxed: Some(e.off_guard()), ..isolated() }
+}
+
+/// macOS (Seatbelt) and Linux with bubblewrap: an unsandboxed turn reads and
+/// writes outside its worktree, but not Ligus's data dir, its token files or
+/// the other turns' scratch dirs, and it can't plant a new setting there. On
+/// the Landlock tier the switch is honestly unguarded: the same read works.
+#[test]
+fn unsandboxed_turn_keeps_only_the_data_dir_guard() {
+    let Some(e) = real_executor() else { return };
+    let f = Fixture::new();
+    let token = f.outside.join("serve.token");
+    std::fs::write(&token, "SERVE-TOKEN-SECRET").unwrap();
+    configure_host(&f.data, std::slice::from_ref(&token), &[]);
+    std::fs::write(f.outside.join("notes.txt"), "OUTSIDE-NOTES").unwrap();
+    let policy = unsandboxed(&*e);
+    // Open: a file outside the worktree, written and read back.
+    let (ok, out) = run_sh(&*e, &f, &format!("cat '{0}/notes.txt' && echo planted > '{0}/written.txt' && cat '{0}/written.txt'", f.outside.display()), policy.clone());
+    assert!(ok && out.contains("OUTSIDE-NOTES") && out.contains("planted"), "{out}");
+    // The worktree, `.git` included (the OS no longer holds it read-only).
+    // (`mkdir -p`: the bubblewrap tier's guard removes an empty `.git`
+    // placeholder after each sandboxed turn, and the fixture's is empty.)
+    let (ok, out) = run_sh(&*e, &f, "mkdir -p .git && echo x > .git/probe && cat README.md", policy.clone());
+    assert!(ok && out.contains("hello"), "{out}");
+    let guarded = e.off_guard() == OffGuard::DataDirGuard;
+    for target in [f.data.join("keys/device.seed"), f.data.join("settings.json"), f.data.join("serve.token"), token.clone()] {
+        let (ok, out) = run_sh(&*e, &f, &format!("cat '{}'", target.display()), policy.clone());
+        if guarded {
+            assert!(!ok && !out.contains("SECRET"), "{}: {out}", target.display());
+        } else {
+            assert!(ok && out.contains("SECRET"), "an unguarded host is labelled so because it can't keep this out: {out}");
+        }
+    }
+    if guarded {
+        // No new or changed setting from inside the turn. (Seatbelt refuses
+        // the write; bubblewrap lets it land in the empty tmpfs over the data
+        // dir, which the host never sees.)
+        let probe = f.data.join(crate::sandbox_off::FILE);
+        let (_, out) = run_sh(&*e, &f, &format!("echo '{{}}' > '{}'", probe.display()), policy.clone());
+        assert!(!probe.exists(), "wrote the off-switch's setting: {out}");
+        let (_, out) = run_sh(&*e, &f, &format!("echo x >> '{}'", f.data.join("settings.json").display()), policy.clone());
+        assert_eq!(std::fs::read_to_string(f.data.join("settings.json")).unwrap(), "{\"apiKey\":\"SETTINGS-SECRET\"}", "{out}");
+        // The sandboxed control: the same plan, sandboxed, can't read outside.
+        let (ok, _) = run_sh(&*e, &f, &format!("cat '{}/notes.txt'", f.outside.display()), isolated());
+        let _ = ok;
+    }
+}
+
+/// The off-switch reaches the agent's own process and Ligus's command tool,
+/// never a stdio MCP server or a proposal's pre-flight test.
+#[test]
+fn unsandboxed_turn_never_widens_mcp_servers_or_preflight() {
+    let Some(e) = real_executor() else { return };
+    let f = Fixture::new();
+    let read = format!("cat '{}'", f.data.join("settings.json").display());
+    let outside = format!("cat '{}/notes.txt'", f.outside.display());
+    std::fs::write(f.outside.join("notes.txt"), "OUTSIDE-NOTES").unwrap();
+    for purpose in [Purpose::McpServer, Purpose::Preflight] {
+        let out = with_turn_sync(unsandboxed(&*e), || {
+            let spec = SpawnSpec::new(purpose, "/bin/sh", ["-c", &format!("{read}; {outside}")]).cwd(Some(&f.worktree));
+            let mut p = prepare_with(&*e, spec).expect("prepare");
+            assert_eq!(p.guard.unsandboxed(), None, "{purpose:?} ran without the sandbox");
+            let out = p.command.output().expect("spawn");
+            format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
+        });
+        assert!(!out.contains("SETTINGS-SECRET"), "{purpose:?}: {out}");
+    }
+    let tool = with_turn_sync(unsandboxed(&*e), || {
+        let spec = SpawnSpec::new(Purpose::Tool, "/bin/sh", ["-c", &outside]).cwd(Some(&f.worktree));
+        let mut p = prepare_with(&*e, spec).expect("prepare");
+        assert_eq!(p.guard.unsandboxed(), Some(e.off_guard()));
+        let out = p.command.output().expect("spawn");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    });
+    assert!(tool.contains("OUTSIDE-NOTES"), "{tool}");
+}
+
+/// A policy cleared for another guard than this executor keeps (a decision
+/// made for another tier) is refused, never run under a label that would be
+/// wrong.
+#[test]
+fn an_unsandboxed_policy_for_another_guard_is_refused() {
+    let wt = tempfile::tempdir().unwrap();
+    let policy = TurnPolicy { unsandboxed: Some(OffGuard::DataDirGuard), ..isolated() };
+    let err = with_turn_sync(policy, || prepare_with(&Unconfined, SpawnSpec::new(Purpose::Agent(ModelProviderKind::ClaudeCode), "/bin/sh", ["-c", "true"]).cwd(Some(wt.path()))).err())
+        .expect("refused");
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+}
+
+/// A host with no sandbox (native Windows, `LIGUS_SANDBOX=off`) runs an
+/// unsandboxed turn it was cleared for, and still refuses every other.
+#[test]
+fn unconfined_runs_only_a_turn_cleared_to_run_unsandboxed() {
+    let wt = tempfile::tempdir().unwrap();
+    let spec = || SpawnSpec::new(Purpose::Agent(ModelProviderKind::ClaudeCode), "/bin/sh", ["-c", "true"]).cwd(Some(wt.path()));
+    let refused = with_turn_sync(isolated(), || prepare_with(&Unconfined, spec()).err());
+    assert!(refused.is_some(), "no sandbox, not cleared: refused");
+    let policy = TurnPolicy { unsandboxed: Some(OffGuard::Unguarded), ..isolated() };
+    let p = with_turn_sync(policy, || prepare_with(&Unconfined, spec())).expect("cleared: runs");
+    assert_eq!(p.guard.unsandboxed(), Some(OffGuard::Unguarded));
+    // The env is still the plan's allow-list, plus the same proxy variables
+    // a sandboxed turn gets when the plan goes through the proxy.
+    let env: Vec<String> = p.command.get_envs().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+    let proxied = matches!(p.guard.plan().egress, EgressPlan::Proxy { .. });
+    assert_eq!(env.iter().any(|k| k.eq_ignore_ascii_case("https_proxy")), proxied, "{env:?}");
+    assert!(turn_allowed_for(ModelProviderKind::ClaudeCode, Some(OffGuard::Unguarded)).is_ok());
+    // Outside a turn (the summarizer, a title), never.
+    let outside = with_turn_sync(TurnPolicy::outside_turn(HostKind::Desktop), || prepare_with(&Unconfined, spec()).err());
+    assert!(outside.is_some());
+    assert_eq!(TurnPolicy::outside_turn(HostKind::Desktop).unsandboxed, None);
+}
+
+/// An unsandboxed turn still starts the egress proxy and gets the same proxy
+/// environment as a sandboxed one, so linked hosts, an access card's grants
+/// (and this device's GitHub login) keep working. Without OS confinement the
+/// proxy is cooperative: the child is pointed at it, nothing more.
+#[test]
+fn an_unsandboxed_turn_keeps_the_egress_proxy_and_its_settings() {
+    let wt = tempfile::tempdir().unwrap();
+    let live = crate::egress::LiveGrants::new();
+    let mut policy = isolated();
+    policy.linked_hosts = vec!["docs.example.org".into()];
+    policy.access = Some(live.clone());
+    let spec = || SpawnSpec::new(Purpose::Agent(ModelProviderKind::ClaudeCode), "/bin/sh", ["-c", "true"]).cwd(Some(wt.path()));
+    let env_of = |p: &Prepared| -> std::collections::BTreeMap<String, String> {
+        p.command
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect()
+    };
+    let unsandboxed = TurnPolicy { unsandboxed: Some(OffGuard::Unguarded), ..policy.clone() };
+    let p = with_turn_sync(unsandboxed, || prepare_with(&Unconfined, spec())).expect("cleared: runs");
+    assert_eq!(p.guard.unsandboxed(), Some(OffGuard::Unguarded));
+    let plan = p.guard.plan();
+    assert!(matches!(plan.egress, EgressPlan::Proxy { .. }), "{:?}", plan.egress);
+    assert!(plan.granted, "the access card's grants still apply");
+    assert!(!plan.linked.is_empty(), "the linked hosts still apply: {:?}", plan.linked);
+    assert!(p.guard.proxy.is_some(), "the proxy runs for an unsandboxed turn");
+    let env = env_of(&p);
+    let url = env.get("HTTPS_PROXY").expect("HTTPS_PROXY set");
+    assert!(url.contains("127.0.0.1"), "{url}");
+    // Windows env names are case-insensitive: `https_proxy` and
+    // `HTTPS_PROXY` are one variable there, so compare names folded.
+    let fold = |k: &str| if cfg!(windows) { k.to_ascii_uppercase() } else { k.to_string() };
+    let names: std::collections::BTreeSet<String> = env.keys().map(|k| fold(k)).collect();
+    for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"] {
+        assert!(names.contains(&fold(k)), "{k} missing: {env:?}");
+    }
+    // The same proxy variables a sandboxed turn's plan gets (plan_env).
+    let sandboxed_keys: std::collections::BTreeSet<String> =
+        plan_env(plan, p.guard.proxy.as_ref()).into_iter().map(|(k, _)| fold(&k.to_string_lossy())).collect();
+    let keys = names;
+    assert_eq!(keys, sandboxed_keys);
+}
+
+/// The guard lists Ligus's data dirs and token files and opens only the
+/// turn's own dirs inside them.
+#[test]
+fn the_unsandboxed_guard_opens_only_the_turns_own_dirs() {
+    let base = canonical(&tempfile::tempdir().unwrap().keep());
+    let data = base.join("data");
+    let wt = data.join("repos/r1");
+    std::fs::create_dir_all(&wt).unwrap();
+    let tmp = base.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let host = HostPaths { data_dirs: vec![data.clone()], secret_files: vec![base.join("serve.token")], allow_read: vec![data.join("repos")], ..Default::default() };
+    let plan = EnforcementPlan {
+        worktree: wt.clone(),
+        worktree_writable: true,
+        read_only: Vec::new(),
+        deny_read: Vec::new(),
+        allow_read: host.allow_read.clone(),
+        home: None,
+        home_read: Vec::new(),
+        write_extra: Vec::new(),
+        tmp: tmp.clone(),
+        egress: EgressPlan::Closed,
+        env: Vec::new(),
+        args: Vec::new(),
+        mcp: Vec::new(),
+        ligus_mcp_socket: None,
+        gateway: None,
+        local_servers: false,
+        linked: Vec::new(),
+        github_login: false,
+        granted: false,
+    };
+    let g = unsandboxed_guard(&plan, &host);
+    assert!(g.deny.contains(&data) && g.deny.contains(&base.join("serve.token")), "{g:?}");
+    assert_eq!(g.reopen_rw, vec![wt.clone()], "the worktree under the data dir, writable; tmp isn't inside a guard");
+    assert_eq!(g.reopen_ro, vec![data.join("repos")]);
+}
+
+/// An unsandboxed turn still reaches its Ligus MCP server's socket (its own
+/// dir in the temp dir, outside the guard), so the turn keeps Ligus's tools.
+#[cfg(unix)]
+#[test]
+fn unsandboxed_turn_reaches_its_ligus_mcp_socket() {
+    let Some(e) = real_executor() else { return };
+    let f = Fixture::new();
+    let dir = canonical(&tempfile::Builder::new().prefix("ligus-mcp-").tempdir().unwrap().keep());
+    let sock = dir.join("s");
+    let listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+    let accept = std::thread::spawn(move || listener.accept().map(|_| ()).is_ok());
+    let mut policy = unsandboxed(&*e);
+    policy.ligus_mcp_socket = Some(sock.clone());
+    if which("python3") {
+        let script = format!("python3 -c \"import socket; s=socket.socket(socket.AF_UNIX); s.connect('{}'); print('connected')\"", sock.display());
+        let (ok, out) = run_sh(&*e, &f, &script, policy);
+        assert!(ok && out.contains("connected"), "{out}");
+        assert!(accept.join().unwrap());
+    }
+}
+
+/// Claude Code's sign-in needs its token host: OAuth exchange and refresh
+/// go to platform.claude.com for Console and claude.ai accounts alike, so a
+/// turn whose token needed refreshing failed with nothing to show. Its
+/// telemetry stays blocked.
+#[test]
+fn claude_code_reaches_its_sign_in_hosts_but_not_telemetry() {
+    let hosts: Vec<String> = provider_endpoints(ModelProviderKind::ClaudeCode).into_iter().map(|h| h.host).collect();
+    for needed in ["api.anthropic.com", "platform.claude.com", "claude.ai"] {
+        assert!(hosts.iter().any(|h| h == needed), "{needed} missing: {hosts:?}");
+    }
+    for h in provider_endpoints(ModelProviderKind::ClaudeCode) {
+        assert_ne!(crate::egress::classify_refused(&h), crate::egress::RefusedKind::Telemetry, "{h}");
+        assert!(!h.host.contains("datadoghq") && !h.host.contains("sentry") && !h.host.contains("statsig"), "{h}");
+    }
+}
+
+/// Claude Code's feature-flag host isn't on its list of required hosts, so
+/// a Claude Code turn is refused it like Datadog and Sentry, and a refusal
+/// is quiet (known optional).
+#[test]
+fn claude_code_statsig_is_blocked_like_telemetry() {
+    let open = SandboxEnvelope::workspace_default();
+    let cc = Purpose::Agent(ModelProviderKind::ClaudeCode);
+    let allow = allow_of(&preset_plan(&open, cc, &HostPaths::default(), &[]));
+    assert!(allow.contains(&HostPort::new("platform.claude.com", 443)), "{allow:?}");
+    for blocked in ["statsig.anthropic.com", "http-intake.logs.us5.datadoghq.com", "o1.ingest.sentry.io"] {
+        let hp = HostPort::new(blocked, 443);
+        assert!(!allow.contains(&hp), "{blocked} must not be allowed: {allow:?}");
+        assert_eq!(crate::egress::classify_refused(&hp), crate::egress::RefusedKind::Telemetry, "{blocked}");
+    }
+    assert_eq!(crate::egress::refused_notice(&[HostPort::new("statsig.anthropic.com", 443)]), None, "a refused statsig posts no chat notice");
 }

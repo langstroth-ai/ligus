@@ -113,7 +113,9 @@ pub(crate) fn host_refusals(state: &AppState, workspace: Uuid) -> Vec<AgentRefus
                 return Some(AgentRefusal { agent_id: a.id, kind: RefusalKind::NotAllowed, why });
             }
             match state.resolve_runtime_strict(&a.runtime_id, &here) {
-                Ok(_) => None,
+                // A harness that can't run on this computer at all (agy on
+                // a Mac) is refused with the reason, before any turn.
+                Ok(r) => ligus_runtime::host_offers::platform_refusal(a.id, Some(r.provider)),
                 Err(Why::NoKeyHere { source }) => Some(AgentRefusal {
                     agent_id: a.id,
                     kind: RefusalKind::NoKey,
@@ -235,7 +237,7 @@ pub(crate) async fn run_turn_here(
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
     let trigger = Uuid::parse_str(&trigger_id).map_err(map_err)?;
     let use_cc = use_claude_code == Some(true);
-    let (workspace_id, responder) = {
+    let (workspace_id, responder, receiver) = {
         let svc = state.service.lock().unwrap();
         let s = svc.load_resolving(sid).map_err(map_err)?.ok_or("unknown chat")?;
         let links = svc.device_links(s.workspace_id).unwrap_or_default();
@@ -255,6 +257,9 @@ pub(crate) async fn run_turn_here(
         let me = svc.author().id.clone();
         let my_person = links.person(&me).to_string();
         let agent = p.agent.clone();
+        // The waiting agent's own turn: a later agent the message mentions
+        // is claimed under its own key.
+        let receiver = ligus_runtime::turn_dispatch::claim_receiver_of(&s, m, agent.as_ref().map(|a| a.id));
         if use_cc {
             if !claude_code_fits(&p.route, agent.as_ref(), &links, &me, &local_host) {
                 return Err("Claude Code stands in only for your own agent's turn that can't run here".into());
@@ -268,12 +273,14 @@ pub(crate) async fn run_turn_here(
         if use_cc {
             responder.runtime = state.claude_code_runtime();
         }
-        (s.workspace_id, responder)
+        (s.workspace_id, responder, receiver)
     };
     if !crate::agent_turn_allowed(&state, sid, workspace_id, trigger, &responder, true) {
         return Err("this agent's access rules don't let it answer that here".into());
     }
-    match crate::dispatch_here(&state, sid, workspace_id, trigger, None, true, std::time::Duration::ZERO)? {
+    // The agent's host may hold a claim that hasn't synced yet: this one
+    // runs only once it has settled.
+    match crate::dispatch_here_settled(&state, sid, workspace_id, trigger, receiver).await? {
         ligus_core::dispatch::Step::Run => {}
         _ => return Err("another device is answering it".into()),
     }
@@ -296,8 +303,14 @@ pub(crate) fn get_run_others_agents() -> bool {
 
 /// Turn running other people's agents on this computer on or off. The next
 /// beat carries the new refusals.
+// Off the main thread: it takes the service lock, which a write holds
+// while it waits for a passkey (command_thread_tests).
 #[tauri::command]
-pub(crate) fn set_run_others_agents(state: State<AppState>, run: bool) -> Result<(), String> {
+pub(crate) async fn set_run_others_agents(ligus_app: tauri::AppHandle, run: bool) -> Result<(), String> {
+    crate::off_main(ligus_app, move |app| set_run_others_agents_sync(tauri::Manager::state::<AppState>(app), run)).await
+}
+
+fn set_run_others_agents_sync(state: State<AppState>, run: bool) -> Result<(), String> {
     let cfg = ligus_runtime::host_config::set_run_others_agents(&state.data_dir, run).map_err(map_err)?;
     ligus_runtime::host_config::install(cfg);
     Ok(())

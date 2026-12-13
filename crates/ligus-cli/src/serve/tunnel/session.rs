@@ -58,6 +58,11 @@ impl From<Router> for Routers {
 pub enum Mode {
     Session { pid: String },
     Enroll { eid: String },
+    /// The direct path (§9.1): the phone dialled `/v1/tunnel/local` on the
+    /// box's own listener. Session handshake only (no enrollment), and no
+    /// relay `open` to check the pid against: the pid is the one whose
+    /// record holds the static (S1).
+    Direct,
 }
 
 /// Knobs the tests shorten.
@@ -137,7 +142,8 @@ struct EnrollHello {
 
 /// Who the transport serves.
 enum Peer {
-    Paired(String),
+    /// With whether the session is quantum-safe ([`TunnelPeer::quantum_safe`]).
+    Paired(String, bool),
     /// E3b: with the slot it holds among [`MAX_PROVISIONAL`].
     Provisional(ProvisionalPeer, ProvisionalSlot),
 }
@@ -206,9 +212,21 @@ where
         let keys = &host.keys;
         let mut buf = vec![0u8; noise::MAX_MSG];
         match &mode {
-            Mode::Session { pid } => {
-                let mut hs = noise::responder(keys.static_priv(), keys.host_id(), None)?;
-                let n = hs.read_message(&msg1, &mut buf).map_err(|e| anyhow!("session msg1 rejected: {e}"))?;
+            Mode::Session { .. } | Mode::Direct => {
+                // `IKpsk2` first (a current phone), then plain `IK` (an older
+                // one): the protocol name is hashed before msg1, so msg1 of
+                // one never reads as the other.
+                let (mut hs, n, psk2) = {
+                    let mut hs = noise::session_responder(keys.static_priv(), keys.host_id(), true, None)?;
+                    match hs.read_message(&msg1, &mut buf) {
+                        Ok(n) => (hs, n, true),
+                        Err(_) => {
+                            let mut hs = noise::responder(keys.static_priv(), keys.host_id(), None)?;
+                            let n = hs.read_message(&msg1, &mut buf).map_err(|e| anyhow!("session msg1 rejected: {e}"))?;
+                            (hs, n, false)
+                        }
+                    }
+                };
                 let hello: SessionHello = serde_json::from_slice(&buf[..n]).context("session msg1 payload")?;
                 if hello.v != 1 {
                     bail!("unsupported session version {}", hello.v);
@@ -216,14 +234,38 @@ where
                 let rs: [u8; 32] = hs.get_remote_static().and_then(|s| s.try_into().ok()).ok_or_else(|| anyhow!("no remote static"))?;
                 // S1: the static must belong to an active phone.
                 let rec = host.registry.active_by_static(&rs).ok_or_else(|| anyhow!("unknown or revoked phone static {}", b64u(rs)))?;
-                // S2: and match the pid the relay admitted.
-                if rec.pid != *pid {
-                    bail!("relay opened pid {pid} but the Noise static belongs to {}: relay or credential inconsistent", rec.pid);
+                // S2: and match the pid the relay admitted. On the direct
+                // path there is no relay: the static names the phone.
+                if let Mode::Session { pid } = &mode {
+                    if rec.pid != *pid {
+                        bail!("relay opened pid {pid} but the Noise static belongs to {}: relay or credential inconsistent", rec.pid);
+                    }
                 }
-                let n = hs.write_message(br#"{"v":1}"#, &mut buf)?;
+                // The session PSK (`docs/design/hybrid-key-seal.md` 4). Only
+                // the phone itself can write msg1 for its static (`ss`), so a
+                // psk2 msg1 means this phone runs a build with the PSK: from
+                // here on plain IK from it is a downgrade, served nothing.
+                if psk2 {
+                    let k = rec.session_psk_key().ok_or_else(|| anyhow!("phone {} has no push key to derive its session key from: pair it again", rec.pid))?;
+                    hs.set_psk(2, &k[..])?;
+                    host.registry.mark_session_psk(&rec.pid)?;
+                } else if rec.session_psk {
+                    // Still answer, so a phone that lost the fact (a msg2
+                    // lost after the mark, a pairing check that didn't keep
+                    // it) learns it again and reconnects with the PSK; then
+                    // close before any transport message.
+                    let n = hs.write_message(br#"{"v":1,"psk2":true,"required":true}"#, &mut buf)?;
+                    tx.send(Message::Binary(buf[..n].to_vec().into())).await?;
+                    bail!("phone {} opened a session without its session key after it had used one: refused as a downgrade", rec.pid);
+                }
+                // In an IK session, say (inside the handshake, so nobody in
+                // the path can strip it) that this host takes the session
+                // PSK: the phone then never falls back to IK with it again.
+                let reply: &[u8] = if psk2 { br#"{"v":1}"# } else { br#"{"v":1,"psk2":true}"# };
+                let n = hs.write_message(reply, &mut buf)?;
                 tx.send(Message::Binary(buf[..n].to_vec().into())).await?;
                 let ts = hs.into_transport_mode()?;
-                Ok((ts, Peer::Paired(rec.pid), None))
+                Ok((ts, Peer::Paired(rec.pid, psk2), None))
             }
             Mode::Enroll { eid } => {
                 // E1: an open, unexpired window.
@@ -340,8 +382,9 @@ where
                     unpaired: None,
                     push_kinds: None,
                     device_id: Some(device_id),
+                    session_psk: false,
                 };
-                Ok((ts, Peer::Paired(pid), Some(PendingEnroll { rec, eid: eid.clone() })))
+                Ok((ts, Peer::Paired(pid, true), Some(PendingEnroll { rec, eid: eid.clone() })))
             }
         }
     }
@@ -362,11 +405,11 @@ where
         }
     };
     match peer {
-        Peer::Paired(pid) => {
+        Peer::Paired(pid, quantum_safe) => {
             if pending.is_none() {
                 host.registry.touch(&pid);
             }
-            mux(host, routers.api, tx, rx, ts, PeerExt::Tunnel(TunnelPeer { pid }), pending, stop, t).await
+            mux(host, routers.api, tx, rx, ts, PeerExt::Tunnel(TunnelPeer { pid, quantum_safe }), pending, stop, t).await
         }
         Peer::Provisional(p, _slot) => {
             let router = routers.provisional.unwrap_or_else(Router::new);

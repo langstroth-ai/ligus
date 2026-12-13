@@ -20,9 +20,9 @@ use crate::serve::tunnel::{self as tun, cred, PairingSecret, RelaySettings};
 /// soon as its condition holds, so this only bounds a genuinely stuck test;
 /// latency bounds the spec makes are asserted separately (in watch passes,
 /// see [`watch_caught_up`]), never by how fast a loaded machine is.
-const WAIT: Duration = Duration::from_secs(30);
+pub(super) const WAIT: Duration = Duration::from_secs(30);
 
-async fn serve_with_relay(relay: &str) -> Harness {
+pub(super) async fn serve_with_relay(relay: &str) -> Harness {
     let (endpoint, _) = spawn_model(vec![]).await;
     let relay = relay.to_string();
     let h = harness_with(&endpoint, "m", &[("README.md", "hi\n")], move |o| {
@@ -46,13 +46,13 @@ fn trust_test_phones(h: &Harness) {
     t.set_device_lookup(testkit::test_device_lookup(Some(real)));
 }
 
-fn host_info(h: &Harness, relay: &str) -> HostInfo {
+pub(super) fn host_info(h: &Harness, relay: &str) -> HostInfo {
     let t = h.handle.shared.tunnel.as_ref().expect("tunnel on");
     HostInfo { relay: relay.to_string(), host_id: t.host_id().to_string(), hs: *t.keys.static_pub() }
 }
 
 /// The phone's side of a v2 link: (relay, hid, hs, ps).
-fn parse_link(link: &str) -> (String, String, [u8; 32], PairingSecret) {
+pub(super) fn parse_link(link: &str) -> (String, String, [u8; 32], PairingSecret) {
     let param = |k: &str| link.split(['?', '&']).find_map(|kv| kv.strip_prefix(&format!("{k}="))).unwrap().to_string();
     assert_eq!(param("v"), "2");
     let relay = String::from_utf8(tun::b64u_decode(&param("relay")).unwrap()).unwrap();
@@ -60,7 +60,7 @@ fn parse_link(link: &str) -> (String, String, [u8; 32], PairingSecret) {
 }
 
 /// A v2 link the way `ligus pair` makes one: window file + link.
-fn pair_link(h: &Harness) -> String {
+pub(super) fn pair_link(h: &Harness) -> String {
     let t = h.handle.shared.tunnel.as_ref().unwrap();
     let (secret, exp) = tun::create_window(&t.dir, tun::PAIR_WINDOW_SECS).unwrap();
     tun::pairing_link_v2(Some(("http://100.101.102.104:8787", &h.token)), &t.keys, &t.settings.relay, &secret.ps, exp)
@@ -576,7 +576,7 @@ async fn tunnel_request_after_revocation_on_open_session_gets_401() {
     t.registry.revoke(&pid).unwrap();
     let req = axum::http::Request::builder().uri("/v1/chats").body(axum::body::Body::empty()).unwrap();
     let mut req = req;
-    req.extensions_mut().insert(tun::TunnelPeer { pid });
+    req.extensions_mut().insert(tun::TunnelPeer { pid, quantum_safe: true });
     use tower::ServiceExt;
     let resp = crate::serve::api::router(h.handle.shared.clone()).oneshot(req).await.unwrap();
     assert_eq!(resp.status(), 401);
@@ -663,7 +663,7 @@ async fn forge_tokens_can_be_set_through_the_tunnel() {
         .header("content-type", "application/json")
         .body(axum::body::Body::from(body))
         .unwrap();
-    req.extensions_mut().insert(tun::TunnelPeer { pid });
+    req.extensions_mut().insert(tun::TunnelPeer { pid, quantum_safe: true });
     use tower::ServiceExt;
     let resp = crate::serve::api::router(h.handle.shared.clone()).oneshot(req).await.unwrap();
     assert_eq!(resp.status(), 200);
@@ -710,7 +710,7 @@ async fn a_revoked_phone_device_cuts_its_tunnel() {
     }
     relay.wait_for("revoke", |m| m["pid"] == json!(pid), WAIT).await.unwrap();
     let mut req = axum::http::Request::builder().uri("/v1/chats").body(axum::body::Body::empty()).unwrap();
-    req.extensions_mut().insert(tun::TunnelPeer { pid });
+    req.extensions_mut().insert(tun::TunnelPeer { pid, quantum_safe: true });
     use tower::ServiceExt;
     let resp = crate::serve::api::router(h.handle.shared.clone()).oneshot(req).await.unwrap();
     assert_eq!(resp.status(), 401);
@@ -1326,7 +1326,7 @@ async fn revoking_the_boxs_own_device_cuts_every_pairing_it_holds() {
     for pid in [&a, &b] {
         relay.wait_for("revoke", |m| m["pid"] == json!(pid), WAIT).await.unwrap();
         let mut req = axum::http::Request::builder().uri("/v1/chats").body(axum::body::Body::empty()).unwrap();
-        req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone() });
+        req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone(), quantum_safe: true });
         use tower::ServiceExt;
         let resp = crate::serve::api::router(h.handle.shared.clone()).oneshot(req).await.unwrap();
         assert_eq!(resp.status(), 401);
@@ -1364,7 +1364,7 @@ async fn repo_actions_need_the_box_owners_certified_phone() {
             .header("content-type", "application/json")
             .body(axum::body::Body::from(body.to_string()))
             .unwrap();
-        req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone() });
+        req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone(), quantum_safe: true });
         let shared = h.handle.shared.clone();
         async move { crate::serve::api::router(shared).oneshot(req).await.unwrap().status().as_u16() }
     };
@@ -1375,6 +1375,8 @@ async fn repo_actions_need_the_box_owners_certified_phone() {
         ("POST", format!("/v1/workspace-repos/{}/confirm", Uuid::new_v4()), json!({ "checkout": "nowhere" })),
         ("POST", format!("/v1/chats/{}/pr", Uuid::new_v4()), json!({ "title": "x" })),
         ("POST", format!("/v1/chats/{}/repo/pull", Uuid::new_v4()), json!({})),
+        ("POST", format!("/v1/chats/{}/repo/sync-fork", Uuid::new_v4()), json!({})),
+        ("PUT", format!("/v1/chats/{}/repo/sync-fork/schedule", Uuid::new_v4()), json!({ "everyHours": 24 })),
         ("POST", "/v1/workspace-repos".to_string(), json!({ "input": "https://github.com/a/b" })),
         ("DELETE", format!("/v1/workspace-repos/{}", Uuid::new_v4()), json!({})),
         ("GET", "/v1/repos".to_string(), json!(null)),
@@ -1547,7 +1549,7 @@ async fn admission_prepare_is_bound_to_the_pairings_phone() {
             .header("content-type", "application/json")
             .body(axum::body::Body::from(body.to_string()))
             .unwrap();
-        req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone() });
+        req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone(), quantum_safe: true });
         let shared = h.handle.shared.clone();
         async move {
             let r = crate::serve::api::router(shared).oneshot(req).await.unwrap();

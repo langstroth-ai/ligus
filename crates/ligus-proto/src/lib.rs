@@ -122,6 +122,47 @@ pub struct ChatMessageDto {
     /// sender's own devices. None when the turn runs or was answered.
     #[serde(default)]
     pub route: Option<TurnRouteDto>,
+    /// A fan-out worker's reply: the id of the coordinator's message it
+    /// answers, so the transcript shows it in that message's thread.
+    #[serde(default)]
+    pub thread_of: Option<String>,
+    /// On a coordinator's message that fanned out: its workers.
+    #[serde(default)]
+    pub fan_out: Option<FanOutDto>,
+    /// The id of the message a reply answers (its `reply_to_message_id`),
+    /// so the UI can tie a send to its own reply. None on other messages.
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
+    /// A streamed reply whose writer went silent past the whole-turn limit
+    /// (its turn died on another device): shown not streaming, with a
+    /// `canceled` outcome. The log still has it streaming.
+    #[serde(default)]
+    pub interrupted: bool,
+}
+
+/// The workers a coordinator's message started (`ligus_fan_out`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct FanOutDto {
+    pub workers: Vec<FanOutWorkerDto>,
+    /// Workers the fan-out started (some may not have synced here yet).
+    pub expected: u32,
+}
+
+/// One worker of a fan-out.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct FanOutWorkerDto {
+    pub agent_name: String,
+    /// The coordinator's instruction to it.
+    pub task: String,
+    /// "working" | "done" | "failed"
+    pub status: String,
+    /// Its reply, once it has answered.
+    #[serde(default)]
+    pub reply_id: Option<String>,
 }
 
 /// How a reply ended (workspace model v3, 8.1), as its author reported it.
@@ -140,6 +181,13 @@ pub struct ReplyOutcomeDto {
     /// The host that ran it, by its label ("this device" for this one).
     #[serde(default, serialize_with = "crate::names::ser_clean_opt")]
     pub host: Option<String>,
+    /// Set when the host reports the turn ran without its sandbox (its
+    /// person's switch on that device): "off" (nothing confined it) or
+    /// "data-dir-guard" (only Ligus's own data was walled off). Self-reported
+    /// by the host; it informs and is not a control. Absent: sandboxed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub sandbox: Option<String>,
 }
 
 /// Where a turn that doesn't run is (workspace model v3, 5.4).
@@ -558,6 +606,12 @@ pub struct WorkspaceAgentDto {
     /// Whether this device's person may change who may use it, its budgets,
     /// and see its usage (its owner; an Admin on a shared agent).
     pub can_manage_access: bool,
+    /// One calm line when the agent is placed where its harness can't run
+    /// (agy on a Mac or a Landlock-only Linux host), with the fix. Absent
+    /// when it runs there or that isn't known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub placement_note: Option<String>,
 }
 
 /// One member's use of an agent, as the device that runs it counted it.
@@ -1000,6 +1054,11 @@ pub struct QueuedWorkDto {
     /// "online" (host heartbeating) | "offline" (bound to a stale host) |
     /// "device" (owner-device, no worker host) | "unknown" (host not found).
     pub host_status: String,
+    /// Why the agent's host won't run it, in the host's own words (from its
+    /// status beat), or empty. An online host that refuses an agent never
+    /// answers its mentions, so the reader must see why.
+    #[serde(default)]
+    pub refusal: String,
 }
 
 /// A registered workspace host, for the "run on worker" reassignment menu.
@@ -1108,6 +1167,37 @@ pub struct MentionStateDto {
     pub message_count: u32,
 }
 
+/// An MCP server another tool set up on this device (Claude Code, Claude
+/// Desktop, Cursor, Windsurf, VS Code, a project's `.mcp.json`), offered for
+/// adding in one click. Names only: environment variable and header values
+/// are never read out.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct DetectedMcpDto {
+    /// The Ligus server id it would get.
+    pub id: String,
+    /// The name its config gives it.
+    pub name: String,
+    /// "command" | "url"
+    pub kind: String,
+    /// The command line or the URL (a token-looking part replaced).
+    pub target: String,
+    /// "Claude Code", "Claude Desktop", "Cursor", "Windsurf", "VS Code", ".mcp.json".
+    pub source: String,
+    /// The config file it came from.
+    pub path: String,
+    /// Ligus already has a server with this id, command or URL.
+    pub already_added: bool,
+    /// The names of the environment variables it sets.
+    pub env_keys: Vec<String>,
+    pub has_headers: bool,
+    /// It sends an Authorization header: adding it asks for a token.
+    pub needs_token: bool,
+    /// Why it can't be added in one click.
+    pub problem: Option<String>,
+}
+
 /// One entry in the LSP language-server registry, surfaced to the editor so it
 /// can attach language intelligence only for servers the user actually has.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1138,6 +1228,7 @@ mod tests {
         // `export_all_to(DIR)` in ts-rs 10).
         let cfg = ts_rs::Config::new().with_out_dir(DIR);
         AppInfo::export_all(&cfg).unwrap();
+        SandboxSwitchDto::export_all(&cfg).unwrap();
         ChatMessageDto::export_all(&cfg).unwrap();
         ToolCallDto::export_all(&cfg).unwrap();
         ToolResultDto::export_all(&cfg).unwrap();
@@ -1155,6 +1246,7 @@ mod tests {
         AgentUsageDto::export_all(&cfg).unwrap();
         SkillDto::export_all(&cfg).unwrap();
         McpServerDto::export_all(&cfg).unwrap();
+        DetectedMcpDto::export_all(&cfg).unwrap();
         ReactionDto::export_all(&cfg).unwrap();
         ProposalDto::export_all(&cfg).unwrap();
         ArchivedProposalDto::export_all(&cfg).unwrap();

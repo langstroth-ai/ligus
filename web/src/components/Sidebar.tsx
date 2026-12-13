@@ -19,7 +19,6 @@ import {
   type ChatSummaryDto,
 } from "@/lib/ipc";
 import type { UtilityPane } from "@/components/RightRail";
-import { PANES } from "@/lib/panes";
 import { toast, errMsg } from "@/components/Toast";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Avatar } from "@/components/Avatar";
@@ -27,12 +26,12 @@ import { confirmDialog, promptDialog } from "@/components/Dialog";
 import { useContextMenu } from "@/components/ContextMenu";
 import { confirmThen } from "@/lib/confirm";
 import { relTime } from "@/lib/time";
+import { WorkspaceRail, WorkspaceBadge } from "@/components/WorkspaceRail";
 import { useChatAttention, useSessionStates } from "@/state/useSessionStates";
 import { reviewBadge } from "@/lib/needsYou";
 import {
   NavRow,
   ChatRow,
-  SectionCap,
   EmptyHint,
   ErrorState,
   Popover,
@@ -43,10 +42,11 @@ import {
 import {
   IconPlus,
   IconCheck,
-  IconMessage,
-  IconStateNeedsYou,
-  IconActivity,
   IconGear,
+  IconSearch,
+  IconUsers,
+  IconInbox,
+  IconBot,
   IconEllipsis,
   IconChevronRight,
   IconChevronDown,
@@ -80,6 +80,11 @@ export function Sidebar({
   onAdmitBox,
   inboxCount = 0,
   onOpenInbox,
+  workspaceIcon,
+  workspaceIsLocal = false,
+  onJoinWorkspace,
+  onOpenPeople,
+  paneOpen = false,
 }: {
   width: number;
   selectedId: string | null;
@@ -103,6 +108,14 @@ export function Sidebar({
   /// How many things need you (the Inbox's badge; absent at zero).
   inboxCount?: number;
   onOpenInbox?: () => void;
+  workspaceIcon?: string | null;
+  workspaceIsLocal?: boolean;
+  /// Create or join a workspace (the workspace menu's last row).
+  onJoinWorkspace: () => void;
+  /// People across workspaces: co-members, direct messages, invites.
+  onOpenPeople?: () => void;
+  /// The side panel is showing (its pane's icon reads as active only then).
+  paneOpen?: boolean;
 }) {
   const qc = useQueryClient();
   // Scope chats + channels by the *active workspace id*. listChats/listChannels
@@ -153,6 +166,7 @@ export function Sidebar({
     setCollapsed((prev) => ({ ...prev, [id]: next }));
   };
   const [showWorkspaceMenu, setShowWorkspaceMenu] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   const wsAnchor = useRef<HTMLButtonElement | null>(null);
   const [workspaceError, setWorkspaceError] = useState<string | null>(null);
   const [workspaceBusy, setWorkspaceBusy] = useState(false);
@@ -428,58 +442,64 @@ export function Sidebar({
 
   return (
     <aside data-tour="sidebar" className="flex shrink-0 flex-col border-r" style={asideStyle as CSSProperties}>
-      {/* 1 — Workspace header: one identity row (spec §6.2). */}
-      <div className="px-2.5 pt-3 pb-1.5">
+      {/* 1 — The workspace, with search and a new chat beside it (one row). */}
+      <div className="flex items-center gap-0.5 px-2.5 pt-3 pb-2">
         <button
           ref={wsAnchor}
           onClick={() => setShowWorkspaceMenu((v) => !v)}
-          title="Change project folder (for the Diff canvas + git)"
-          className="flex w-full items-center gap-2.5 rounded-xl px-1.5 py-1.5 text-left transition-colors hover:bg-[color:var(--ligus-overlay)]"
+          data-tip="Workspaces and project folder"
+          data-tour="workspaces"
+          aria-label={`${workspaceLabel}: workspaces and project folder`}
+          aria-haspopup="menu"
+          aria-expanded={showWorkspaceMenu}
+          className="flex min-w-0 flex-1 items-center gap-2.5 rounded-lg px-1.5 py-1 text-left transition-colors hover:bg-[color:var(--ligus-overlay)]"
         >
-          <span
-            className="grid h-[26px] w-[26px] shrink-0 place-items-center rounded-lg border"
-            style={{
-              borderColor: "var(--ligus-line)",
-              background: "color-mix(in srgb, var(--ligus-sidebar-ink) 8%, transparent)",
-            }}
-            aria-hidden
-          >
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-            </svg>
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="block truncate text-[13px] font-semibold" style={{ letterSpacing: "-0.01em" }}>
+          <WorkspaceBadge name={workspaceLabel} iconUrl={workspaceIcon} local={workspaceIsLocal} size={26} />
+          <span className="flex min-w-0 flex-1 items-center gap-1">
+            <span className="min-w-0 truncate text-[14px] font-semibold" style={{ letterSpacing: "-0.01em" }}>
               {workspaceLabel}
             </span>
+            {/* Says the name opens the workspace switcher. */}
             <span
-              className="block truncate font-mono text-[11px]"
-              style={{ color: "var(--ligus-sidebar-ink-muted)" }}
+              aria-hidden
+              data-testid="workspace-caret"
+              className="shrink-0 transition-transform"
+              style={{ color: "var(--ligus-ink-soft)", transform: showWorkspaceMenu ? "rotate(180deg)" : undefined }}
             >
-              {/* Line 2 is the repo state, not a second copy of the name (F14):
-                  "<repo> · <branch>" when on a git repo, else the folder or a
-                  no-folder hint. */}
-              {workspacePath
-                ? gitBranch
-                  ? `${folderBasename(workspacePath)} · ${gitBranch}`
-                  : folderBasename(workspacePath)
-                : "No project folder"}
+              <IconChevronDown size={12} />
             </span>
           </span>
-          <span style={{ color: "var(--ligus-sidebar-ink-muted)" }} aria-hidden>
-            <IconChevronDownGlyph />
-          </span>
         </button>
-        <div
-          className="mt-0.5 flex items-center gap-1.5 px-1.5 text-[11px]"
-          style={{ color: "var(--ligus-sidebar-ink-muted)" }}
+        <button
+          onClick={() => {
+            setSearchOpen((v) => !v);
+            if (searchOpen) setSearch("");
+          }}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg hover:bg-[color:var(--ligus-overlay)]"
+          style={{ color: "var(--ligus-ink-soft)" }}
+          data-tip="Search chats"
+          aria-label="Search chats"
+          aria-pressed={searchOpen}
         >
-          <span className="h-1.5 w-1.5 rounded-full bg-current opacity-60" aria-hidden />
-          <span className="truncate">Runs on this device</span>
-        </div>
+          <IconSearch size={15} />
+        </button>
+        <button
+          onClick={handleNew}
+          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg hover:bg-[color:var(--ligus-overlay)]"
+          style={{ color: "var(--ligus-ink-soft)" }}
+          data-tip="New chat"
+          aria-label="New chat"
+        >
+          <IconPlus size={16} />
+        </button>
         {showWorkspaceMenu && (
           <Popover anchorRef={wsAnchor} minWidth={width - 24} onDismiss={() => setShowWorkspaceMenu(false)}>
-            <PopoverHeader>Project folders</PopoverHeader>
+            <PopoverHeader>Workspaces</PopoverHeader>
+            <WorkspaceRail variant="list" onJoinRoom={onJoinWorkspace} onPicked={() => setShowWorkspaceMenu(false)} />
+            <div className="my-1 h-px" style={{ background: "var(--ligus-line)" }} />
+            <PopoverHeader>
+              {workspacePath ? (gitBranch ? `${folderBasename(workspacePath)} · ${gitBranch}` : folderBasename(workspacePath)) : "No project folder"}
+            </PopoverHeader>
             {knownWorkspaces.map((path) => (
               <PopoverItem
                 key={path}
@@ -492,15 +512,11 @@ export function Sidebar({
                 }}
               />
             ))}
-            <div className="my-1 h-px" style={{ background: "var(--ligus-line)" }} />
             <PopoverItem label={workspaceBusy ? "Adding…" : "Add project folder…"} onSelect={handleWorkspaceAdd} />
-            {canRemoveCurrentWorkspace && (
-              <PopoverItem label="Remove current folder" onSelect={handleWorkspaceRemove} />
-            )}
+            {canRemoveCurrentWorkspace && <PopoverItem label="Remove current folder" onSelect={handleWorkspaceRemove} />}
+            <div className="my-1 h-px" style={{ background: "var(--ligus-line)" }} />
             <PopoverItem label="Workspace settings…" onSelect={() => { setShowWorkspaceMenu(false); onOpenSettings(); }} />
-            {onAdmitBox && (
-              <PopoverItem label="Admit a box…" onSelect={() => { setShowWorkspaceMenu(false); onAdmitBox(); }} />
-            )}
+            {onAdmitBox && <PopoverItem label="Admit a box…" onSelect={() => { setShowWorkspaceMenu(false); onAdmitBox(); }} />}
             {workspaceError && (
               <div className="px-2 pt-1 text-[11px]" style={{ color: "var(--ligus-danger-ink)" }}>{workspaceError}</div>
             )}
@@ -508,20 +524,56 @@ export function Sidebar({
         )}
       </div>
 
-      {/* 2 — Search across chats. */}
-      <div className="px-2.5 pb-1">
-        <input
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search chats"
-          className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none placeholder:opacity-60 focus:border-[color:var(--ligus-accent-cool)]"
-          style={{
-            borderColor: "var(--ligus-line)",
-            background: "color-mix(in srgb, var(--ligus-sidebar-ink) 8%, transparent)",
-            color: "var(--ligus-sidebar-ink)",
-          }}
-        />
-      </div>
+      {/* 2 — Search, on demand: what to look through rides along with it. */}
+      {searchOpen && (
+        <div className="px-2.5 pb-2">
+          <input
+            autoFocus
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                setSearch("");
+                setSearchOpen(false);
+              }
+            }}
+            placeholder="Search chats"
+            className="w-full rounded-lg border px-2.5 py-1.5 text-[12.5px] outline-none placeholder:opacity-60 focus:border-[color:var(--ligus-accent-cool)]"
+            style={{
+              borderColor: "var(--ligus-line)",
+              background: "color-mix(in srgb, var(--ligus-sidebar-ink) 8%, transparent)",
+              color: "var(--ligus-sidebar-ink)",
+            }}
+          />
+          <div className="mt-1.5 flex gap-1 text-[11.5px]" role="group" aria-label="Which chats">
+            {([
+              ["channels", "By channel"],
+              ["all", "All"],
+              ["recent", "Recent"],
+              ["archived", "Archived"],
+            ] as const).map(([k, label]) => {
+              const on = k === "archived" ? showArchived : !showArchived && (k === "channels" ? filter === null : filter === k);
+              return (
+                <button
+                  key={k}
+                  aria-pressed={on}
+                  onClick={() => {
+                    if (k === "archived") setShowArchived((v) => !v);
+                    else {
+                      setShowArchived(false);
+                      setFilter(k === "channels" ? null : k);
+                    }
+                  }}
+                  className="rounded-md px-1.5 py-0.5 hover:bg-[color:var(--ligus-overlay)]"
+                  style={{ color: on ? "var(--ligus-ink)" : "var(--ligus-ink-soft)", background: on ? SELECT_TINT : undefined }}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       <div className="min-h-0 flex-1 overflow-y-auto px-1.5 py-1">
         {/* 3 — Views (cross-channel filters) sit ABOVE the channel tree (spec
@@ -529,31 +581,19 @@ export function Sidebar({
             "Needs review" awaits a per-chat review signal on the summary DTO. */}
         {onOpenInbox && (
           <NavRow
-            icon={<IconStateNeedsYou size={15} />}
             label="Inbox"
             title="Everything that needs you"
             active={view === "inbox"}
-            attn
-            count={inboxCount > 0 ? inboxCount : undefined}
             onClick={onOpenInbox}
+            trail={
+              inboxCount > 0 ? (
+                <span className="shrink-0 text-[11.5px] font-semibold" style={{ color: "var(--ligus-state-needs-you)" }}>
+                  {inboxCount} need you
+                </span>
+              ) : undefined
+            }
           />
         )}
-        <NavRow
-          icon={<IconMessage size={15} />}
-          label="All chats"
-          active={filter === "all"}
-          onClick={() => setFilter((f) => (f === "all" ? null : "all"))}
-          // Count only discrete chat rows — a channel's default chat renders as
-          // the channel header, not a row, so counting it made "3" show beside
-          // two visible chats (F4: a count must equal what clicking it shows).
-          count={all.filter((c) => !c.archived && !c.isChannelDefault).length}
-        />
-        <NavRow
-          icon={<IconActivity size={15} />}
-          label="Recent"
-          active={filter === "recent"}
-          onClick={() => setFilter((f) => (f === "recent" ? null : "recent"))}
-        />
 
         {/* 4 — Chats. A View (or search) forces the flat cross-channel list;
             otherwise the channel tree (spec §11.1). With no channels the tree
@@ -577,32 +617,14 @@ export function Sidebar({
               workspace has no channels yet). Preserves the original behavior. */}
           {!chats.isLoading && !channels.isLoading && !chats.isError && !channels.isError && (flatMode || !hasChannels) && (
             <>
-              <SectionCap
-                action={
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      className="text-[11px] opacity-70 hover:opacity-100"
-                      onClick={() => setShowArchived((v) => !v)}
-                      title={showArchived ? "Show active chats" : "Show archived chats"}
-                    >
-                      {showArchived ? "Archived" : "Active"}
-                    </button>
-                    <button
-                      onClick={handleNew}
-                      className="grid h-5 w-5 place-items-center rounded-md opacity-80 hover:bg-[color:var(--ligus-overlay)] hover:opacity-100"
-                      title="New chat"
-                      aria-label="New chat"
-                    >
-                      <IconPlus size={14} />
-                    </button>
-                  </div>
-                }
-              >
-                {showArchived ? "Archived" : "Chats"}
-              </SectionCap>
+              <GroupHead>
+                {filter === "recent" ? "Recent" : filter === "all" || hasChannels ? "All chats" : "Chats"}
+                {showArchived ? " · archived" : ""}
+              </GroupHead>
 
               {visible.map((c) => (
                 <ChatRow
+                  dense
                   key={c.id}
                   chatId={c.id}
                   title={c.title || "Untitled"}
@@ -657,19 +679,7 @@ export function Sidebar({
           {/* 4b — The channel tree. */}
           {!chats.isLoading && !channels.isLoading && !chats.isError && !channels.isError && !flatMode && hasChannels && (
             <>
-              <SectionCap
-                action={
-                  <button
-                    className="text-[11px] opacity-70 hover:opacity-100"
-                    onClick={() => setShowArchived((v) => !v)}
-                    title={showArchived ? "Show active chats" : "Show archived chats"}
-                  >
-                    {showArchived ? "Archived" : "Active"}
-                  </button>
-                }
-              >
-                Channels
-              </SectionCap>
+              {showArchived && <GroupHead>Archived</GroupHead>}
 
               {openChannels.map((ch) => {
                 const collapsedNow = isCollapsed(ch.id);
@@ -681,17 +691,17 @@ export function Sidebar({
                     {/* Header: chevron collapses; the name opens the default chat
                         (which IS this conversation — no child row, §11 rule 1). */}
                     <div
-                      className="group/chan relative flex items-center rounded-xl pr-1 transition-colors hover:bg-[color:var(--ligus-overlay)]"
+                      className="group/chan relative mt-2 flex items-center rounded-lg pl-2.5 pr-1 transition-colors hover:bg-[color:var(--ligus-overlay)]"
                       style={active ? { background: SELECT_TINT } : undefined}
                     >
                       <button
                         onClick={() => setChannelCollapsed(ch.id, !collapsedNow)}
-                        className="grid h-[30px] w-6 shrink-0 place-items-center rounded-lg"
+                        className={`absolute -left-0.5 grid h-[30px] w-4 place-items-center transition-opacity ${collapsedNow ? "opacity-100" : "opacity-0 group-hover/chan:opacity-100 focus:opacity-100"}`}
                         style={{ color: "var(--ligus-ink-soft)" }}
                         title={collapsedNow ? "Expand" : "Collapse"}
                         aria-label={collapsedNow ? `Expand #${ch.name}` : `Collapse #${ch.name}`}
                       >
-                        {collapsedNow ? <IconChevronRight size={14} /> : <IconChevronDown size={14} />}
+                        {collapsedNow ? <IconChevronRight size={11} /> : <IconChevronDown size={11} />}
                       </button>
                       <button
                         onClick={() => onSelect(ch.defaultChatId)}
@@ -708,7 +718,7 @@ export function Sidebar({
                         <span
                           className="min-w-0 flex-1 truncate text-[13px]"
                           style={{
-                            fontWeight: active || hasMention ? 700 : 590,
+                            fontWeight: 650,
                             letterSpacing: "-0.01em",
                             color: "var(--ligus-ink)",
                             // Channels read as slugs (the "#" prefix implies it),
@@ -717,8 +727,7 @@ export function Sidebar({
                             textTransform: "lowercase",
                           }}
                         >
-                          <span style={{ color: "var(--ligus-ink-soft)" }}>#</span>
-                          {ch.name}
+                          #{ch.name}
                         </span>
                       </button>
                       <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/chan:opacity-100">
@@ -747,9 +756,10 @@ export function Sidebar({
                     </div>
 
                     {!collapsedNow && (
-                      <div className="ml-3 border-l pl-1" style={{ borderColor: "var(--ligus-line)" }}>
+                      <div className="pl-1.5">
                         {focused.map((c) => (
                           <ChatRow
+                      dense
                             key={c.id}
                             chatId={c.id}
                             title={c.title || "Untitled"}
@@ -764,9 +774,9 @@ export function Sidebar({
                             }}
                           />
                         ))}
-                        {focused.length === 0 && (
+                        {focused.length === 0 && showArchived && (
                           <div className="px-2.5 py-1 text-[11px]" style={{ color: "var(--ligus-sidebar-ink-muted)" }}>
-                            {showArchived ? "Nothing archived" : "No focused chats"}
+                            Nothing archived
                           </div>
                         )}
                       </div>
@@ -775,17 +785,16 @@ export function Sidebar({
                 );
               })}
 
-              <NewChannelRow onClick={handleNewChannel} />
-
               {/* Unfiled chats (empty channelId — the pre-migration norm) live
                   under an "Unfiled" cap so nothing disappears (§11 rule 2) and
                   the label reads as a holding area, not a peer of the channels
                   (F11: name it Unfiled, not "Chats"). */}
               {unfiled.length > 0 && (
                 <div className="mt-2">
-                  <SectionCap>Unfiled</SectionCap>
+                  <GroupHead>Unfiled</GroupHead>
                   {unfiled.map((c) => (
                     <ChatRow
+                      dense
                       key={c.id}
                       chatId={c.id}
                       title={c.title || "Untitled"}
@@ -802,26 +811,11 @@ export function Sidebar({
                   ))}
                 </div>
               )}
+              <NewChannelRow onClick={handleNewChannel} />
             </>
           )}
         </div>
 
-        {/* 5 — Workspace panes: rendered from the shared PANES source so icon,
-            label, and order match the right-pane rail exactly (collapsing the
-            sidebar no longer reshuffles the icons). */}
-        <div className="mt-2">
-          <SectionCap>Workspace</SectionCap>
-          {PANES.map((p) => (
-            <NavRow
-              key={p.id}
-              icon={p.icon(15)}
-              label={p.label}
-              count={paneCounts[p.id]}
-              active={utilityPane === p.id}
-              onClick={() => onOpenUtilityPane(p.id)}
-            />
-          ))}
-        </div>
       </div>
 
       {/* Chat options menu — one shared Popover for whichever row is open. */}
@@ -842,25 +836,87 @@ export function Sidebar({
         </Popover>
       )}
 
-      {/* 6 — Account row. */}
-      <button
-        onClick={onOpenSettings}
-        className="flex items-center gap-2.5 border-t px-3 py-2.5 text-left transition-colors hover:bg-[color:var(--ligus-overlay)]"
-        style={{ borderColor: "var(--ligus-line)" }}
-        title="Open settings"
-      >
-        <Avatar name={displayName} url={settings.data?.avatarUrl} kind="human" size={26} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[12.5px] font-semibold">{displayName}</span>
-          <span className="block truncate text-[11px]" style={{ color: "var(--ligus-sidebar-ink-muted)" }}>
-            {deviceName || "This device"}
-          </span>
-        </span>
-        <span style={{ color: "var(--ligus-sidebar-ink-muted)" }} aria-hidden>
-          <IconGear size={15} />
-        </span>
-      </button>
+      {/* 5 — You, people, review, agents & tools, settings: one row. The
+          other panes (context, skills, vaults…) sit on the right panel's own
+          rail once it's open. */}
+      <div className="flex items-center gap-0.5 border-t px-2 py-2" style={{ borderColor: "var(--ligus-line)" }}>
+        <button
+          onClick={onOpenSettings}
+          className="mr-1 rounded-full"
+          data-tip={`${displayName} · ${deviceName || "This device"}`}
+          aria-label={`Settings for ${displayName}`}
+        >
+          <Avatar name={displayName} url={settings.data?.avatarUrl} kind="human" size={26} />
+        </button>
+        {onOpenPeople && (
+          <PaneButton label="People" active={view === "friends"} onClick={onOpenPeople}>
+            <IconUsers size={16} />
+          </PaneButton>
+        )}
+        <PaneButton label="Review" count={paneCounts.review} active={paneOpen && utilityPane === "review"} onClick={() => onOpenUtilityPane("review")}>
+          <IconInbox size={16} />
+        </PaneButton>
+        <PaneButton label="Agents & tools" active={paneOpen && utilityPane === "tools"} onClick={() => onOpenUtilityPane("tools")}>
+          <IconBot size={16} />
+        </PaneButton>
+        <span className="flex-1" />
+        <PaneButton label="Settings" onClick={onOpenSettings}>
+          <IconGear size={16} />
+        </PaneButton>
+      </div>
     </aside>
+  );
+}
+
+/// One icon in the sidebar's bottom row: a workspace pane (with its count as a
+/// dot, so the row stays one line) or settings.
+function PaneButton({
+  label,
+  count,
+  active = false,
+  onClick,
+  buttonRef,
+  children,
+}: {
+  label: string;
+  count?: number;
+  active?: boolean;
+  onClick: () => void;
+  buttonRef?: React.Ref<HTMLButtonElement>;
+  children: React.ReactNode;
+}) {
+  const named = count ? `${label}, ${count} waiting` : label;
+  return (
+    <button
+      ref={buttonRef}
+      onClick={onClick}
+      data-tip={named}
+      aria-label={named}
+      aria-pressed={active}
+      className="relative grid h-8 w-8 place-items-center rounded-lg transition-colors hover:bg-[color:var(--ligus-overlay)]"
+      style={{
+        color: active ? "var(--ligus-ink)" : "var(--ligus-ink-soft)",
+        background: active ? SELECT_TINT : undefined,
+      }}
+    >
+      {children}
+      {!!count && (
+        <span
+          className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full"
+          style={{ background: "var(--ligus-state-needs-you)" }}
+          aria-hidden
+        />
+      )}
+    </button>
+  );
+}
+
+/// A plain group heading in the chat list ("Unfiled", "All chats").
+function GroupHead({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="mt-2 flex h-[30px] items-center px-2.5 text-[13px]" style={{ fontWeight: 650, color: "var(--ligus-ink)", letterSpacing: "-0.01em" }}>
+      {children}
+    </div>
   );
 }
 
@@ -870,23 +926,14 @@ function NewChannelRow({ onClick }: { onClick: () => void }) {
   return (
     <button
       onClick={onClick}
-      className="flex h-[30px] w-full items-center gap-2.5 rounded-xl px-2.5 text-left text-[13px] transition-colors hover:bg-[color:var(--ligus-overlay)]"
+      className="mt-3 flex h-[28px] w-full items-center gap-1.5 rounded-lg px-2.5 text-left text-[13px] transition-colors hover:bg-[color:var(--ligus-overlay)]"
       style={{ color: "var(--ligus-sidebar-ink-muted)" }}
     >
-      <span className="grid h-4 w-4 shrink-0 place-items-center" aria-hidden>
-        <IconPlus size={15} />
+      <span className="grid shrink-0 place-items-center" aria-hidden>
+        <IconPlus size={13} />
       </span>
       <span className="min-w-0 flex-1 truncate">New channel</span>
     </button>
   );
 }
 
-/// Small downward chevron used in the workspace header (the icon set's
-/// IconChevronDown expects the same size prop).
-function IconChevronDownGlyph() {
-  return (
-    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
-      <path d="M6 9l6 6 6-6" />
-    </svg>
-  );
-}

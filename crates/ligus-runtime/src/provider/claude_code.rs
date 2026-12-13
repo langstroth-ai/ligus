@@ -232,7 +232,11 @@ pub const TURN_TOOLS: &[&str] = &["Task", "Agent", "Bash", "Read", "Edit", "Writ
 
 /// Web tools, offered only while the turn's egress is open. `WebSearch` is
 /// a server-side tool (Anthropic runs the search), so the turn's egress
-/// proxy never sees it; it follows the egress policy here instead.
+/// proxy never sees it; it follows the egress policy here instead, and is
+/// pre-approved whenever it is offered. `WebFetch` fetches from this
+/// machine through the proxy, so it is pre-approved only for the hosts the
+/// sandbox lets through ([`Confine::web_fetch_domains`]); any other domain
+/// is refused in `-p` mode before the proxy would refuse it.
 pub const WEB_TOOLS: &[&str] = &["WebFetch", "WebSearch"];
 
 /// Tools that schedule or run work outside the turn, or reach other
@@ -269,7 +273,7 @@ pub const CONFINE_ENV: &[(&str, &str)] = &[
 ];
 
 /// What a turn's confinement depends on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Confine {
     /// The turn's egress is open.
     pub egress_open: bool,
@@ -285,6 +289,16 @@ pub struct Confine {
     /// The turn may use a shell (Phase C: the Owner's, or granted to the
     /// agent). Without it Bash is off the tool list and denied.
     pub shell: bool,
+    /// Hosts `WebFetch` is pre-approved for: exactly the web hosts the
+    /// turn's egress allow-list has (links the person sent, network presets,
+    /// the device's own `LIGUS_SANDBOX_EGRESS_ALLOW` hosts on 443, GitHub
+    /// with the device's GitHub login). Open egress only.
+    pub web_fetch_domains: Vec<String>,
+    /// The turn takes access-card grants while it runs and Ligus's own MCP
+    /// server is attached: Claude Code's permission prompts go to
+    /// `ligus_permission`, which allows `WebFetch` of a site granted since
+    /// the turn began and denies everything else (open egress only).
+    pub permission_tool: bool,
 }
 
 impl Confine {
@@ -302,8 +316,41 @@ impl Confine {
                 p.egress_presets.contains(&c) || crate::executor::host_paths().egress_presets.contains(&c)
             },
             shell: p.shell_allowed,
+            web_fetch_domains: if open { web_fetch_domains(&p) } else { Vec::new() },
+            permission_tool: open && !p.envelope.is_tightened() && p.access.is_some() && p.ligus_mcp_socket.is_some(),
         }
     }
+}
+
+/// The web hosts a turn under `p` may fetch from (see
+/// [`Confine::web_fetch_domains`]): the same widenings the sandbox plan
+/// applies to a Claude Code agent child.
+fn web_fetch_domains(p: &crate::executor::TurnPolicy) -> Vec<String> {
+    use crate::egress::EgressPreset;
+    if !p.envelope.egress.is_open() || p.envelope.is_tightened() {
+        return Vec::new();
+    }
+    let host = crate::executor::host_paths();
+    let mut v: Vec<String> = Vec::new();
+    let presets = p.egress_presets.iter().chain(host.egress_presets.iter()).copied();
+    for preset in presets.filter(|x| x.only_for().is_none_or(|k| k == ligus_core::ModelProviderKind::ClaudeCode)) {
+        if preset == EgressPreset::ClaudeConnectors {
+            continue;
+        }
+        v.extend(preset.host_names().iter().map(|h| h.to_string()));
+    }
+    v.extend(host.extra_egress.iter().filter(|h| h.port == 443 && !h.is_loopback()).map(|h| h.host.clone()));
+    v.extend(crate::egress::linked_allow(&p.linked_hosts).into_iter().map(|h| h.host));
+    if p.github_login {
+        v.extend(crate::github_login::TOKEN_HOSTS.iter().map(|h| h.to_string()));
+        v.extend(EgressPreset::Github.host_names().iter().map(|h| h.to_string()));
+    }
+    // Only plain host names: a permission rule never carries a pattern or
+    // another rule's syntax.
+    v.retain(|h| !h.is_empty() && h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-'));
+    v.sort();
+    v.dedup();
+    v
 }
 
 /// MCP server ids named in `--mcp-config` values that are inline JSON (the
@@ -351,7 +398,8 @@ fn inline_mcp_servers(args: &[String]) -> Vec<String> {
 /// - `--allowedTools mcp__<id>`: pre-approves Ligus's own server (its tools
 ///   are authorized by Ligus per call) and, when the author gate allows
 ///   writes, the chat's allow-listed servers. Without it every MCP call is
-///   refused in `-p` mode.
+///   refused in `-p` mode. Under open egress also `WebSearch`, and
+///   `WebFetch(domain:<host>)` for [`Confine::web_fetch_domains`].
 pub fn confine(args: &[String], c: Confine) -> (Vec<String>, Vec<(String, String)>) {
     let mut out = args.to_vec();
     let user = c.user_config && c.egress_open;
@@ -401,6 +449,17 @@ pub fn confine(args: &[String], c: Confine) -> (Vec<String>, Vec<(String, String
     }
     out.push("--allowedTools".into());
     out.extend(approve.iter().map(|id| format!("mcp__{id}")));
+    if c.egress_open {
+        // Server-side search needs no egress from the sandbox.
+        out.push("WebSearch".into());
+        out.extend(c.web_fetch_domains.iter().map(|d| format!("WebFetch(domain:{d})")));
+        if c.permission_tool {
+            // Anything not pre-approved above still prompts, and Ligus
+            // answers: only WebFetch of a site granted on an access card.
+            out.push("--permission-prompt-tool".into());
+            out.push(format!("mcp__{}__ligus_permission", crate::executor::LIGUS_MCP_ID));
+        }
+    }
     (out, env)
 }
 
@@ -462,6 +521,9 @@ pub async fn stream_reply(
     let mut child = cmd
         .spawn()
         .map_err(|e| ProviderError::Subprocess(format!("spawn {program}: {e}")))?;
+    // Dropped on Stop, a timeout or any return: ends the MCP servers and
+    // tool commands the CLI started, not only the CLI.
+    let mut group = crate::executor::ProcessGroup::of(&child);
     tracing::debug!(target: "claude", "claude spawned; streaming");
 
     if let Some(mut stdin) = child.stdin.take() {
@@ -483,9 +545,9 @@ pub async fn stream_reply(
     // loop forever: the UI sits on "thinking" with no error and no output. We
     // read it in parallel and use the captured text for the failure path below.
     let stderr_task = child.stderr.take().map(|mut e| {
-        tokio::spawn(async move {
+        crate::executor::AbortOnDrop(tokio::spawn(async move {
             super::bounded::read_capped(&mut e, super::bounded::MAX_STDERR_BYTES).await
-        })
+        }))
     });
     let mut reader = super::bounded::BoundedLines::new(BufReader::new(stdout));
 
@@ -500,14 +562,17 @@ pub async fn stream_reply(
     let idle = super::turn_idle_timeout();
     let mut assembled = String::new();
     let mut result_fallback: Option<String> = None;
+    let mut plain_tail = String::new();
     loop {
-        let line = match tokio::time::timeout(idle, reader.next_line()).await {
+        // `idle_timeout`, not a plain timeout: the window doesn't run out while
+        // the turn waits on a person (an open card pauses it).
+        let line = match crate::agent_turn::idle_timeout(idle, reader.next_line()).await {
             Ok(Ok(Some(line))) => line,
             Ok(Ok(None)) => break, // clean EOF
             Ok(Err(e)) => return Err(ProviderError::Subprocess(format!("claude: {e}"))),
             Err(_) => {
-                // No output at all for the idle window — dropping the future kills
-                // the CLI (kill_on_drop) once we return.
+                // No output at all for the idle window — returning ends the
+                // CLI's process group (`group`) and the CLI (kill_on_drop).
                 return Err(ProviderError::Subprocess(format!(
                     "claude produced no output for {}s — it may be waiting on login/auth, input, or a blocked tool. Any activity (text or a tool call) resets this; a long but active build won't trip it. Verify with Settings \u{2192} Models \u{2192} Test, or raise LIGUS_TURN_IDLE_TIMEOUT_SECS.",
                     idle.as_secs()
@@ -534,6 +599,17 @@ pub async fn stream_reply(
             on_delta(text);
         } else if let Some(result) = extract_result(&line) {
             result_fallback = Some(result);
+        } else if serde_json::from_str::<Value>(line.trim()).is_err() {
+            // Plain text on stdout (a sign-in or setup error printed before
+            // or instead of the stream): kept for the failure message.
+            plain_tail.push_str(&line);
+            plain_tail.push('\n');
+            if plain_tail.len() > 4096 {
+                plain_tail.drain(..plain_tail.len() - 4096);
+                while !plain_tail.is_char_boundary(0) {
+                    plain_tail.remove(0);
+                }
+            }
         } else {
             // Non-text line: surface any tool calls / results / thinking so the UI
             // can show what the agent is doing while it works.
@@ -550,15 +626,18 @@ pub async fn stream_reply(
         .wait()
         .await
         .map_err(|e| ProviderError::Subprocess(format!("wait: {e}")))?;
+    // The CLI is done: end what it left running, which may hold stderr
+    // open, and wait for the rest of stderr only briefly.
+    group.end();
     let stderr = match stderr_task {
-        Some(task) => task.await.unwrap_or_default(),
+        Some(mut task) => tokio::time::timeout(crate::executor::GROUP_KILL_GRACE, &mut task.0).await.ok().and_then(Result::ok).unwrap_or_default(),
         None => String::new(),
     };
     if !status.success() {
-        return Err(ProviderError::Subprocess(format!(
-            "{program} exited with {status}: {}",
-            stderr.trim()
-        )));
+        // In stream-json mode Claude Code reports most failures on stdout
+        // (an error result, or a plain line), with nothing on stderr.
+        let said = [result_fallback.as_deref().unwrap_or(""), plain_tail.as_str()].join("\n");
+        return Err(super::subprocess::exit_error(program, &status, &stderr, &said));
     }
 
     // Prefer streamed text; fall back to the result line (older CLI / no
@@ -687,15 +766,15 @@ mod tests {
     #[test]
     fn connectors_preset_lifts_strict_mcp_only_when_open() {
         let strict = vec!["--strict-mcp-config".to_string(), "--mcp-config".into(), r#"{"mcpServers":{}}"#.into()];
-        let c = Confine { egress_open: true, user_config: false, writes_allowed: true, connectors: false, shell: true };
-        let (a, env) = confine(&strict, c);
+        let c = Confine { egress_open: true, user_config: false, writes_allowed: true, connectors: false, shell: true, ..Default::default() };
+        let (a, env) = confine(&strict, c.clone());
         assert_eq!(a.iter().filter(|x| *x == "--strict-mcp-config").count(), 1);
         assert!(env.contains(&("ENABLE_CLAUDEAI_MCP_SERVERS".to_string(), "false".to_string())));
-        let (a, env) = confine(&strict, Confine { connectors: true, ..c });
+        let (a, env) = confine(&strict, Confine { connectors: true, ..c.clone() });
         assert!(!a.contains(&"--strict-mcp-config".to_string()));
         assert!(!env.iter().any(|(k, _)| k == "ENABLE_CLAUDEAI_MCP_SERVERS"));
         assert!(values_after(&a, "--disallowedTools").contains(&"RemoteTrigger".to_string()));
-        let (a, _) = confine(&strict, Confine { connectors: true, egress_open: false, ..c });
+        let (a, _) = confine(&strict, Confine { connectors: true, egress_open: false, ..c.clone() });
         assert!(a.contains(&"--strict-mcp-config".to_string()));
     }
 
@@ -720,16 +799,72 @@ mod tests {
     /// Phase C: without the shell (a turn the Owner didn't start, no grant)
     /// Bash is off the tool list and denied, under open egress too.
     #[test]
+    fn web_tools_are_pre_approved_only_for_the_sandbox_hosts() {
+        let c = Confine { egress_open: true, shell: true, web_fetch_domains: vec!["amazon.com".into(), "www.amazon.com".into()], ..Default::default() };
+        let (a, _) = confine(&[], c.clone());
+        let allowed = values_after(&a, "--allowedTools");
+        assert!(allowed.contains(&"WebSearch".to_string()), "{a:?}");
+        assert!(allowed.contains(&"WebFetch(domain:amazon.com)".to_string()) && allowed.contains(&"WebFetch(domain:www.amazon.com)".to_string()));
+        assert!(!allowed.iter().any(|t| t == "WebFetch"), "never every domain: {allowed:?}");
+        // Restricted egress: no web tools at all.
+        let (a, _) = confine(&[], Confine { egress_open: false, ..c });
+        let allowed = values_after(&a, "--allowedTools");
+        assert!(!allowed.iter().any(|t| t.starts_with("Web")), "{allowed:?}");
+        assert!(values_after(&a, "--disallowedTools").contains(&"WebFetch".to_string()));
+    }
+
+    /// A turn that takes access grants sends Claude Code's permission
+    /// prompts to Ligus (which allows only WebFetch of a granted site);
+    /// any other turn, or restricted egress, keeps every prompt denied.
+    #[test]
+    fn permission_prompts_go_to_ligus_only_for_turns_that_take_grants() {
+        let tool = format!("mcp__{}__ligus_permission", crate::executor::LIGUS_MCP_ID);
+        let c = Confine { egress_open: true, permission_tool: true, ..Default::default() };
+        let (a, _) = confine(&[], c.clone());
+        assert_eq!(values_after(&a, "--permission-prompt-tool"), vec![tool.clone()], "{a:?}");
+        assert!(!values_after(&a, "--allowedTools").contains(&"WebFetch".to_string()), "never pre-approved for every site");
+        let (a, _) = confine(&[], Confine { permission_tool: false, ..c.clone() });
+        assert!(!a.iter().any(|x| x == "--permission-prompt-tool"));
+        let (a, _) = confine(&[], Confine { egress_open: false, ..c });
+        assert!(!a.iter().any(|x| x == "--permission-prompt-tool"), "restricted egress: no prompts answered");
+        // From the turn in scope: only with live grants and Ligus's socket.
+        let mut p = crate::executor::TurnPolicy::baseline(crate::executor::HostKind::Desktop);
+        assert!(!crate::executor::with_turn_sync(p.clone(), Confine::current).permission_tool);
+        p.access = Some(crate::egress::LiveGrants::new());
+        assert!(!crate::executor::with_turn_sync(p.clone(), Confine::current).permission_tool, "no Ligus socket");
+        p.ligus_mcp_socket = Some(std::path::PathBuf::from("/tmp/x.sock"));
+        assert!(crate::executor::with_turn_sync(p, Confine::current).permission_tool);
+    }
+
+    /// The domains follow the turn's links, presets and GitHub login, and
+    /// nothing under a tightened envelope.
+    #[test]
+    fn web_fetch_domains_follow_the_turn() {
+        use crate::executor::TurnPolicy;
+        let mut p = TurnPolicy::baseline(crate::executor::HostKind::Desktop);
+        p.linked_hosts = vec!["amazon.com".into()];
+        p.egress_presets = vec![crate::egress::EgressPreset::Github, crate::egress::EgressPreset::ClaudeConnectors];
+        let d = web_fetch_domains(&p);
+        assert!(d.contains(&"amazon.com".to_string()) && d.contains(&"www.amazon.com".to_string()) && d.contains(&"raw.githubusercontent.com".to_string()));
+        assert!(!d.iter().any(|h| h.contains("mcp-proxy")), "{d:?}");
+        assert!(!d.contains(&"uploads.github.com".to_string()));
+        p.github_login = true;
+        assert!(web_fetch_domains(&p).contains(&"uploads.github.com".to_string()));
+        p.envelope = p.envelope.clone().tighten(ligus_core::sandbox::TightenedBy::Lockdown, ligus_core::sandbox::EgressPolicy::Closed, true);
+        assert!(web_fetch_domains(&p).is_empty());
+    }
+
+    #[test]
     fn no_shell_takes_bash_away() {
-        let c = Confine { egress_open: true, user_config: false, writes_allowed: true, connectors: false, shell: true };
-        let (a, _) = confine(&[], c);
+        let c = Confine { egress_open: true, user_config: false, writes_allowed: true, connectors: false, shell: true, ..Default::default() };
+        let (a, _) = confine(&[], c.clone());
         assert!(values_after(&a, "--tools").iter().any(|t| t.split(',').any(|x| x == "Bash")), "{a:?}");
         assert!(!values_after(&a, "--disallowedTools").contains(&"Bash".to_string()));
-        let (a, _) = confine(&[], Confine { shell: false, ..c });
+        let (a, _) = confine(&[], Confine { shell: false, ..c.clone() });
         assert!(!values_after(&a, "--tools").iter().any(|t| t.split(',').any(|x| x == "Bash")), "{a:?}");
         assert!(values_after(&a, "--disallowedTools").contains(&"Bash".to_string()), "{a:?}");
         // Restricted egress already took it; it's denied once.
-        let (a, _) = confine(&[], Confine { shell: false, egress_open: false, ..c });
+        let (a, _) = confine(&[], Confine { shell: false, egress_open: false, ..c.clone() });
         assert_eq!(values_after(&a, "--disallowedTools").iter().filter(|t| *t == "Bash").count(), 1);
     }
 
@@ -753,8 +888,8 @@ mod tests {
         // A read-only author gate (its worktree is read-only, so checked on
         // the constructed args): only Ligus's own server, whose tools Ligus
         // authorizes per call.
-        let (argv, _) = confine(&strict, Confine { egress_open: true, user_config: false, writes_allowed: false, connectors: false, shell: true });
-        let allowed = values_after(&argv, "--allowedTools");
+        let (argv, _) = confine(&strict, Confine { egress_open: true, user_config: false, writes_allowed: false, connectors: false, shell: true, ..Default::default() });
+        let allowed: Vec<String> = values_after(&argv, "--allowedTools").into_iter().filter(|t| t.starts_with("mcp__")).collect();
         assert_eq!(allowed, vec!["mcp__ligus".to_string()], "{argv:?}");
     }
 
@@ -850,6 +985,73 @@ mod tests {
         let r = stream_reply(fake.to_str().unwrap(), &[], dir.path().to_str(), &[], None, &[], |_| {}, |_| {}).await;
         let err = r.expect_err("a 100 MiB line was accepted").to_string();
         assert!(err.contains("longer than"), "{err}");
+    }
+
+    /// A Stop (the turn's future dropped) ends what the CLI started too: a
+    /// tool command's sleeping grandchild is gone soon after, not only the
+    /// CLI's own pid.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_ends_the_clis_grandchildren() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("claude");
+        // The grandchild's pid comes back as the reply's text (the sandbox
+        // may keep the script from writing files).
+        let delta = r#"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$!\"}}}"#;
+        std::fs::write(&fake, format!("#!/bin/sh\ncat > /dev/null\nsleep 300 &\necho \"{delta}\"\nwait\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let turn = stream_reply(fake.to_str().unwrap(), &[], dir.path().to_str(), &[], None, &[], move |t| {
+            let _ = tx.send(t);
+        }, |_| {});
+        let pid: libc::pid_t = tokio::select! {
+            _ = turn => panic!("the fake CLI ended on its own"),
+            t = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv()) => {
+                t.expect("the pid in time").expect("a delta").trim().parse().expect("a pid")
+            }
+        };
+        // The turn's future is dropped above: the Stop.
+        let deadline = std::time::Instant::now() + crate::executor::GROUP_KILL_GRACE + std::time::Duration::from_secs(5);
+        // SAFETY: probes a pid with signal 0.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if std::time::Instant::now() > deadline {
+                // SAFETY: as above; don't leave it behind on failure.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                panic!("the grandchild {pid} outlived the stop");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A `claude` that fails reports it on stdout in stream-json mode (an
+    /// error result or a plain line) with nothing on stderr: the failure
+    /// carries those words, and one that says nothing at all gets a plain
+    /// reason, never an empty "exited with exit status 1:".
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_claude_says_why() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        for (script, want) in [
+            (
+                "echo '{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"OAuth token has expired. Please run /login\"}'\nexit 1",
+                "OAuth token has expired",
+            ),
+            ("echo 'Invalid API key \u{b7} Please run /login'\nexit 1", "Invalid API key"),
+            ("echo 'boom on stderr' >&2\nexit 1", "boom on stderr"),
+            ("exit 1", "didn't say why"),
+        ] {
+            let fake = dir.path().join("claude");
+            std::fs::write(&fake, format!("#!/bin/sh\ncat > /dev/null\n{script}\n")).unwrap();
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let err = stream_reply(fake.to_str().unwrap(), &[], dir.path().to_str(), &[], None, &[], |_| {}, |_| {})
+                .await
+                .expect_err("exit 1 is an error")
+                .to_string();
+            assert!(err.contains("exited with") && err.contains(want), "{script}: {err}");
+            assert!(!err.trim_end().ends_with(':'), "{err}");
+        }
     }
 
     #[test]

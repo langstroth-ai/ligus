@@ -203,15 +203,9 @@ export function CodeView({
             role="separator"
             aria-orientation="vertical"
             aria-label="Resize file tree"
-            className="relative w-1.5 shrink-0 cursor-col-resize transition-colors hover:bg-[color:var(--ligus-overlay)]"
-            style={{ touchAction: "none" }}
+            className="col-grip"
             onPointerDown={startTreeResize}
-          >
-            <span
-              className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2"
-              style={{ background: "var(--ligus-line)" }}
-            />
-          </div>
+          />
         </>
       )}
 

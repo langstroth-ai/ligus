@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use ligus_core::{workspace_config_session_id, ChatSession, ModelProviderKind, WorkspaceAgent, WorkspaceRuntime};
 use ligus_runtime::ligus_mcp::{LigusHost, LigusMcp};
 use ligus_runtime::{pending_turns, resolve_workspace_credential, turns_for, ChatService, PendingMention, ResolvedRuntime};
@@ -88,8 +88,10 @@ pub struct WorkerCtx<'a> {
 /// What the drain loop remembers between ticks.
 #[derive(Default)]
 pub struct DrainState {
-    /// Mentions whose turn hard-failed here (not retried).
-    pub failed: HashSet<Uuid>,
+    /// Turns (mention, agent) that hard-failed here (not retried). Keyed
+    /// by agent too: "@coder @reviewer …" is two turns, and one failing
+    /// doesn't drop the other.
+    pub failed: HashSet<(Uuid, Uuid)>,
 }
 
 /// Where a headless host's chat service lives, for its Ligus MCP server.
@@ -326,10 +328,20 @@ pub fn refusal_for(workspace_id: Uuid, runtimes: &[WorkspaceRuntime], agent: &Wo
         id
     };
     if runtime_for(runtimes, agent).is_none() {
-        return Some(AgentRefusal { agent_id: agent.id, kind: RefusalKind::SourceNotOffered, why: format!("it doesn't have '{shown}'") });
+        // A runtime set up on one device only ("local:…") can't resolve on
+        // another host, even one that offers the same tool: say that, so the
+        // owner picks one this host offers instead of installing the tool.
+        let why = if agent.runtime_id.starts_with("local:") {
+            format!("its runtime '{shown}' exists only on the device that set it up; choose one this host offers")
+        } else {
+            format!("it doesn't have '{shown}'")
+        };
+        return Some(AgentRefusal { agent_id: agent.id, kind: RefusalKind::SourceNotOffered, why });
     }
     match agent_workspace_runtime(workspace_id, runtimes, agent) {
-        Ok(_) => None,
+        // A harness that can't run on this host at all (agy without
+        // bubblewrap) is refused before any claim, with the reason.
+        Ok(_) => ligus_runtime::host_offers::platform_refusal(agent.id, runtime_for(runtimes, agent).map(|r| r.provider)),
         Err(_) => Some(AgentRefusal { agent_id: agent.id, kind: RefusalKind::NoKey, why: format!("it has no key for '{shown}'") }),
     }
 }
@@ -483,6 +495,10 @@ pub async fn drain_tick(
         let refused_ids: HashSet<Uuid> = refusals.iter().map(|r| r.agent_id).collect();
         ligus_runtime::host_offers::set_refused_agents(ctx.ws, refusals);
         let hosted: HashSet<Uuid> = placed.iter().map(|a| a.id).filter(|id| !refused_ids.contains(id)).collect();
+        // A pool agent is placed on every host that offers its source: its
+        // turns are contested, so a claim runs only once it has settled
+        // over the relay (never two hosts at once).
+        let pooled: HashSet<Uuid> = placed.iter().filter(|a| matches!(a.placement, Some(ligus_core::agent_run::Placement::Pool))).map(|a| a.id).collect();
         let mut candidates: Vec<PendingMention> = Vec::new();
         // This workspace's chats, each read as (workspace, chat).
         for id in svc.store().sessions_of_workspace(ctx.ws)? {
@@ -504,7 +520,7 @@ pub async fn drain_tick(
             candidates.extend(
                 pending_turns(&s)
                     .into_iter()
-                    .filter(|pm| hosted.contains(&pm.agent_id) && !failed.contains(&pm.message_id)),
+                    .filter(|pm| hosted.contains(&pm.agent_id) && !failed.contains(&(pm.message_id, pm.agent_id))),
             );
         }
         // The device-keyed dispatcher (design repos-and-checkouts 11): this
@@ -550,7 +566,8 @@ pub async fn drain_tick(
             // The same claim key the desktop uses (a hand-off is keyed by
             // its receiver), and the service's own wait clock per holder.
             let receiver = ligus_runtime::claim_receiver(&s, &pm);
-            let dctx = ligus_runtime::DispatchCtx { eligible: true, coverage, waited: std::time::Duration::ZERO, holder_live: &live };
+            let contested = ctx.cfg.relay_url.is_some() && pooled.contains(&pm.agent_id);
+            let dctx = ligus_runtime::DispatchCtx { eligible: true, coverage, waited: std::time::Duration::ZERO, holder_live: &live, contested };
             match svc.dispatch_turn(pm.session_id, s.workspace_id, pm.message_id, receiver, dctx) {
                 Ok(ligus_core::dispatch::Step::Run) => work.push(pm),
                 Ok(_) => {}
@@ -572,8 +589,8 @@ pub async fn drain_tick(
             continue;
         }
         if let Err(e) = run_turn(ctx, svc, &runtimes, &pm, sink).await {
-            eprintln!("worker: @{} in {} failed: {e}", pm.agent_name, pm.session_id);
-            failed.insert(pm.message_id);
+            eprintln!("worker: @{} in {} failed: {e:#}", pm.agent_name, pm.session_id);
+            failed.insert((pm.message_id, pm.agent_id));
             sink.status(pm.session_id, pm.agent_id, TurnState::Error, Some(&e.to_string()));
         }
     }
@@ -689,6 +706,63 @@ async fn run_turn(
     pm: &PendingMention,
     sink: &dyn TurnSink,
 ) -> Result<()> {
+    let result = run_claimed_turn(ctx, svc, runtimes, pm, sink).await;
+    if let Err(e) = &result {
+        if note_untold_failure(svc, ctx.ws, pm, e) {
+            sink.changed();
+        }
+    }
+    result
+}
+
+/// A turn failure the chat already shows (a gate's note, the reply's own
+/// error, a shutdown), so [`run_turn`] posts nothing more.
+#[derive(Debug)]
+struct Told(String);
+
+impl std::fmt::Display for Told {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Told {}
+
+fn told(why: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Told(why.into()))
+}
+
+/// A claimed turn that failed before its reply existed (its runtime didn't
+/// resolve, the MCP config is broken, the engine failed before the
+/// placeholder): the host's status beat never reaches the relay, so every
+/// device would show it thinking forever. Post "@x did not run: …" in the
+/// chat, unless the failure is already shown there or the agent answered the
+/// trigger after all (an access refusal answers it). The failed set keeps it
+/// from running, and the note from repeating, every tick. Returns whether a
+/// note was posted.
+fn note_untold_failure(svc: &Mutex<ChatService>, ws: Uuid, pm: &PendingMention, e: &anyhow::Error) -> bool {
+    if e.downcast_ref::<Told>().is_some() {
+        return false;
+    }
+    let mut g = lock(svc);
+    let Ok(Some(s)) = g.load_in(ws, pm.session_id) else { return false };
+    if !ligus_runtime::turn_dispatch::turn_still_open_for(&s, pm.message_id, Some(pm.agent_id)) {
+        return false;
+    }
+    // The outermost message only: its causes (a parse error quoting a config
+    // line) stay in the host's log, never in the synced chat.
+    let reason = e.to_string();
+    let reason = reason.trim().trim_end_matches('.');
+    g.post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", pm.agent_name)).is_ok()
+}
+
+async fn run_claimed_turn(
+    ctx: &WorkerCtx<'_>,
+    svc: &Mutex<ChatService>,
+    runtimes: &[WorkspaceRuntime],
+    pm: &PendingMention,
+    sink: &dyn TurnSink,
+) -> Result<()> {
     // `Queued` was already reported: every exit must end in Done or Error, or
     // the phone's turn strip waits forever.
     // The chat of this worker's workspace: its log is (workspace, chat).
@@ -710,7 +784,7 @@ async fn run_turn(
     }
     if found.is_none() {
         // The mention goes to the failed set; nothing is written.
-        return Err(anyhow!("refused: this host doesn't have runtime '{}'", agent.runtime_id));
+        return Err(told(format!("refused: this host doesn't have runtime '{}'", agent.runtime_id)));
     }
     let (mut rt, rt_label) = agent_workspace_runtime(s.workspace_id, runtimes, &agent)?;
     // The gateway's attribution (when its operator turned it on) hashes these.
@@ -727,7 +801,7 @@ async fn run_turn(
         Err(reason) => {
             let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
             sink.changed();
-            return Err(anyhow!("refused by the repo gate"));
+            return Err(told("refused by the repo gate"));
         }
     };
     let mut turns = turns_for(&through_trigger(&s, pm.message_id), Some(agent.id), &agent.name);
@@ -802,25 +876,36 @@ async fn run_turn(
         sink.changed();
         // An error puts the mention in the failed set, so it isn't retried
         // (and the note re-posted) every tick.
-        return Err(anyhow!("refused by the workspace sandbox"));
+        return Err(told("refused by the workspace sandbox"));
     }
     if let ligus_runtime::author_gate::GatePlan::Refuse(reason) = &gate_plan {
         let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
         sink.changed();
-        return Err(anyhow!("refused by the tool role gate"));
+        return Err(told("refused by the tool role gate"));
     }
-    // No OS sandbox on this box: a CLI agent turn is refused at any tier.
-    if let Err(reason) = ligus_runtime::executor::turn_allowed(rt.provider) {
+    // This box's person may have turned the sandbox off for their own
+    // turns (`ligus sandbox off`): only this agent's owner's turns that only
+    // they started, where the workspace allows it (`sandbox_off::decide`).
+    let off = lock(svc).unsandboxed_turn(ctx.ws, pm.session_id, Some(pm.message_id), Some(agent.id));
+    if let ligus_runtime::sandbox_off::Decision::SandboxBack(note) = &off {
+        if ligus_runtime::sandbox_off::note_once(s.id) {
+            let _ = lock(svc).post_system_note(s.id, s.workspace_id, note.clone());
+        }
+    }
+    let unsandboxed = off.guard();
+    // No OS sandbox on this box: a CLI agent turn is refused at any tier
+    // (unless its person cleared it to run without one, above).
+    if let Err(reason) = ligus_runtime::executor::turn_allowed_for(rt.provider, unsandboxed) {
         let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
         sink.changed();
-        return Err(anyhow!("refused: no agent sandbox on this host"));
+        return Err(told("refused: no agent sandbox on this host"));
     }
     // Without the shell the CLI runs without its shell tool; one that can't
     // drop it is refused.
     if let Err(reason) = ligus_runtime::author_gate::gate_shell(rt.provider, &mut rt.args, shell_allowed) {
         let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
         sink.changed();
-        return Err(anyhow!("refused: no shell for this turn"));
+        return Err(told("refused: no shell for this turn"));
     }
     rt.args.extend(enforcement.extra_args);
     let mut tool_settings = ctx.settings.clone();
@@ -832,7 +917,7 @@ async fn run_turn(
     // fails such a turn, as before, and never a CLI agent's.
     let lists_mcp = (rt.provider == ModelProviderKind::Anthropic && rt.api_key.is_some()) || rt.runs_agent_tools();
     let mcp_servers: Vec<_> = if allow_tools && lists_mcp {
-        crate::mcp_config::load_from_env()?.into_iter().filter(|s| envelope.egress.allows_mcp(&s.id)).collect()
+        crate::mcp_config::load_from_env().context("this host's MCP server config couldn't be loaded (see its log)")?.into_iter().filter(|s| envelope.egress.allows_mcp(&s.id)).collect()
     } else {
         Vec::new()
     };
@@ -851,6 +936,11 @@ async fn run_turn(
     let mut policy = ligus_runtime::executor::TurnPolicy::new(ligus_runtime::executor::HostKind::Worker, envelope.clone(), gate_plan.clone());
     policy.shell_allowed = shell_allowed;
     policy.grants = grants.paths_for(Some(agent.id));
+    policy.unsandboxed = unsandboxed;
+    // "Let agents use my GitHub login" on this box (LIGUS_SANDBOX_GITHUB_LOGIN):
+    // the turn engine keeps it only for turns every person behind is a
+    // workspace Owner, under an open envelope.
+    policy.github_login = ligus_runtime::executor::host_paths().github_login;
 
     sink.status(s.id, agent.id, TurnState::Running, None);
     println!("↳ @{} replying in {} …", ligus_runtime::display::shown(&agent.name), s.id);
@@ -928,13 +1018,19 @@ async fn run_turn(
             Ok(())
         }
         Err(e) if e.stopped => {
-            // Only a shutdown stops a worker's turn: say so, so the asker
-            // knows to ask again.
-            if e.message_id.is_some() {
+            // A shutdown, or a person's Stop (a synced stop request): only
+            // a shutdown needs saying, so the asker knows to ask again.
+            let shutdown = ctx.stops.as_ref().is_some_and(|s| s.is_closed());
+            if e.message_id.is_some() && shutdown {
                 let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} stopped: the host is shutting down. Ask again to retry.", agent.name));
             }
             sink.changed();
-            Err(anyhow!("{}", e.message))
+            Err(told(e.message))
+        }
+        // The placeholder carries the error.
+        Err(e) if e.message_id.is_some() => {
+            sink.changed();
+            Err(told(e.message))
         }
         Err(e) => {
             sink.changed();
@@ -1171,6 +1267,16 @@ credential = { kind = "none" }
         assert!(!r.why.contains("TEAM_KEY"), "the reason names the runtime, not the secret: {}", r.why);
     }
 
+    /// An agent saved with another device's local runtime ("local:…") is
+    /// refused with a reason that says so, not "it doesn't have" a tool the
+    /// host may well offer.
+    #[test]
+    fn a_device_local_runtime_is_refused_with_its_reason() {
+        let r = refusal_for(test_ws(), &[], &agent("local:antigravity/gemini-4-neon-medium")).expect("refused");
+        assert_eq!(r.kind, ligus_core::outcome::RefusalKind::SourceNotOffered);
+        assert!(r.why.contains("exists only on the device that set it up"), "{}", r.why);
+    }
+
     /// Rules 4: a pool agent runs on every worker offering its source (the
     /// claim arbitrates); a host-placed one only on its host; a gone one
     /// nowhere; below rules 4 a pool is only its first host.
@@ -1258,5 +1364,38 @@ credential = { kind = "none" }
         assert!(reply::wants_builtin_tools(&rt, &settings));
         settings.builtin_tools = false;
         assert!(!reply::wants_builtin_tools(&rt, &settings));
+    }
+
+    /// A claimed turn that fails before its placeholder (a runtime that
+    /// doesn't resolve, a broken MCP config, an engine error) ends with one
+    /// synced note naming the agent and why; one the chat already shows, or
+    /// that the agent answered after all, adds nothing.
+    #[test]
+    fn a_turn_that_fails_before_its_reply_says_so_in_the_chat() {
+        let author = ligus_core::ActorIdentity::new("t".to_string(), "t".to_string(), ligus_core::ActorKind::Human);
+        let kp = ligus_core::SigningKeypair::generate().unwrap();
+        let account = ligus_core::SigningKeypair::generate().unwrap();
+        let mut svc = ChatService::new(ligus_runtime::EventStore::open_in_memory().unwrap(), kp, account, author);
+        let ws = Uuid::new_v4();
+        let chat = svc.create_chat("t", ws, "").unwrap().id;
+        let coder_id = agent("gw").id;
+        let ask = svc.post_user_message(chat, ws, "@coder run the tests").unwrap().id;
+        let svc = Mutex::new(svc);
+        let pm = PendingMention { session_id: chat, message_id: ask, agent_id: coder_id, agent_name: "coder".into() };
+        let notes = || {
+            let s = lock(&svc).load_in(ws, chat).unwrap().unwrap();
+            s.messages.iter().filter(|m| m.role == ligus_core::MessageRole::System).map(|m| m.body.clone()).collect::<Vec<_>>()
+        };
+        // Already shown (a gate's note, the reply's own error): nothing more.
+        assert!(!note_untold_failure(&svc, ws, &pm, &told("refused by the repo gate")));
+        assert!(notes().is_empty());
+        let e = anyhow!("LIGUS_MCP_CONFIG is not valid JSON").context("loading the MCP servers");
+        assert!(note_untold_failure(&svc, ws, &pm, &e));
+        assert_eq!(notes(), vec!["@coder did not run: loading the MCP servers".to_string()], "only the plain reason, never what it quotes");
+        // The agent answered the trigger (an access refusal's note): nothing.
+        let reply = lock(&svc).begin_assistant_message_with_model(chat, ws, "coder", "gw", None, Some(coder_id), Some(ask)).unwrap();
+        lock(&svc).complete_assistant_message(chat, ws, reply, "not for you").unwrap();
+        assert!(!note_untold_failure(&svc, ws, &pm, &anyhow!("couldn't check who may use this agent")));
+        assert_eq!(notes().len(), 1);
     }
 }

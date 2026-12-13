@@ -5,11 +5,15 @@
 //! The engine runs a turn that is **already claimed**, with the context and
 //! the policy the host decided ([`TurnInput`]): the author gate, the shell
 //! rule, the sandbox envelope, the base [`TurnPolicy`] and the executor are
-//! inputs. What differs per host (catalogs, the repo gate, worktree reuse,
-//! finalize follow-ups, the UI) is a [`TurnHost`].
+//! inputs. What differs per host (catalogs, the repo gate, finalize
+//! follow-ups, the UI) is a [`TurnHost`]. What agents coordinate through
+//! (hand-off notes, working notes, the full-queue note, the turn's tag) is
+//! added here on every host ([`prime`]).
 
+pub mod access;
 pub mod ligus;
 pub mod mcp;
+pub mod prime;
 pub mod stop;
 #[cfg(test)]
 mod tests;
@@ -208,9 +212,30 @@ pub trait TurnHost: Sync {
     fn ligus(&self) -> Option<Arc<LigusMcp>> {
         None
     }
-    /// Extra prompt blocks kept when the Ligus tools replace the directives.
+    /// Extra prompt blocks removed when the Ligus tools replace the
+    /// directives (the engine's own [`prime::DIRECTIVE_GUIDANCE`] always is).
     fn directive_guidance(&self) -> Vec<&'static str> {
         Vec::new()
+    }
+
+    /// What the turn's context is primed with: the hand-off notes waiting
+    /// for the responder, the working notes, the full-review-queue note
+    /// ([`prime::prime`]). The default (everything on) is for a host without
+    /// settings of its own; `None` primes nothing.
+    fn priming(&self, _session: &ChatSession) -> Option<prime::Priming> {
+        Some(prime::Priming::default())
+    }
+    /// The workspace's chats, for the review queue (a host with its own
+    /// cache of them overrides this).
+    fn workspace_chats(&self, svc: &ChatService, workspace_id: Uuid) -> Arc<Vec<ChatSession>> {
+        prime::workspace_chats(svc, workspace_id)
+    }
+    /// What the turn was primed with.
+    fn primed(&self, _primed: prime::Primed) {}
+    /// Record the finished turn's tag ([`prime::turn_tag`]) here. A host
+    /// that tags its turns itself, with more of its own facts, says no.
+    fn tags_turns(&self) -> bool {
+        true
     }
 
     /// The repo gate: where the turn runs. Called once the reply placeholder
@@ -227,8 +252,11 @@ pub trait TurnHost: Sync {
             crate::git_worktree::cut_turn_worktree(repo_root, chat_id, turn_id)
         }
     }
+    /// Park a finished turn's worktree for the chat's next turn (warm build
+    /// output) instead of removing it. On for every host: the pool is
+    /// bounded per chat and per checkout (`git_worktree`).
     fn reuse_worktrees(&self) -> bool {
-        false
+        true
     }
     /// Done with a turn's worktree (its diff is captured).
     fn release_worktree(&self, wt: Worktree, chat_id: Uuid) {
@@ -272,7 +300,8 @@ pub trait TurnHost: Sync {
             }
         }
     }
-    /// Adjust a turn's FileDiff proposal before it is filed.
+    /// Adjust a turn's FileDiff proposal before it is filed (after the
+    /// engine applied the review bar and flagged others' working notes).
     fn before_file_proposal(&self, _proposal: &mut ActionProposal) {}
     /// A proposal was filed from the turn's worktree.
     fn proposal_filed(&self, _svc: &mut ChatService, _proposal: Uuid) {}
@@ -297,6 +326,12 @@ pub trait TurnHost: Sync {
     fn tools_selected(&self, _per_server: &[(String, u32, u32)]) {}
     fn progress(&self, _progress: &crate::patch_leaving::ProgressTracker) {}
     fn egress_denials(&self, _denied: &[crate::egress::HostPort]) {}
+    /// This host applies access grants from people using its agents who
+    /// aren't its own person (agent access requests): the desktop's
+    /// Settings → Guards switch, `LIGUS_ACCESS_GRANTS=accept` headless.
+    fn accept_access_grants(&self) -> bool {
+        crate::chat_service::accept_from_others_env()
+    }
     fn usage_error(&self, _provider: ModelProviderKind, _message: &str) {}
     /// An agent turn passed agent access and is about to run (`agent`: the
     /// responder's name). A host may tell the owner when someone else uses
@@ -315,12 +350,36 @@ pub trait TurnHost: Sync {
     }
 }
 
+/// A failed turn's reason without the error type's raw prefix
+/// ("subprocess error: "): the reply's Failed footer already says it
+/// failed, so the reply reads as the plain sentence.
+pub fn plain_failure(error: &str) -> &str {
+    error.strip_prefix("subprocess error: ").unwrap_or(error)
+}
+
 /// The host's service, locked and pinned for this turn.
 fn locked<H: TurnHost>(host: &H) -> MutexGuard<'_, ChatService> {
     let mut g = host.service().lock().unwrap_or_else(|e| e.into_inner());
     host.pin(&mut g);
     g
 }
+
+/// Complete the reply `mid`. A failure to append it is logged and retried
+/// once; if that fails too, the reply is completed on a later sync
+/// ([`ChatService::finish_deferred_completions`]) rather than staying
+/// streaming until the next restart. The caller emits the terminal phase
+/// either way, so this device's UI never stays streaming.
+fn complete_reply(svc: &mut ChatService, chat_id: Uuid, workspace_id: Uuid, mid: Uuid, body: String, status: ligus_core::outcome::ReplyStatus) {
+    let Err(e) = svc.complete_assistant_message_as(chat_id, workspace_id, mid, body.clone(), status) else { return };
+    tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply, retrying: {e}");
+    if let Err(e) = svc.complete_assistant_message_as(chat_id, workspace_id, mid, body.clone(), status) {
+        tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply; completing it on a later sync: {e}");
+        svc.defer_completion(chat_id, workspace_id, mid, body, status);
+    }
+}
+
+/// How often a turn logs that it couldn't write its streamed text.
+const CHUNK_WARN_EVERY: Duration = Duration::from_secs(30);
 
 /// `base` and `extra` as one system prompt.
 pub fn join_system(base: &str, extra: &str) -> String {
@@ -356,25 +415,164 @@ pub fn turn_timeout() -> Duration {
     )
 }
 
-/// Run one claimed turn end to end.
 /// Why a turn stopped right after its placeholder: another device's answer
 /// to the same turn committed first.
 pub const TURN_FENCED: &str = "another device answered this turn first";
 
 /// Whether this device's placeholder `mid` was fenced by the dispatcher.
+/// A model name that asks a gateway or router to pick (`auto`,
+/// `openrouter/auto`), so the name says nothing about what answered.
+fn is_router_model(model: &str) -> bool {
+    // The last path segment is the gateways' `auto` (setup::agent::AUTO_MODEL).
+    model.trim().rsplit('/').next().is_some_and(|last| last.eq_ignore_ascii_case("auto"))
+}
+
+#[cfg(test)]
+#[test]
+fn router_models_are_auto_names() {
+    for m in ["auto", " Auto ", "openrouter/auto"] {
+        assert!(is_router_model(m), "{m}");
+    }
+    for m in ["gpt-oss:20b", "autocoder", "auto-v2", ""] {
+        assert!(!is_router_model(m), "{m}");
+    }
+}
+
 fn placeholder_fenced(svc: &ChatService, chat_id: Uuid, mid: Uuid) -> bool {
     svc.load(chat_id).ok().flatten().is_some_and(|s| s.messages.iter().any(|m| m.id == mid && m.superseded))
 }
 
+/// Run one claimed turn end to end, and tag it (see [`TurnHost::tags_turns`]).
 pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome, TurnError> {
+    let started_ms = ligus_core::flow::now_ms();
+    let (chat_id, workspace_id, agent_id, runtime_id) = (input.chat_id, input.workspace_id, input.responder.agent_id, input.responder.runtime_id.clone());
+    let trigger = input.reply_to.and_then(|id| input.session.messages.iter().find(|m| m.id == id).cloned());
+    let decision = trigger.as_ref().and_then(|t| input.session.flow.route_decisions.get(&t.id).cloned());
+    let seen = Seen::default();
+    // The turn's stop signal, shared with the guard: it names the reply
+    // placeholder once one is begun, and says whether a Stop dropped it.
+    let mut input = input;
+    let abandoned = Abandoned { host, chat_id, workspace_id, stop: input.stop.get_or_insert_with(StopSignal::new).clone(), armed: true };
+    // On the heap: the turn's future is large, and a host may poll it on a
+    // small stack (a current-thread runtime's thread).
+    let result = Box::pin(run_turn(host, input, &seen)).await;
+    // Every way `run_turn` returns has completed its placeholder.
+    abandoned.disarm();
+    if host.tags_turns() {
+        let (message_id, error, proposals) = match &result {
+            Ok(o) => (Some(o.message_id), None, o.proposal.into_iter().collect()),
+            Err(e) if e.message == TURN_FENCED => (None, None, Vec::new()),
+            Err(e) => (e.message_id, (!e.stopped).then_some(e.message.as_str()), Vec::new()),
+        };
+        if let Some(message_id) = message_id {
+            let activity = seen.activity.lock().map(|a| a.clone()).unwrap_or_default();
+            let primed = seen.primed.lock().map(|p| *p).unwrap_or_default();
+            let mut svc = locked(host);
+            let tag = prime::turn_tag(prime::TagFacts {
+                message_id,
+                trigger: trigger.as_ref(),
+                decision: decision.as_ref(),
+                agent_id,
+                runtime_id: &runtime_id,
+                host_id: svc.device_id().to_string(),
+                error,
+                activity: &activity,
+                proposals,
+                primed,
+                started_ms,
+            });
+            if let Err(e) = svc.record_flow(chat_id, workspace_id, ligus_core::flow::FlowRecord::TurnTagged(tag)) {
+                tracing::warn!(target: "flow", "couldn't tag the turn: {e}");
+            }
+        }
+    }
+    result
+}
+
+/// The reply text of a turn dropped before it finished (not stopped).
+pub const ABANDONED: &str = "the turn was abandoned before it finished (it timed out or crashed)";
+
+/// Completes a begun reply placeholder when the turn's future is dropped
+/// before one of its terminal arms ran (a host's Stop `select!`, its
+/// whole-turn timeout, a panic), so the reply never stays "generating" and
+/// the UI hears the turn end. Canceled when the turn was stopped, else
+/// Failed. Disarmed once `run_turn` returns.
+struct Abandoned<'a, H: TurnHost> {
+    host: &'a H,
+    chat_id: Uuid,
+    workspace_id: Uuid,
+    stop: StopSignal,
+    armed: bool,
+}
+
+impl<H: TurnHost> Abandoned<'_, H> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl<H: TurnHost> Drop for Abandoned<'_, H> {
+    fn drop(&mut self) {
+        let Some(mid) = self.stop.message_id().filter(|_| self.armed) else { return };
+        let stopped = self.stop.is_stopped();
+        let mut svc = locked(self.host);
+        let streaming = svc.load_in(self.workspace_id, self.chat_id).ok().flatten().is_some_and(|c| c.messages.iter().any(|m| m.id == mid && m.is_streaming));
+        if !streaming {
+            return;
+        }
+        tracing::warn!(target: "dispatch", message = %mid, stopped, "turn dropped before it finished; completing its reply");
+        let (body, status) = if stopped {
+            (String::new(), ligus_core::outcome::ReplyStatus::Canceled)
+        } else {
+            (format!("[error] {ABANDONED}"), ligus_core::outcome::ReplyStatus::Failed)
+        };
+        complete_reply(&mut svc, self.chat_id, self.workspace_id, mid, body, status);
+        drop(svc);
+        self.host.changed();
+        if stopped {
+            self.host.phase(mid, Phase::Completed, "");
+        } else {
+            self.host.phase(mid, Phase::Error, ABANDONED);
+        }
+    }
+}
+
+/// What the engine saw of a turn, for its tag.
+#[derive(Default)]
+struct Seen {
+    primed: Mutex<prime::Primed>,
+    activity: Mutex<prime::TurnActivity>,
+}
+
+/// The history a fan-out worker's turn starts from: the person's request the
+/// coordinator split, and a line saying this is one part of it. Its task
+/// itself comes with its hand-off card ([`prime`]). `None`: not a worker.
+pub fn fan_out_scope(session: &ligus_core::ChatSession, agent: Uuid, trigger: Option<Uuid>) -> Option<Vec<ChatTurn>> {
+    let card = ligus_core::flow::fan_out::pending_task(session, agent)?;
+    // Only the worker's own turn, the one answering its coordinator's
+    // message; any other turn of this agent keeps its usual history.
+    let anchor = card.message_id.filter(|a| Some(*a) == trigger)?;
+    let ask = crate::effects::trigger_of(session, Some(anchor)).and_then(|id| session.messages.iter().find(|m| m.id == id));
+    let mut body = String::new();
+    if let Some(a) = ask {
+        body.push_str(&format!("{}: {}\n\n", a.author, a.body.trim()));
+    }
+    body.push_str(&format!(
+        "{} split this request between several agents and gave you one part. Do only your part; your reply goes back to {} with the others'.",
+        card.from_name, card.from_name
+    ));
+    Some(vec![ChatTurn::user(body)])
+}
+
+async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Result<TurnOutcome, TurnError> {
     let TurnInput {
         workspace_id,
         chat_id,
         session,
         reply_to,
         responder,
-        system,
-        turns,
+        mut system,
+        mut turns,
         gate,
         envelope,
         shell_allowed,
@@ -438,11 +636,77 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
         None => None,
     };
     let agent_use = agent_use.map(|(a, u, _)| (a, u));
+    // Stopped before its model ran: the turn doesn't count against the
+    // agent's daily budget.
+    let refund = || {
+        if let (Some((agent, u)), Some(day)) = (&agent_use, &usage_day) {
+            if let Err(e) = locked(host).refund_agent_turn(*agent, &u.requester, day) {
+                tracing::warn!(target: "dispatch", "couldn't refund a stopped turn: {e}");
+            }
+        }
+    };
+    // A fan-out worker sees only what the person asked and its own task
+    // while it works, not the whole chat; its reply joins the chat after.
+    if let Some(scoped) = responder.agent_id.and_then(|a| fan_out_scope(&session, a, reply_to)) {
+        turns = scoped;
+    }
+    // Prime the turn (every host): the hand-off notes waiting for this
+    // responder, the working notes, the full-review-queue note, and the
+    // directive guidance for them.
+    if let Some(p) = host.priming(&session) {
+        let primed = {
+            let mut svc = locked(host);
+            prime::prime(&mut svc, &session, responder.agent_id, &p, &|s| host.workspace_chats(s, workspace_id), &mut turns)
+        };
+        system = prime::guidance(&p, system);
+        if let Ok(mut slot) = seen.primed.lock() {
+            *slot = primed;
+        }
+        host.primed(primed);
+    }
     let rt = &responder.runtime;
     let tools_allowed = gate.allows_tools();
     let restricted = !envelope.egress.is_open();
     let cli = rt.provider.is_cli_agent();
     let anthropic_loop = tools_allowed && rt.provider == ModelProviderKind::Anthropic && rt.api_key.is_some();
+
+    // Access the person gave this turn, only under an open, untightened
+    // envelope (dearth mode and a lockdown win):
+    // - links they sent in the message that started it: exactly those
+    //   hosts, public addresses only, for this turn (`egress::linked_hosts`;
+    //   never links in agent output or anyone else's messages);
+    // - this device's GitHub login, when the host opted in and the people
+    //   behind the turn qualify (`ChatService::trigger_may_use_github_login`).
+    let widenable = envelope.egress.is_open() && !envelope.is_tightened();
+    let box_host = matches!(policy.host, crate::executor::HostKind::Worker | crate::executor::HostKind::Serve);
+    policy.github_login = policy.github_login
+        && widenable
+        && reply_to.is_some_and(|t| locked(host).trigger_may_use_github_login(workspace_id, chat_id, t, box_host));
+    if !widenable {
+        policy.linked_hosts.clear();
+    } else if let Some(trigger) = reply_to.filter(|_| policy.linked_hosts.is_empty()) {
+        let body = session.messages.iter().find(|m| m.id == trigger).map(|m| m.body.clone()).unwrap_or_default();
+        let linked = locked(host).person_linked_hosts(workspace_id, chat_id, trigger, &body);
+        // Said only when something in the turn can fetch.
+        let can_fetch = cli || (tools_allowed && tools.run_command && shell_allowed);
+        if !linked.is_empty() && can_fetch {
+            if let Err(e) = locked(host).post_system_note(chat_id, workspace_id, crate::egress::linked_note(&linked)) {
+                tracing::warn!(target: "dispatch", "couldn't note the linked hosts: {e}");
+            }
+            host.changed();
+        }
+        policy.linked_hosts = linked;
+    }
+
+    // Access cards (agent access requests): a CLI agent's turn under an
+    // open, untightened envelope can be granted hosts while it runs. Its
+    // chat grants in force start it off (this agent, on this host, every
+    // person behind the turn the grantor).
+    let turn_access = if cli && widenable && tools_allowed && host.ligus().is_some() {
+        Some(access::begin(host, &mut policy, &session, workspace_id, chat_id, reply_to, &responder, shell_allowed))
+    } else {
+        None
+    };
 
     // MCP tools: the Anthropic loop, and HTTP runtimes that run the tool
     // loop. Injection markers in their results lock the chat down after.
@@ -455,7 +719,10 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
         let listing = crate::executor::with_executor(executor.clone(), crate::executor::with_turn(policy.clone(), listing));
         tokio::select! {
             biased;
-            _ = stop.stopped() => return Err(TurnError { message: STOPPED.into(), stopped: true, message_id: None }),
+            _ = stop.stopped() => {
+                refund();
+                return Err(TurnError { message: STOPPED.into(), stopped: true, message_id: None });
+            }
             l = listing => l,
         }
     } else {
@@ -464,7 +731,9 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     // An Anthropic runtime with neither MCP tools nor the Ligus tools streams
     // plain chat.
     let anthropic_loop = anthropic_loop && (mcp_tools.is_some() || (host.ligus().is_some() && crate::ligus_mcp::offered_for(rt, restricted)));
-    let builtin_wanted = tools_allowed && wants_builtin_tools(rt, &tools) && crate::executor::local_tools_allowed_on(executor.kind());
+    // Local tools need the OS sandbox, unless this device's person turned
+    // it off for this turn (the host decided: `policy.unsandboxed`).
+    let builtin_wanted = tools_allowed && wants_builtin_tools(rt, &tools) && (crate::executor::local_tools_allowed_on(executor.kind()) || policy.unsandboxed.is_some());
 
     // Git commit attribution: credit the humans who drove this turn, so a
     // CLI agent's commits on this host aren't credited to its owner.
@@ -494,6 +763,9 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
             source: responder.runtime_id.clone(),
             model: rt.effective_model(),
             host: svc.device_id().to_string(),
+            // Self-reported, for the people reading the reply: this turn ran
+            // without the sandbox on this device (its person's switch).
+            sandbox: policy.unsandboxed.map(|g| g.wire().to_string()).unwrap_or_default(),
             ..Default::default()
         };
         svc.note_reply_run(mid, run);
@@ -505,7 +777,8 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     // Stopped before the stream: the placeholder is completed empty.
     let stopped_early = || {
         tracing::info!(target: "dispatch", "turn stopped by user before it streamed");
-        let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
+        refund();
+        complete_reply(&mut locked(host), chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
         host.changed();
         host.phase(mid, Phase::Completed, "");
         TurnError { message: STOPPED.into(), stopped: true, message_id: Some(mid) }
@@ -514,8 +787,9 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     // 11.5): fenced means another device's answer to this turn committed
     // first, so this run stops here.
     if placeholder_fenced(&locked(host), chat_id, mid) {
-        let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
+        complete_reply(&mut locked(host), chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
         host.changed();
+        host.phase(mid, Phase::Completed, "");
         return Err(fail(TURN_FENCED.into()));
     }
 
@@ -534,7 +808,7 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     let checkout = match gated {
         Ok(c) => c,
         Err(note) => {
-            let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
+            complete_reply(&mut locked(host), chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
             host.changed();
             host.phase(mid, Phase::Error, &note);
             return Err(fail(note));
@@ -578,7 +852,7 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     }
     if require_isolation && cli && write_capable && worktree.is_none() {
         let note = host.isolation_refusal(&responder.effect_author);
-        let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
+        complete_reply(&mut locked(host), chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
         host.changed();
         host.phase(mid, Phase::Error, &note);
         return Err(fail(note));
@@ -604,9 +878,12 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
             message_id: mid,
             worktree: worktree.as_ref().map(|w| w.path.clone()),
             timeout,
+            access: turn_access,
         },
     );
-    let system = iface.system(system, &host.directive_guidance());
+    let mut guidance = host.directive_guidance();
+    guidance.extend(prime::DIRECTIVE_GUIDANCE);
+    let system = iface.system(system, &guidance);
     let folded = iface.folded();
 
     // Built-in file tools, confined to the turn's dir: in a repo their edits
@@ -633,16 +910,27 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
 
     let mut pending = String::new();
     let mut last_flush = Instant::now();
+    let mut last_chunk_warn: Option<Instant> = None;
     let mut on_delta = |text: String| {
         host.delta(mid, &text);
         pending.push_str(&text);
         if last_flush.elapsed() >= FLUSH_EVERY {
             let chunk = std::mem::take(&mut pending);
-            let _ = locked(host).append_chunk(chat_id, workspace_id, mid, chunk);
+            if let Err(e) = locked(host).append_chunk(chat_id, workspace_id, mid, chunk) {
+                // The completion carries the whole body; until then other
+                // devices see less of it. Said at most every CHUNK_WARN_EVERY.
+                if last_chunk_warn.is_none_or(|t| t.elapsed() >= CHUNK_WARN_EVERY) {
+                    tracing::warn!(target: "dispatch", message = %mid, "couldn't write streamed text: {e}");
+                    last_chunk_warn = Some(Instant::now());
+                }
+            }
             last_flush = Instant::now();
         }
     };
     let on_activity = |act: StreamActivity| {
+        if let Ok(mut a) = seen.activity.lock() {
+            a.observe(&act);
+        }
         if options.scan_injections {
             if let StreamActivity::ToolResult { content, .. } = &act {
                 hits.scan(content);
@@ -714,6 +1002,7 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     let denials = policy.denials.clone();
     let scope = iface.scope();
     let turn_notes = scope.notes.clone();
+    let served_model = scope.served_model.clone();
     let meter = scope.spend.clone();
     let stream = async {
         if anthropic_loop {
@@ -756,6 +1045,12 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
             Err(_) => Err(ProviderError::Subprocess(host.timeout_text(timeout.as_secs()))),
         },
     };
+    // A router model (`auto`): the reply shows the model that answered.
+    if let Some(m) = served_model.lock().ok().and_then(|mut m| m.take()) {
+        if is_router_model(&rt.effective_model()) && !is_router_model(&m) {
+            locked(host).note_reply_model(mid, &m);
+        }
+    }
     host.egress_denials(&denials.lock().map(|d| d.clone()).unwrap_or_default());
     // The turn's estimated cost, counted against the agent's daily cap
     // (`None`: the runtime reported no usage; counted in turns only).
@@ -789,7 +1084,7 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
                 && full.trim().is_empty()
                 && captured.is_none()
                 && effects.as_ref().is_none_or(|m| m.is_empty());
-            let full = if empty { crate::empty_reply_notice(&responder.effect_author) } else { full };
+            let full = if empty { empty_notice(&locked(host), workspace_id, &responder.effect_author, box_host) } else { full };
             let body = {
                 let mut s = locked(host);
                 host.finalize(
@@ -830,6 +1125,9 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
                         prop.body = b;
                         prop.task_class = tc;
                     }
+                    // The review bar from the path rules, and a plain note
+                    // when it touches someone else's working notes.
+                    prime::before_file_proposal(&mut locked(host), chat_id, workspace_id, responder.agent_id, &mut prop);
                     host.before_file_proposal(&mut prop);
                     let id = prop.id;
                     let mut s = locked(host);
@@ -857,7 +1155,9 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
                     let mut s = locked(host);
                     let streaming = s.load_in(workspace_id, chat_id).ok().flatten().is_some_and(|c| c.messages.iter().any(|m| m.id == mid && m.is_streaming));
                     if streaming {
-                        let _ = s.complete_assistant_message(chat_id, workspace_id, mid, full.clone());
+                        if let Err(e) = s.complete_assistant_message(chat_id, workspace_id, mid, full.clone()) {
+                            tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply: {e}");
+                        }
                     }
                     drop(s);
                     host.changed();
@@ -878,20 +1178,34 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
             let msg = e.to_string();
             if stopped {
                 tracing::info!(target: "dispatch", "turn stopped by user");
-                let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
+                complete_reply(&mut locked(host), chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
                 host.changed();
                 host.phase(mid, Phase::Completed, "");
                 return Err(TurnError { message: STOPPED.into(), stopped: true, message_id: Some(mid) });
             }
             tracing::error!(target: "dispatch", error = %msg, "turn failed");
             host.usage_error(rt.provider, &msg);
-            let shown = host.error_text(&msg);
-            let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, format!("[error] {shown}"), ligus_core::outcome::ReplyStatus::Failed);
+            let shown = host.error_text(plain_failure(&msg));
+            complete_reply(&mut locked(host), chat_id, workspace_id, mid, format!("[error] {shown}"), ligus_core::outcome::ReplyStatus::Failed);
             host.changed();
-            host.phase(mid, Phase::Error, &msg);
+            host.phase(mid, Phase::Error, plain_failure(&msg));
             Err(fail(shown))
         }
     }
+}
+
+/// [`crate::empty_reply_notice`] as this host says it. A box's reader is on
+/// another device, where Settings > Models > Test checks their own runtime,
+/// not this one: the notice names the box when the workspace knows it.
+fn empty_notice(svc: &ChatService, workspace_id: Uuid, author: &str, box_host: bool) -> String {
+    let notice = crate::empty_reply_notice(author);
+    if !box_host {
+        return notice;
+    }
+    let me = svc.device_id().to_string();
+    let label = svc.list_hosts(workspace_id).ok().and_then(|h| h.into_iter().find(|h| h.id == me)).map(|h| h.label).filter(|l| !l.trim().is_empty());
+    let place = label.map_or_else(|| "on the host that ran it".to_string(), |l| format!("on {}", l.trim()));
+    notice.replace("(Settings, Models, Test)", &place)
 }
 
 /// Lock the chat down for every infection signal the turn showed.

@@ -3,8 +3,11 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Avatar } from "@/components/Avatar";
 import { Badge, Button } from "@/components/ui";
-import { answerAsk, type AskChoice, type AskDto } from "@/lib/ipc";
+import { answerAsk, revokeAccessGrant, type AccessItemDto, type AskChoice, type AskDto } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
+import { docsUrl } from "@/lib/docs";
+import { openSettingsTab } from "@/lib/nav";
+import { cancelAskReply, startAskReply, useAskReply } from "@/lib/askReply";
 
 /// A decision card (docs/design/agent-questions.md 7.1): one per open
 /// question. The header and the effect line are Ligus's words; the quote is
@@ -46,7 +49,15 @@ export function settledLine(a: AskDto): string {
   const who = names.length <= 1 ? names[0] ?? "Someone" : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   const at = clock(a.answeredBy[a.answeredBy.length - 1]?.atMs ?? 0);
   if (a.declined) return `${who} said Not now${at ? ` · ${at}` : ""}`;
-  if (a.answer != null) return `${who} answered ${a.answer}${at ? ` · ${at}` : ""}`;
+  const choice = (a.answer ?? "").trim();
+  const words = (a.answerText ?? "").trim();
+  if (choice || words) {
+    // A choice reads as itself; free text shows its words, quoted.
+    const quoted = words ? `“${words.length > 280 ? `${words.slice(0, 280)}…` : words}”` : "";
+    const what = choice && quoted ? `${choice}: ${quoted}` : choice || quoted;
+    return `${who} answered ${what}${at ? ` · ${at}` : ""}`;
+  }
+  if (a.answer != null) return `${who} answered${at ? ` · ${at}` : ""}`;
   return `${a.agentName} stopped waiting.`;
 }
 
@@ -140,21 +151,189 @@ function Detail({ text }: { text: string }) {
   );
 }
 
-export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskDto; origin?: string }) {
+/// The docs section an access card's "?" opens.
+export const ACCESS_DOCS = "ligus/concepts/security/#access-requests";
+
+/// "Reach www.amazon.com" → "reach www.amazon.com" (inside a sentence).
+function lowerFirst(s: string): string {
+  return s ? s[0].toLowerCase() + s.slice(1) : s;
+}
+
+/// The one line a settled access card collapses to, visible to everyone:
+/// "Ana allowed Builder to reach docs.rs for this chat".
+export function accessSettledLine(a: AskDto): string {
+  const who = a.answeredBy[0]?.name ?? "Someone";
+  const at = clock(a.answeredBy[a.answeredBy.length - 1]?.atMs ?? 0);
+  const items = (a.effect?.access?.items ?? []).map((i) => lowerFirst(i.line)).join(", ");
+  if (a.granted) return `${who} allowed ${a.agentName} to ${items} for this ${a.granted}${at ? ` · ${at}` : ""}`;
+  if (a.declined || a.answer != null) return `${who} said Not now${at ? ` · ${at}` : ""}`;
+  return `${a.agentName} stopped waiting for access.`;
+}
+
+/// A grant line in Ligus's words, the site (registrable domain) emphasized:
+/// "Reach www.amazon.com.evil.net (site: **evil.net**)".
+function GrantLine({ item }: { item: AccessItemDto }) {
+  if (item.kind === "host" && item.host && item.site && item.site !== item.host) {
+    return (
+      <span>
+        Reach <span className="font-mono">{item.host}</span> (site: <strong data-part="site">{item.site}</strong>)
+      </span>
+    );
+  }
+  if (item.kind === "host" && item.host) {
+    return (
+      <span>
+        Reach <strong data-part="site" className="font-mono">{item.host}</strong>
+      </span>
+    );
+  }
+  return <span>{item.line}</span>;
+}
+
+/// An access card (agent access requests): the agent asks for one narrow
+/// grant. Every line but the quote is Ligus's, drawn from the structured
+/// effect; the quote is the agent's reason, plain text, attributed. Allow
+/// takes a 2-second hold, or the passkey when the card needs it.
+function AccessCard({ sessionId, ask }: { sessionId: string; ask: AskDto }) {
   const qc = useQueryClient();
-  const [reply, setReply] = useState<string | null>(null);
+  const refresh = () => {
+    void qc.invalidateQueries({ queryKey: ["asks", sessionId] });
+    void qc.invalidateQueries({ queryKey: ["chatAttention"] });
+    void qc.invalidateQueries({ queryKey: ["access-grants"] });
+  };
+  const send = useMutation({
+    mutationFn: (c: AskChoice) => answerAsk(sessionId, ask.askId, c),
+    onSuccess: refresh,
+    onError: (e) => toast.error(`Couldn't send your answer: ${errMsg(e)}`),
+  });
+  const revoke = useMutation({
+    mutationFn: () => revokeAccessGrant(sessionId, ask.askId),
+    onSuccess: refresh,
+    onError: (e) => toast.error(`Couldn't revoke it: ${errMsg(e)}`),
+  });
+  const effect = ask.effect;
+  const access = effect?.access;
+  if (!ask.live || !access) {
+    const revoked = ask.revokedBy;
+    return (
+      <div className="flex items-center gap-2 px-3 py-1 text-xs text-ink-soft" data-testid="ask-settled" data-kind="access">
+        <span>{accessSettledLine(ask)}</span>
+        {revoked && <span>{`· Revoked by ${revoked.name}${clock(revoked.atMs) ? ` · ${clock(revoked.atMs)}` : ""}`}</span>}
+        {ask.granted && !revoked && ask.eligible && (
+          <button type="button" className="underline" disabled={revoke.isPending} onClick={() => revoke.mutate()}>
+            Revoke
+          </button>
+        )}
+      </div>
+    );
+  }
+  const choose = (c: AskChoice) => {
+    if (!send.isPending) send.mutate(c);
+  };
+  const host = effect?.hostLabel || "its host";
+  const passkey = Boolean(effect?.presenceRequired);
+  const allow = (index: number, label: string) =>
+    passkey ? (
+      <Button key={index} variant="success" disabled={send.isPending} onClick={() => choose({ optionIndex: index })} aria-label={`${label} (asks for your passkey)`}>
+        {label}
+      </Button>
+    ) : (
+      <HoldButton key={index} disabled={send.isPending} onHeld={() => choose({ optionIndex: index })}>
+        {label}
+      </HoldButton>
+    );
+  return (
+    <div
+      role="group"
+      aria-label={`${ask.agentName} needs access`}
+      className="my-1 rounded-2xl border px-3 py-2"
+      style={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)" }}
+      data-testid="ask-card"
+      data-kind="access"
+    >
+      <div className="flex items-center gap-2" data-part="header">
+        <Avatar name={ask.agentName} kind="agent" size={20} />
+        <span className="text-sm">
+          <span className="font-semibold">{ask.agentName}</span> needs access
+        </span>
+        <span className="ml-auto text-xs text-ink-soft">
+          {`${host} · ${clock(ask.atMs)}`}
+          <a className="ml-2 underline" href={docsUrl(ACCESS_DOCS)} target="_blank" rel="noreferrer" aria-label="About agents asking for access">
+            ?
+          </a>
+        </span>
+      </div>
+      <ul data-part="effect" className="mt-1.5 text-sm">
+        {access.items.map((item, i) => (
+          <li key={`${i}:${item.line}`}>
+            <GrantLine item={item} />
+            {(item.risks ?? []).map((r) => (
+              <div key={r} className="text-xs text-ink-soft">
+                {r}
+              </div>
+            ))}
+          </li>
+        ))}
+      </ul>
+      {effect?.title && (
+        <blockquote data-part="quote" className="mt-1 whitespace-pre-wrap break-words text-sm" style={{ overflowWrap: "anywhere" }}>
+          {`${ask.agentName} says: “${effect.title}”`}
+        </blockquote>
+      )}
+      {ask.eligible ? (
+        <div data-part="options" className="mt-2 flex flex-wrap items-center gap-1.5">
+          {allow(0, ask.options[0] ?? "Allow for this turn")}
+          {allow(1, ask.options[1] ?? "Allow for this chat")}
+          <button type="button" className="ml-auto text-sm text-ink-soft" onClick={() => choose({ decline: true })} disabled={send.isPending}>
+            {ask.options[2] ?? "Not now"}
+          </button>
+        </div>
+      ) : (
+        <div data-part="options" className="mt-2 text-xs text-ink-soft">
+          {waitingOn(ask)}
+        </div>
+      )}
+      <div data-part="scope" className="mt-1.5 text-xs text-ink-soft">
+        {access.chatScope}
+        {passkey && <span>. Allowing asks for your passkey.</span>}
+        {access.workspaceLink && (
+          <button type="button" className="ml-2 underline" onClick={() => openSettingsTab("guards")}>
+            Allow for the whole workspace…
+          </button>
+        )}
+      </div>
+      {ask.olderAnswerUncounted && <div className="mt-1 text-xs text-ink-soft">Answered on an older version; not counted.</div>}
+    </div>
+  );
+}
+
+export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskDto; origin?: string }) {
+  // The anchor the chat's context card scrolls to ("@scout is waiting on you").
+  return (
+    <div data-ask-id={ask.askId}>
+      {ask.kind === "access" ? <AccessCard sessionId={sessionId} ask={ask} /> : <QuestionCard sessionId={sessionId} ask={ask} origin={origin} />}
+    </div>
+  );
+}
+
+function QuestionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskDto; origin?: string }) {
+  const qc = useQueryClient();
+  // Reply is written in the chat's main composer, never in the card.
+  const replying = useAskReply(sessionId)?.askId === ask.askId;
   const [picked, setPicked] = useState<number | null>(null);
   const [hidden, setHidden] = useState(() => hiddenHere(ask.askId));
   const send = useMutation({
     mutationFn: (c: AskChoice) => answerAsk(sessionId, ask.askId, c),
     onSuccess: () => {
-      setReply(null);
+      cancelAskReply(ask.askId);
       void qc.invalidateQueries({ queryKey: ["asks", sessionId] });
       void qc.invalidateQueries({ queryKey: ["chatAttention"] });
     },
     onError: (e) => toast.error(`Couldn't send your answer: ${errMsg(e)}`),
   });
   const grant = ask.kind !== "question" ? ask.effect ?? null : null;
+  // An agent asking to connect an MCP server on this device (Allow / Not now).
+  const connect = !!grant && ask.kind === "permission" && grant.tool.startsWith("mcp-connect:");
   const host = grant?.hostLabel || "its host";
 
   if (!ask.live || hidden) {
@@ -188,7 +367,7 @@ export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; as
   };
   const textAllowed = ask.allowText || (ask.v < 2 && !grant);
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (!ask.eligible || grant || reply !== null) return;
+    if (!ask.eligible || grant) return;
     const n = Number(e.key);
     if (Number.isInteger(n) && n >= 1 && n <= Math.min(5, ask.options.length)) {
       e.preventDefault();
@@ -242,13 +421,15 @@ export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; as
             <div>Too large to review here. Answer at the terminal.</div>
           ) : (
             <div>
-              {grant.standing
+              {connect
+                ? `Allow connects this tool for every agent on ${host}. It runs:`
+                : grant.standing
                 ? `Allow for the rest of the session lets ${ask.agentName} run calls like this on ${host} without asking again:`
                 : `Allow once lets ${ask.agentName} run this once on ${host}:`}
             </div>
           )}
           <Detail text={grant.detail || grant.tool} />
-          {grant.title && <div className="mt-1">{`${ask.agentName} describes it as: ${grant.title}`}</div>}
+          {grant.title && <div className="mt-1">{connect ? `${ask.agentName} says: “${grant.title}”` : `${ask.agentName} describes it as: ${grant.title}`}</div>}
           {grant.presenceRequired && <div className="mt-1">Allowing asks for your passkey.</div>}
         </div>
       )}
@@ -266,9 +447,11 @@ export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; as
                     {ask.options[0]}
                   </HoldButton>
                 ))}
-              <Button disabled={send.isPending} onClick={() => choose({ optionIndex: 1 })}>
-                {ask.options[1] ?? "Deny"}
-              </Button>
+              {!connect && (
+                <Button disabled={send.isPending} onClick={() => choose({ optionIndex: 1 })}>
+                  {ask.options[1] ?? "Deny"}
+                </Button>
+              )}
             </>
           ) : (
             ask.options.map((o, i) => (
@@ -283,33 +466,16 @@ export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; as
               </Button>
             ))
           )}
-          {textAllowed &&
-            (reply === null ? (
-              <button type="button" className="text-sm text-ink-soft underline" onClick={() => setReply("")}>
-                Reply…
-              </button>
-            ) : (
-              <form
-                className="flex min-w-0 flex-1 gap-1.5"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (reply.trim()) choose({ text: reply.trim() });
-                }}
-              >
-                <input
-                  autoFocus
-                  aria-label="Your reply"
-                  maxLength={1000}
-                  className="min-w-0 flex-1 rounded-lg border px-2 py-1 text-sm"
-                  style={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)" }}
-                  value={reply}
-                  onChange={(e) => setReply(e.target.value)}
-                />
-                <Button type="submit" variant="primary" disabled={!reply.trim() || send.isPending}>
-                  Send
-                </Button>
-              </form>
-            ))}
+          {textAllowed && (
+            <button
+              type="button"
+              className="text-sm text-ink-soft underline"
+              aria-pressed={replying}
+              onClick={() => startAskReply({ sessionId, askId: ask.askId, agentName: ask.agentName })}
+            >
+              Reply…
+            </button>
+          )}
           <button type="button" className="ml-auto text-sm text-ink-soft" onClick={notNow} disabled={send.isPending}>
             Not now
           </button>

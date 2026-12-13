@@ -3,7 +3,7 @@
 // Never imported by the production build.
 //
 // Scenario knobs (URL query): ?scenario=onboarding|empty|default
-//   &dearth=1 (dearth mode on)  &lockdown=1 (open chat locked down)
+//   &dearth=1 (Guarded mode on)  &admins=1 (one Admin)  &lockdown=1 (open chat locked down)
 //   &loading=1 (every call hangs) &error=1 (every list call fails)
 //   &inbox=1 (an agent question, an invite, a box request, repo commands
 //   to enable and changed sandbox grants, for the Inbox)
@@ -26,6 +26,7 @@ const params = new URLSearchParams(window.location.search);
 const scenario = params.get("scenario") ?? "default";
 const flags = {
   dearth: params.get("dearth") === "1",
+  oneAdmin: params.get("admins") === "1",
   lockdown: params.get("lockdown") === "1",
   loading: params.get("loading") === "1",
   error: params.get("error") === "1",
@@ -39,6 +40,12 @@ const flags = {
   rules3: params.get("rules3") === "1",
   empty: scenario === "empty" || scenario === "onboarding",
   asks: params.get("asks") ?? "",
+  // This device's person turned the sandbox off (`&unsandboxed=1`).
+  unsandboxed: params.get("unsandboxed") === "1",
+  // An agy agent placed on a Mac, where it can't run.
+  agy: params.get("agy") === "1",
+  // A relay without membership checks (People shows its "?" by the title).
+  relayOff: params.get("relay") === "off",
 };
 
 type Args = Record<string, unknown> | undefined;
@@ -110,7 +117,7 @@ function handle(cmd: string, args: Args): unknown {
     case "task_state":
       return [];
     case "list_agents":
-      return flags.noAgents ? [] : fx.agents;
+      return flags.noAgents ? [] : flags.agy ? [...fx.agents, fx.agyOnAMac] : fx.agents;
     case "set_agent_access":
       return null;
     case "get_agent_usage":
@@ -120,6 +127,7 @@ function handle(cmd: string, args: Args): unknown {
     case "workspace_members":
       return fx.serverMembers;
     case "relay_membership_status":
+      if (flags.relayOff) return { state: "off", members: [], identified: false, community: true };
       return { state: fx.serverMembers.length ? "claimed" : "unclaimed", members: fx.serverMembers, identified: false, community: true };
     case "presence_list":
       return fx.presence;
@@ -155,6 +163,15 @@ function handle(cmd: string, args: Args): unknown {
       return fx.skills;
     case "list_mcp_servers":
       return flags.noAgents ? [] : fx.mcpServers;
+    case "detect_mcp_servers":
+      // Found on this device: one to add, one already added, one that
+      // needs a token, one that needs env vars (names only).
+      return [
+        { id: "memory", name: "memory", kind: "command", target: "npx -y @modelcontextprotocol/server-memory", source: "Claude Code", path: "~/.claude.json", alreadyAdded: false, envKeys: [], hasHeaders: false, needsToken: false, problem: null },
+        { id: "fs", name: "fs", kind: "command", target: "npx -y @modelcontextprotocol/server-filesystem ~/notes", source: "Cursor", path: "~/.cursor/mcp.json", alreadyAdded: !flags.noAgents, envKeys: [], hasHeaders: false, needsToken: false, problem: null },
+        { id: "linear", name: "linear", kind: "url", target: "https://mcp.linear.app/mcp", source: ".mcp.json", path: "~/code/app/.mcp.json", alreadyAdded: false, envKeys: [], hasHeaders: true, needsToken: true, problem: null },
+        { id: "weather", name: "weather", kind: "command", target: "uvx weather-mcp", source: "Claude Desktop", path: "~/Library/Application Support/Claude/claude_desktop_config.json", alreadyAdded: false, envKeys: ["WEATHER_API_KEY"], hasHeaders: false, needsToken: false, problem: "needs environment variable WEATHER_API_KEY: add it by hand" },
+      ];
     case "list_vaults":
       return fx.vaults;
     case "list_workflows":
@@ -207,8 +224,32 @@ function handle(cmd: string, args: Args): unknown {
     case "set_sandbox_grants_here":
     case "ack_sandbox_grants":
       return null;
+    case "get_sandbox_switch":
+    case "set_sandbox_switch":
+    case "set_unsandboxed_turns_rule":
+      return {
+        unsandboxed: flags.unsandboxed,
+        keep: false,
+        sharedWorkspaces: false,
+        setAt: flags.unsandboxed ? "2026-12-01T09:30:00Z" : "",
+        via: flags.unsandboxed ? "touch-id" : "",
+        guard: "data-dir-guard",
+        tier: "seatbelt",
+        warning:
+          "Agents will run without the sandbox on this Mac. Your own agents, in turns you start, could read and change any of your files, use your keychain and logins, reach your network and other machines, and leave programs running after the turn. Ligus keeps its own keys and database out of their reach on this Mac. Agents still can't commit, and their edits still come back as proposals. Other people's agents, and turns other people start, always stay sandboxed. Turn this on only for agents and repositories you trust.",
+        deviceHasSharedWorkspace: true,
+        limit: "",
+        presence: "touch-id",
+        workspaceRule: "allowed",
+        canSetRule: true,
+        solo: false,
+        reminderDue: false,
+        resetNote: "",
+      };
+    case "ack_sandbox_reminder":
+      return null;
     case "get_dearth_state":
-      return fx.dearth(flags.dearth);
+      return { ...fx.dearth(flags.dearth), adminCount: flags.oneAdmin ? 1 : 2 };
     case "get_egress_presets":
       return {
         available: [
@@ -230,6 +271,17 @@ function handle(cmd: string, args: Args): unknown {
       return null;
     case "get_workspace_cli_user_config":
       return false;
+    case "get_github_login_for_agents":
+      return { enabled: false, source: "gh", detail: "Uses the GitHub CLI's login on this device (gh auth login)." };
+    case "set_github_login_for_agents":
+    case "set_accept_access_grants":
+    case "revoke_access_grant":
+    case "drop_access_grant":
+      return null;
+    case "get_accept_access_grants":
+      return false;
+    case "list_access_grants":
+      return [];
     case "get_chat_lockdown":
       return fx.lockdown(flags.lockdown);
     case "list_guard_signals":
@@ -261,6 +313,10 @@ function handle(cmd: string, args: Args): unknown {
       return fx.board;
     case "flow_home":
       return fx.home;
+    case "flow_ask_reviewers":
+      return 1;
+    case "flow_routed_replies":
+      return [];
     case "get_connection_settings":
       return fx.connection;
     case "get_agent_tool_settings":
@@ -369,7 +425,7 @@ function handle(cmd: string, args: Args): unknown {
       return [];
     case "list_my_devices":
       return [
-        { deviceId: "d1", label: "MacBook Pro", fingerprint: "a1b2-c3d4", thisDevice: true, revoked: false, lastSeen: null, phone: false, named: true, state: "active" },
+        { deviceId: "h-mac", label: "MacBook Pro", fingerprint: "a1b2-c3d4", thisDevice: true, revoked: false, lastSeen: null, phone: false, named: true, state: "active" },
         { deviceId: "p1", label: "Ana's iPhone", fingerprint: "e5f6-a7b8", thisDevice: false, revoked: false, lastSeen: null, phone: true, named: true, state: "active" },
         { deviceId: "c1", label: "Device 376b5d72", fingerprint: "7f3a-91c0", thisDevice: false, revoked: false, lastSeen: null, phone: false, named: false, state: "idle" },
         { deviceId: "f3b686ca", label: "Device f3b686ca", fingerprint: "2c41-88e0", thisDevice: false, revoked: false, lastSeen: null, phone: false, named: false, neverWritten: true, state: "pending", note: "Approved on November 12, 2026. It hasn't written anything yet." },

@@ -76,7 +76,7 @@ An `http` server uses `url` (or `endpoint`) instead of `command`:
 { "name": "remote", "url": "https://mcp.example/sse" }
 ```
 
-### Install is inert — enabling launches it
+### Install is inert — enabling launches it {#install-is-inert-enabling-launches-it}
 
 !!! warning "Installing never runs anything"
     A freshly installed server is **disabled**. Ligus does not touch its
@@ -182,7 +182,8 @@ The **Tools** pane shows MCP connectivity:
 - Warm tint: some connected, some failed.
 - Gray: none enabled.
 
-Open the Tools pane (the Tools toggle in the chat header) to inspect
+Open the **Agents & tools** pane (its icon is in the row at the bottom of
+the sidebar) to inspect
 per-server status.
 
 ## Recommended ecosystem

@@ -17,72 +17,69 @@ export function shouldAutoTour(settings: { onboarded: boolean; tourSeen: boolean
   return settings != null && settings.onboarded && !settings.tourSeen;
 }
 
-/// The first run's screens, in order. It opens on `fork` ("Is this your
-/// first device with Ligus?"):
+/// The first run is one screen (`components/Onboarding`): You, Agents,
+/// Code folder, Security and Phone as rows, then Start. Linking this device
+/// to an account that already exists replaces the screen until it ends or
+/// the person goes back.
 ///
-/// - `link`: this device belongs to someone who already uses Ligus. It is
-///   linked to their account, or nothing happens: no name is asked and no
-///   workspace is made or joined.
-/// - `you` → `secure` → `agent`: a first device. Secure (a passkey, then the
-///   recovery key) can't be left half-done: its only way out before it is
-///   finished is `finishLater`, which asks first.
-export type FirstRunStep = "fork" | "link" | "you" | "secure" | "finishLater" | "agent";
+/// Security is a row, not a gate: Start works without it, and inviting
+/// people and other changes that need the passkey stay locked until it's
+/// done. What it never allows is a half-finished key: once the recovery
+/// words are on screen, Start waits for "I wrote them down".
+export type SecureState = "none" | "passkey" | "words" | "done";
 
-export type FirstRunEvent =
-  | "chooseFirst"
-  | "chooseLink"
-  | "back"
-  | "named"
-  | "secured"
-  | "askFinishLater"
-  | "keepGoing"
-  | "finishLater";
-
-/// The screen after `event` on `step`. An event a screen doesn't take
-/// leaves it where it is.
-export function firstRunNext(step: FirstRunStep, event: FirstRunEvent): FirstRunStep {
-  switch (step) {
-    case "fork":
-      if (event === "chooseFirst") return "you";
-      if (event === "chooseLink") return "link";
-      return step;
-    case "link":
-      return event === "back" ? "fork" : step;
-    case "you":
-      if (event === "back") return "fork";
-      if (event === "named") return "secure";
-      return step;
-    case "secure":
-      // No Back: the workspace exists now, and Secure is finished or put off.
-      if (event === "secured") return "agent";
-      if (event === "askFinishLater") return "finishLater";
-      return step;
-    case "finishLater":
-      if (event === "keepGoing") return "secure";
-      if (event === "finishLater") return "agent";
-      return step;
-    case "agent":
-      return step;
-  }
+/// Whether Start can run: a name, and no recovery words left unconfirmed.
+export function canStart(name: string, secure: SecureState): boolean {
+  return name.trim().length > 0 && secure !== "words";
 }
 
-/// Which progress dot a screen lights (the fork and link screens show none).
-export function firstRunDot(step: FirstRunStep): number {
-  switch (step) {
-    case "fork":
-    case "link":
-      return 0;
-    case "you":
-      return 1;
-    case "secure":
-    case "finishLater":
-      return 2;
-    case "agent":
-      return 3;
-  }
+/// The Security row's state from the workspace's passkeys (a first run
+/// started again finds what it already made).
+export function secureFrom(passkeys: { recovery: boolean }[]): SecureState {
+  if (passkeys.some((p) => p.recovery)) return "done";
+  if (passkeys.some((p) => !p.recovery)) return "passkey";
+  return "none";
 }
 
-export const FIRST_RUN_DOTS = 3;
+/// One coding agent this device can run, as the Agents row lists it.
+export interface FoundAgent {
+  id: string;
+  label: string;
+  /// Ready to use now; otherwise `detail` says the one thing to do.
+  ready: boolean;
+  detail: string;
+}
+
+/// The agents found on this device, for the Agents row and the headline.
+/// Detection only reads what's installed (and a CLI's own sign-in state when
+/// it reports one); it never reads another tool's credentials or history.
+export function foundAgents(
+  env: { claudeCode: boolean; codex?: boolean; ollama: boolean } | null,
+  clis: { id: string; label: string; installed: boolean; supported: boolean; login: string; loginCommand: string }[],
+): FoundAgent[] {
+  const out: FoundAgent[] = [];
+  if (env?.claudeCode) out.push({ id: "claude-code", label: "Claude Code", ready: true, detail: "Found" });
+  if (env?.codex) out.push({ id: "codex", label: "Codex", ready: true, detail: "Found" });
+  for (const c of clis) {
+    if (!c.installed || !c.supported) continue;
+    const signedOut = c.login === "notLoggedIn";
+    out.push({
+      id: c.id,
+      label: c.label,
+      ready: !signedOut,
+      detail: signedOut ? (c.loginCommand ? `Sign in first: ${c.loginCommand}` : "Sign in first") : "Found",
+    });
+  }
+  if (env?.ollama) out.push({ id: "ollama", label: "Ollama", ready: true, detail: "Local models" });
+  return out;
+}
+
+/// The headline's second half: how many agents are ready.
+export function agentsHeadline(found: FoundAgent[]): string {
+  const n = found.filter((a) => a.ready).length;
+  if (n === 0) return "Add an agent to start.";
+  return n === 1 ? "1 agent ready." : `${n} agents ready.`;
+}
 
 /// The name of the workspace the first run makes for the person.
 export function firstWorkspaceName(displayName: string): string {

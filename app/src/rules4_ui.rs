@@ -59,13 +59,19 @@ pub struct PinOfferDto {
 #[serde(rename_all = "camelCase")]
 pub struct Rules4StatusDto {
     rules: u32,
+    /// The newest rules this build enforces (what an upgrade goes to).
+    latest: u32,
     is_owner: bool,
-    /// What the switch changes, one plain line each.
+    /// What switching to `latest` changes, one plain line each (empty: on
+    /// it already).
     changes: Vec<String>,
     /// The readiness list, one plain line each (empty: nothing to say).
     readiness: Vec<String>,
     old_devices: Vec<DeviceBuildDto>,
     unknown_devices: Vec<DeviceBuildDto>,
+    /// The devices that go read-only, for the confirm sentence ("lt on Mac",
+    /// "2 of Ben's devices"): another person's devices are never named.
+    read_only: Vec<String>,
     endpoint_runtimes: Vec<EndpointRuntimeDto>,
     /// On rules 4: agents a person here may pin to their source.
     pins: Vec<PinOfferDto>,
@@ -93,11 +99,13 @@ pub async fn workspace_rules4_status(ligus_app: AppHandle, workspace_id: String)
         let rules4 = report.rules >= ligus_core::authz::RULES_V4;
         Ok(Rules4StatusDto {
             rules: report.rules,
+            latest: report.latest,
             is_owner: report.is_owner,
-            changes: ligus_runtime::chat_service::RULES4_CHANGES.iter().map(|s| s.to_string()).collect(),
-            readiness: if rules4 { Vec::new() } else { report.lines() },
+            changes: ligus_runtime::chat_service::rules_changes(report.rules),
+            readiness: if report.rules >= report.latest { Vec::new() } else { report.lines() },
             old_devices: report.old_devices.iter().map(device_dto).collect(),
             unknown_devices: report.unknown_devices.iter().map(device_dto).collect(),
+            read_only: report.read_only_names(),
             endpoint_runtimes: report
                 .endpoint_runtimes
                 .iter()
@@ -114,7 +122,8 @@ pub async fn workspace_rules4_status(ligus_app: AppHandle, workspace_id: String)
     .await
 }
 
-/// Switch the workspace the view shows to rules 4: the Owner, one passkey.
+/// Switch the workspace the view shows to the newest rules: the Owner, one
+/// passkey.
 #[tauri::command]
 pub async fn workspace_rules_upgrade(app: AppHandle, workspace_id: String) -> Result<bool, String> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -222,7 +231,7 @@ pub async fn runtime_endpoint_move(app: AppHandle, workspace_id: String, runtime
         let mut svc = state.service.lock().unwrap();
         // This computer now offers it by name (G2 reads the offers).
         let here = svc.device_id().to_string();
-        let label = if host_label.trim().is_empty() { crate::computer_name().unwrap_or_else(|| "Desktop".into()) } else { host_label };
+        let label = if host_label.trim().is_empty() { crate::revoke_everywhere_ui::desktop_host_label(&svc, ws) } else { host_label };
         let mut host = ligus_core::WorkspaceHost::new(here, ligus_core::HostKind::Device, label);
         host.offers = Some(ligus_runtime::host_offers::offers_now(ligus_runtime::host_offers::HostRole::OwnComputer, Some(ws)));
         svc.ensure_host(ws, host).map_err(|e| e.to_string())?;
@@ -293,11 +302,13 @@ mod tests {
     fn the_status_serializes_for_settings() {
         let dto = Rules4StatusDto {
             rules: 3,
+            latest: ligus_core::authz::RULES_V5,
             is_owner: true,
             changes: vec!["x".into()],
             readiness: vec!["lt on mbp (Ana) is on 0.4.1: it goes read-only here until it's updated".into()],
             old_devices: vec![DeviceBuildDto { name: "lt on mbp".into(), person: "Ana".into(), build: Some("0.4.1".into()) }],
             unknown_devices: Vec::new(),
+            read_only: vec!["lt on mbp".into()],
             endpoint_runtimes: Vec::new(),
             pins: Vec::new(),
         };

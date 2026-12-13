@@ -82,29 +82,16 @@ impl Turn {
             }
         }
         let slot = session.turn_dispatch.get(&key);
-        let claim = session
-            .turn_claims
-            .get(&key)
-            .map(|d| (*d, slot.map(|s| s.epoch).unwrap_or(0)));
-        let reply = slot
-            .and_then(|s| s.answer)
-            .and_then(|a| session.messages.iter().find(|m| m.id == a));
+        let claim = session.turn_claims.get(&key).map(|d| (*d, slot.map(|s| s.epoch).unwrap_or(0)));
+        let reply = slot.and_then(|s| s.answer).and_then(|a| session.messages.iter().find(|m| m.id == a));
         let id = reply.map(|m| TurnId(m.id));
         let asks: Vec<Uuid> = match id {
-            Some(t) => session
-                .flow
-                .asks
-                .values()
-                .filter(|a| a.ask.turn_id == t.0)
-                .map(|a| a.ask.ask_id)
-                .collect(),
+            Some(t) => session.flow.asks.values().filter(|a| a.ask.turn_id == t.0).map(|a| a.ask.ask_id).collect(),
             None => Vec::new(),
         };
         let state = match reply {
             Some(m) if m.is_streaming => {
-                let waiting = asks
-                    .iter()
-                    .any(|a| session.flow.asks.get(a).is_some_and(|s| s.is_open()));
+                let waiting = asks.iter().any(|a| session.flow.asks.get(a).is_some_and(|s| s.is_open()));
                 if waiting {
                     TurnState::WaitingOnAsk
                 } else {
@@ -119,19 +106,8 @@ impl Turn {
             None if claim.is_some() => TurnState::Claimed,
             None => TurnState::Queued,
         };
-        let outcome = reply
-            .filter(|m| !m.is_streaming)
-            .and_then(|m| m.outcome.clone());
-        Some(Turn {
-            key,
-            trigger,
-            agent,
-            id,
-            claim,
-            state,
-            asks,
-            outcome,
-        })
+        let outcome = reply.filter(|m| !m.is_streaming).and_then(|m| m.outcome.clone());
+        Some(Turn { key, trigger, agent, id, claim, state, asks, outcome })
     }
 }
 
@@ -146,14 +122,32 @@ impl ChatSession {
     /// message it answers; anything else its own time.
     pub fn display_at(&self, m: &ChatMessage) -> Timestamp {
         let at = m.posted_at();
-        let trigger = m
-            .reply_to_message_id
-            .and_then(|t| self.messages.iter().find(|x| x.id == t))
-            .map(ChatMessage::posted_at);
+        let trigger = m.reply_to_message_id.and_then(|t| self.messages.iter().find(|x| x.id == t)).map(ChatMessage::posted_at);
         match trigger {
             Some(t) if t > at => t,
             _ => at,
         }
+    }
+
+    /// When each of `rows` (drawn in this order, as [`Self::transcript`]
+    /// gives them) is shown as posted: its [`Self::display_at`], never
+    /// earlier than the finished row above it, so the times read in the
+    /// order the rows are drawn. The stored times and the order are
+    /// unchanged. A reply still streaming (a live row, drawn last) shows its
+    /// own time and moves nothing.
+    pub fn shown_at(&self, rows: &[&ChatMessage]) -> Vec<Timestamp> {
+        let mut floor: Option<Timestamp> = None;
+        rows.iter()
+            .map(|m| {
+                let at = self.display_at(m);
+                if m.is_streaming {
+                    return at;
+                }
+                let at = floor.filter(|f| *f > at).unwrap_or(at);
+                floor = Some(at);
+                at
+            })
+            .collect()
     }
 
     /// The messages in the order a transcript draws them (8.1, D7): each

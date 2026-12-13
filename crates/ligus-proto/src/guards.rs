@@ -43,7 +43,7 @@ pub struct GuardSignalDto {
     pub attrs_json: String,
 }
 
-/// A member waiting for a second Admin's approval (dearth mode).
+/// A member waiting for a second Admin's approval (Guarded mode).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -72,7 +72,7 @@ pub struct EntranceDto {
     pub state: String,
 }
 
-/// Dearth mode as the desktop shows it.
+/// Guarded mode (`dearth` in code and on the wire) as the desktop shows it.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename_all = "camelCase")]
@@ -88,8 +88,12 @@ pub struct DearthStateDto {
     pub can_manage: bool,
     pub default_brood_paths: Vec<String>,
     pub pending: Vec<PendingJoinDto>,
-    /// The workspace's entrances and what dearth mode does to each.
+    /// The workspace's entrances and what Guarded mode does to each.
     pub entrances: Vec<EntranceDto>,
+    /// Human members who are Admin or Owner: the two-Admin rule for new
+    /// members and devices only has a second Admin to ask when this is 2+.
+    #[serde(default)]
+    pub admin_count: u32,
 }
 
 /// One infection signal that locked a chat down.
@@ -238,7 +242,7 @@ pub struct EgressPresetsDto {
     /// On for every turn on this device via `LIGUS_SANDBOX_EGRESS_PRESETS`.
     pub host: Vec<String>,
     /// Why presets are ignored for that chat right now: "lockdown",
-    /// "dearth", or empty when they apply.
+    /// "dearth" (Guarded mode), or empty when they apply.
     pub restricted_by: String,
 }
 
@@ -267,4 +271,52 @@ mod tests {
         EgressPresetDto::export_all(&cfg).unwrap();
         EgressPresetsDto::export_all(&cfg).unwrap();
     }
+}
+
+/// This device's "Run my agents without the sandbox on this device" switch,
+/// as Settings → Sandbox shows it.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct SandboxSwitchDto {
+    /// The switch is on: this person's own agents run without the sandbox
+    /// in turns only they start.
+    pub unsandboxed: bool,
+    /// "Keep it off" (otherwise: until Ligus quits).
+    pub keep: bool,
+    /// "Also in shared workspaces".
+    pub shared_workspaces: bool,
+    /// RFC 3339; empty when off.
+    pub set_at: String,
+    /// How it was confirmed (`touch-id`, `passkey`, `recovery-key`).
+    pub via: String,
+    /// What this device can still protect: "data-dir-guard" (Ligus's own
+    /// data) or "off" (nothing).
+    pub guard: String,
+    /// This device's sandbox tier ("seatbelt", "bwrap", "landlock",
+    /// "unconfined").
+    pub tier: String,
+    /// The warning to show before turning it off, for this device.
+    pub warning: String,
+    /// A workspace on this device has other human members.
+    pub device_has_shared_workspace: bool,
+    /// Why the switch can't apply anywhere now (the host requires the
+    /// sandbox, `LIGUS_REQUIRE_SANDBOX`, or an unguarded device holds a
+    /// shared workspace); empty otherwise.
+    pub limit: String,
+    /// How this device confirms it's you: "touch-id" (Touch ID or the login
+    /// password) or "passkey".
+    pub presence: String,
+    /// The active workspace's rule in force: "allowed" or "forbidden" (the
+    /// Owner's, or unset: allowed only in a one-person workspace).
+    pub workspace_rule: String,
+    /// You are the active workspace's Owner (you set the rule).
+    pub can_set_rule: bool,
+    /// You are the active workspace's only human member.
+    pub solo: bool,
+    /// A kept switch is due its weekly Inbox reminder.
+    pub reminder_due: bool,
+    /// The setting didn't verify at start and the sandbox came back on
+    /// (shown once).
+    pub reset_note: String,
 }

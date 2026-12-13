@@ -1,12 +1,15 @@
 //! `ligus workspace rules [upgrade]`: the workspace's rules version, and the
-//! Owner's switch to rules 4 (workspace model v3, 15.2).
+//! Owner's switch to the newest rules this build enforces (rules 4:
+//! workspace model v3, 15.2; rules 5: 0.6; rules 6: 0.10).
 //!
-//! * `ligus workspace rules [--json]` prints the version and, below rules 4,
-//!   what the switch changes and the readiness list: devices on a build
-//!   below 0.5 by name and build (they go read-only), devices that haven't
-//!   said which build they run, agents whose placement wouldn't resolve,
-//!   host records not signed by their device, accountless members and model
-//!   server addresses on the log.
+//! * `ligus workspace rules [--json]` prints the version and, below the
+//!   newest rules, what the switch changes and the readiness list: devices
+//!   on a build that doesn't enforce them and their build (they go
+//!   read-only; your own devices and boxes by name, another person's
+//!   counted: "2 of Ben's devices"), devices that haven't said which build they run, and, below
+//!   rules 4, agents whose placement wouldn't resolve, host records not
+//!   signed by their device, accountless members and model server addresses
+//!   on the log.
 //! * `ligus workspace rules upgrade [--dry-run] [--json] [--no-wait |
 //!   --timeout D] [--recovery-words-file PATH]` switches: the Owner only,
 //!   one passkey (handed off to the person's desktop or phone: exit 4 with
@@ -18,12 +21,13 @@ use crate::problem::{Problem, EXIT_HUMAN, EXIT_REFUSED};
 use crate::{help, Config};
 
 fn report_json(r: &ligus_runtime::chat_service::Rules4Report) -> serde_json::Value {
-    let dev = |d: &ligus_runtime::chat_service::DeviceBuild| serde_json::json!({ "device": d.device_id, "name": d.name, "person": d.person, "build": d.build });
+    let dev = |d: &ligus_runtime::chat_service::DeviceBuild| serde_json::json!({ "device": d.device_id, "name": d.name, "person": d.person, "build": d.build, "named": d.named });
     serde_json::json!({
         "rules": r.rules,
+        "latest": r.latest,
         "isOwner": r.is_owner,
-        "changes": ligus_runtime::chat_service::RULES4_CHANGES,
-        "readiness": if r.rules >= ligus_core::authz::RULES_V4 { Vec::new() } else { r.lines() },
+        "changes": ligus_runtime::chat_service::rules_changes(r.rules),
+        "readiness": if r.rules >= r.latest { Vec::new() } else { r.lines() },
         "oldDevices": r.old_devices.iter().map(dev).collect::<Vec<_>>(),
         "unknownDevices": r.unknown_devices.iter().map(dev).collect::<Vec<_>>(),
         "unresolvedAgents": r.unresolved_agents.iter().map(|(id, n)| serde_json::json!({ "id": id, "name": n })).collect::<Vec<_>>(),
@@ -34,8 +38,8 @@ fn report_json(r: &ligus_runtime::chat_service::Rules4Report) -> serde_json::Val
 }
 
 fn print_readiness(r: &ligus_runtime::chat_service::Rules4Report) {
-    println!("Switching to rules 4:");
-    for c in ligus_runtime::chat_service::RULES4_CHANGES {
+    println!("Switching to rules {}:", r.latest);
+    for c in ligus_runtime::chat_service::rules_changes(r.rules) {
         println!("  - {c}");
     }
     let lines = r.lines();
@@ -67,7 +71,7 @@ pub fn cmd(cfg: &Config, rest: &[String]) -> Result<()> {
                 return Ok(());
             }
             println!("rules {}", report.rules);
-            if report.rules < ligus_core::authz::RULES_V4 {
+            if report.rules < report.latest {
                 print_readiness(&report);
                 let next = if report.is_owner { "ligus workspace rules upgrade --dry-run" } else { "the workspace's Owner runs ligus workspace rules upgrade" };
                 println!("next: {next}");
@@ -82,7 +86,7 @@ pub fn cmd(cfg: &Config, rest: &[String]) -> Result<()> {
 fn upgrade(cfg: &Config, svc: &mut ligus_runtime::ChatService, ws: uuid::Uuid, report: &ligus_runtime::chat_service::Rules4Report, rest: &[String], json: bool) -> Result<()> {
     let has = |f: &str| rest.iter().any(|a| a == f);
     let val = |f: &str| rest.iter().position(|a| a == f).and_then(|i| rest.get(i + 1)).cloned();
-    if report.rules >= ligus_core::authz::RULES_V4 {
+    if report.rules >= report.latest {
         if json {
             println!("{}", serde_json::json!({ "rules": report.rules, "changed": false }));
         } else {
@@ -132,11 +136,12 @@ fn upgrade(cfg: &Config, svc: &mut ligus_runtime::ChatService, ws: uuid::Uuid, r
     match svc.upgrade_workspace_rules(ws) {
         Ok(_) => {
             if json {
-                println!("{}", serde_json::json!({ "rules": ligus_core::authz::RULES_V4, "changed": true, "readOnly": report.old_devices.iter().map(|d| d.name.clone()).collect::<Vec<_>>() }));
+                println!("{}", serde_json::json!({ "rules": report.latest, "changed": true, "readOnly": report.read_only_names() }));
             } else {
-                println!("done: this workspace is on rules 4. Share it with `ligus sync`.");
-                for d in &report.old_devices {
-                    println!("  {} is read-only here until it's updated to 0.5", d.name);
+                println!("done: this workspace is on rules {}. Share it with `ligus sync`.", report.latest);
+                let (major, minor) = ligus_runtime::chat_service::min_build_for(report.latest);
+                for name in report.read_only_names() {
+                    println!("  {name}: read-only here until it's updated to {major}.{minor}");
                 }
             }
             Ok(())

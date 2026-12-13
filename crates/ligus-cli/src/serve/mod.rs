@@ -198,10 +198,8 @@ impl ServeOptions {
             ntfy,
             public_url: public_url.or_else(|| env_opt("LIGUS_SERVE_PUBLIC_URL")),
             label_given: label.is_some() || env_opt("LIGUS_SERVE_LABEL").is_some(),
-            label: label
-                .or_else(|| env_opt("LIGUS_SERVE_LABEL"))
-                .or_else(ligus_runtime::machine_hostname)
-                .unwrap_or_else(|| "home host".into()),
+            // Never the host name by default ("zaz-sff"): what the machine is.
+            label: label.unwrap_or_else(crate::default_box_label),
             name: name.or_else(|| env_opt("LIGUS_SERVE_NAME")),
             pair,
             prometheus_url: env_opt("LIGUS_PROMETHEUS_URL").unwrap_or_else(|| "http://127.0.0.1:9090".into()),
@@ -1388,6 +1386,9 @@ pub async fn start(cfg: Config, mut opts: ServeOptions) -> Result<ServeHandle> {
     }
     // A chat id several workspaces claim reads as this box's workspace's.
     svc.set_context_workspace(Some(ws));
+    // This box's sandbox off-switch (`ligus sandbox`): a setting that
+    // doesn't verify, or one set "until restart" before this start, is gone.
+    crate::sandbox_cmd::configure_switch(&cfg.data_dir, svc.device_id(), "serve");
     // A turn cut off by the last stop would otherwise stay "streaming" forever
     // and never be answered (its placeholder counts as the reply).
     if stays_out {
@@ -1498,7 +1499,10 @@ pub async fn start(cfg: Config, mut opts: ServeOptions) -> Result<ServeHandle> {
         .await
         .with_context(|| format!("binding {}", shared.opts.listen))?;
     let addr = listener.local_addr()?;
-    let app = api::router(shared.clone());
+    // The API, plus the encrypted direct path beside it (outside the bearer
+    // auth; its sessions dispatch into their own copy of the API).
+    let direct = tunnel::direct::DirectState::new(shared.tunnel.clone(), api::router(shared.clone()), rx.clone());
+    let app = api::router(shared.clone()).merge(tunnel::direct::router(direct));
     let (header_read, idle) = (shared.opts.header_read_timeout, shared.opts.idle_timeout);
     let mut tasks = vec![tokio::spawn(listener::serve(listener, app, header_read, idle, rx.clone()))];
     if shared.cfg.relay_url.is_some() {
@@ -1510,6 +1514,7 @@ pub async fn start(cfg: Config, mut opts: ServeOptions) -> Result<ServeHandle> {
     }
     tasks.push(tokio::spawn(dms::dm_sync_loop(shared.clone(), rx.clone())));
     tasks.push(tokio::spawn(scratch_api::sweep_loop(shared.clone(), rx.clone())));
+    tasks.push(tokio::spawn(repos_api::fork_sync_loop(shared.clone(), rx.clone())));
     tasks.push(tokio::spawn(contacts_api::held_loop(shared.clone(), rx.clone())));
     tasks.push(tokio::spawn(typing_api::typing_loop(shared.clone(), rx.clone())));
     tasks.push(tokio::spawn(token_watch(shared.clone(), rx.clone())));
@@ -1664,6 +1669,12 @@ async fn sync_loop(shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
         let wait = match crate::sync_round(&mut engine, &mut store).await {
             Ok((_, pulled)) => {
                 fails = 0;
+                // Replies whose completion couldn't be written when their
+                // turn ended (a storage error): completed now.
+                let finished = shared.lock().finish_deferred_completions();
+                if finished > 0 {
+                    eprintln!("serve: completed {finished} reply(s) whose completion failed earlier");
+                }
                 // Writes refused by the relay (workspace full, organisation
                 // quota, full relay, a client quota) or a truncated room:
                 // the round worked, but the health says why writes wait.
@@ -1680,6 +1691,11 @@ async fn sync_loop(shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
                     shared.worker_kick.notify_one();
                     // A peer's contact id may have arrived: deliver what waits.
                     shared.held_kick.notify_one();
+                    // A Stop pressed on a desktop for a turn running here.
+                    let stopped = shared.lock().honour_stop_requests(&shared.turn_stops);
+                    if stopped > 0 {
+                        println!("serve: stopped {stopped} turn(s) on a stop request");
+                    }
                 }
                 if !engine.is_behind() {
                     renew_attachment_blobs(&shared);

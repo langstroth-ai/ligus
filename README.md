@@ -115,19 +115,31 @@ that or `LIGUS_VERSION` to pin a release (`v0.5.0` or `0.5.0`). It checks the
 binary against the release's `ligus-<target>.sha256` and refuses to install
 on a missing or mismatched checksum.
 
+**Windows CLI** (x64), in PowerShell:
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/langstroth-ai/ligus/main/install.ps1 | iex"
+```
+
+It installs `ligus.exe` to `%LOCALAPPDATA%\Programs\ligus\bin` and adds it
+to your user `PATH`, after checking the zip's `.sha256`. Setup, admin,
+gateways, secrets and devices commands work on Windows; agent turns that run
+local programs don't (no agent sandbox), so `ligus worker` and `ligus serve`
+run on a macOS or Linux box.
+
 More: [Install with Homebrew](https://docs.langstroth.ai/ligus/getting-started/homebrew/) ·
 [First launch](https://docs.langstroth.ai/ligus/getting-started/first-launch/).
 
 ## Quick start
 
-**Desktop.** Launch Ligus. The first run asks **Is this your first device
-with Ligus?**
+**Desktop.** Launch Ligus. The first run is one screen: your name, the
+agents it found on this device (add one in place), your code folder, a
+passkey and recovery key, and your phone. Only a name is needed to
+**Start**.
 
-- **Yes, start here** asks your name, makes your workspace, secures it with a
-  passkey and a recovery key, then adds your first agent.
-- **I already use Ligus on another device** links this one to your account
-  instead: type the short code your other device shows under **My devices →
-  Add a computer**, and confirm the matching code there with your passkey.
+Already use Ligus on another device? Choose **Link this one instead** at
+the bottom: type the short code your other device shows under **My devices
+→ Add a computer**, and confirm the matching code there with your passkey.
 
 Then open a chat, `@mention` your agent, and apply what it proposes from the
 Review pane. **Settings → Set up Ligus** shows what is left to set up.

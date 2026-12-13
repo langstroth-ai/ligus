@@ -11,6 +11,7 @@ import { Badge, ErrorState, LoadingState, Section, SelectField, Switch } from "@
 
 /// What a preset means for the people who switch it on.
 const NOTE: Record<string, string> = {
+  github: "Read GitHub: READMEs, source, issues and releases of public repositories. Agents can't push with it; for that, turn on your GitHub login in Settings → Code hosts.",
   "package-registries": "npm, crates.io, PyPI and GitHub, so agents and their commands can install dependencies.",
   "claude-connectors":
     "Claude Code turns only: lets the agent use your claude.ai connectors, which means it can reach every service you connected there (Drive, Gmail and so on). Telemetry stays blocked.",
@@ -40,7 +41,7 @@ export function nextChatPresets(d: EgressPresetsDto, name: string, choice: ChatC
 
 /// Settings → Guards → Network presets: opt-in egress allow-list additions,
 /// per workspace and per chat, on this device only. Off by default; a
-/// lockdown or dearth mode overrides them.
+/// lockdown or Guarded mode overrides them.
 export function EgressPresetsPanel({ chat }: { chat?: { id: string; title: string } | null }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["egress-presets", chat?.id ?? null], queryFn: () => getEgressPresets(chat?.id ?? null) });
@@ -59,7 +60,7 @@ export function EgressPresetsPanel({ chat }: { chat?: { id: string; title: strin
   return (
     <Section
       title="Network presets"
-      info="Agents reach only their model provider and the chat's MCP servers. A preset adds a named set of hosts to that allow-list. Presets are off by default, apply to turns that run on this device, and are ignored while a chat is locked down or the workspace is in dearth mode."
+      help="guards.egress-presets" info="Agents reach only their model provider, the chat's MCP servers and the links you send in your message (for that turn). A preset adds a named set of hosts to that allow-list. Presets are off by default, apply to turns that run on this device, and are ignored while a chat is locked down or Guarded mode is on."
     >
       {q.isError && <ErrorState text="Couldn't load network presets." onRetry={() => void q.refetch()} />}
       {q.isPending && <LoadingState rows={1} label="Loading network presets" />}
@@ -120,7 +121,7 @@ function PresetRow({
         <div className="flex flex-wrap items-center gap-2 text-xs">
           <span className="min-w-0 flex-1 truncate">This chat ({chat.title || "untitled"})</span>
           {d.restrictedBy && (
-            <Badge tone="danger">{d.restrictedBy === "lockdown" ? "ignored: chat locked down" : "ignored: dearth mode"}</Badge>
+            <Badge tone="danger">{d.restrictedBy === "lockdown" ? "ignored: chat locked down" : "ignored: Guarded mode"}</Badge>
           )}
           <div className="w-44">
             <SelectField value={chatChoice(d, p.name)} onChange={(v) => onChat(v as ChatChoice)} disabled={busy} ariaLabel={`${p.label} for this chat`}>
