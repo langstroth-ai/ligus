@@ -54,31 +54,53 @@ export function handleTerminal(
 export interface TurnMessage {
   id: string;
   role: string;
+  author?: string;
   body: string;
   isStreaming: boolean;
+  /** The message a reply answers (absent from older hosts' DTOs). */
+  replyToId?: string | null;
+}
+
+/** The turn this composer started: what was sent, by whom, and the
+ *  transcript's message ids just before. */
+export interface SentTurn {
+  body: string;
+  author?: string;
+  before: ReadonlySet<string>;
 }
 
 export interface TurnProgress {
-  /** The sent message has landed in the transcript (retire the local echo). */
-  echoLanded: boolean;
-  /** A reply that arrived after the send is still streaming. */
+  /** The sent message, once it has landed in the transcript. */
+  echoId: string | null;
+  /** A reply to it is still streaming. */
   streaming: boolean;
-  /** A reply that arrived after the send has finished. */
+  /** A reply to it has finished (or a note ended it). */
   replyDelivered: boolean;
+  /** Who is answering it, while a reply streams. */
+  responder: string | null;
 }
 
-/// Where the turn started by sending `body` stands, judged only by messages
-/// that weren't in the transcript before the send (`before`). An older turn
-/// left streaming (a reply that never finished) is drawn last, after the new
-/// message, so neither "the newest message" nor "any message still streaming"
-/// says anything about this turn: matching on either left the sent message
-/// drawn twice and "Still working…" up after the reply had arrived.
-export function turnSince(messages: readonly TurnMessage[], before: ReadonlySet<string>, body: string | null): TurnProgress {
-  const fresh = messages.filter((m) => !before.has(m.id));
-  const sent = body?.trim();
+const NONE: TurnProgress = { echoId: null, streaming: false, replyDelivered: false, responder: null };
+
+/// Where the turn started by `sent` stands. Only messages that weren't in the
+/// transcript before the send count, and a reply counts only when it answers
+/// the sent message (`replyToId`): an older reply left streaming (drawn last),
+/// a teammate's turn, or another agent finishing says nothing about this one.
+/// Without `replyToId` (an older DTO) any new reply counts, as before.
+export function turnSince(messages: readonly TurnMessage[], sent: SentTurn | null): TurnProgress {
+  if (!sent) return NONE;
+  const fresh = messages.filter((m) => !sent.before.has(m.id));
+  const body = sent.body.trim();
+  const echo = fresh.find((m) => m.role === "user" && m.body.trim() === body && (sent.author == null || m.author == null || m.author === sent.author));
+  const linked = fresh.some((m) => m.replyToId !== undefined);
+  const replies = fresh.filter((m) =>
+    m.role !== "user" && (linked ? echo != null && m.replyToId === echo.id : m.role === "assistant" || m.role === "agent"),
+  );
+  const live = replies.find((m) => m.isStreaming);
   return {
-    echoLanded: sent != null && fresh.some((m) => m.role === "user" && m.body.trim() === sent),
-    streaming: fresh.some((m) => m.isStreaming && m.role !== "user"),
-    replyDelivered: fresh.some((m) => (m.role === "assistant" || m.role === "agent") && !m.isStreaming),
+    echoId: echo?.id ?? null,
+    streaming: live != null,
+    replyDelivered: replies.some((m) => !m.isStreaming),
+    responder: live?.author ?? null,
   };
 }
