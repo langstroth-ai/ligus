@@ -124,8 +124,13 @@ pub fn summarize(payload: &SessionEvent) -> String {
         SessionEvent::WorkspaceKeyRotated { rotation } => {
             format!("Rotate the workspace key to version {} ({} devices)", rotation.version, rotation.sealed.len())
         }
+        SessionEvent::PasskeyRegistered { credential } if credential.label.trim().is_empty() => {
+            if credential.recovery { "Register your recovery key".to_string() } else { "Register a passkey".to_string() }
+        }
         SessionEvent::PasskeyRegistered { credential } => format!("Register passkey {}", shown(&credential.label)),
         SessionEvent::PasskeyRemoved { .. } => "Remove a passkey".into(),
+        SessionEvent::PostQuantumSealsRequired { on: true } => "Require quantum-safe key delivery".into(),
+        SessionEvent::PostQuantumSealsRequired { on: false } => "Stop requiring quantum-safe key delivery".into(),
         // The sheet can't tell the rules: rules 3 lists you as asked to
         // leave, rules 4 removes you (the leave sheet before it says which).
         SessionEvent::MemberLeft { .. } => "Leave this workspace".into(),
@@ -567,9 +572,13 @@ impl ChatService {
     pub fn register_passkey(
         &mut self,
         workspace_id: Uuid,
-        credential: PasskeyCredential,
+        mut credential: PasskeyCredential,
         prove: &dyn Fn(&PresenceRequest) -> std::result::Result<PresenceAssertion, String>,
     ) -> Result<SessionEventEnvelope> {
+        // What a passkey is called ("MacBook Touch ID", "YubiKey 5C") says
+        // what hardware you own: nobody else needs it, so it never goes on
+        // the workspace's log. `recovery` still says which is the recovery key.
+        credential.label.clear();
         if self.delegated {
             return Err(ChatError::Unauthorized("a delegated host can't register its owner's passkeys".into()));
         }
@@ -762,6 +771,13 @@ mod summary_tests {
     use super::summarize;
     use ligus_core::identity::{ActorIdentity, ActorKind, WorkspaceMember, WorkspaceRole};
     use ligus_core::SessionEvent;
+
+    /// The sheet says which way the quantum-safe setting goes.
+    #[test]
+    fn the_quantum_safe_sheet_says_on_or_off() {
+        assert_eq!(summarize(&SessionEvent::PostQuantumSealsRequired { on: true }), "Require quantum-safe key delivery");
+        assert_eq!(summarize(&SessionEvent::PostQuantumSealsRequired { on: false }), "Stop requiring quantum-safe key delivery");
+    }
 
     /// The passkey sheet for leaving doesn't promise "asked to leave":
     /// on rules 4 leaving removes you.

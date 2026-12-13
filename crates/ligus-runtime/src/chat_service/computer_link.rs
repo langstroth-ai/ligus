@@ -119,6 +119,9 @@ impl ChatService {
         let Some(config) = config else {
             return Err(refused("the workspace configuration hasn't synced to this device yet"));
         };
+        if timeline.current().pq_required && request.mlkem_public.is_none() {
+            return Err(refused(super::keys::PQ_NEEDS_UPDATE));
+        }
         if !config.members.iter().any(|m| m.actor.id == self.author.id && m.actor.kind == ActorKind::Human) {
             return Err(refused("you aren't a member of this workspace"));
         }
@@ -225,7 +228,7 @@ impl ChatService {
 
     /// Run `f` with `workspace_id`'s pinned founder trusted (the open
     /// workspace's is put back after).
-    fn with_pinned_founder<R>(&mut self, workspace_id: Uuid, f: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
+    pub(crate) fn with_pinned_founder<R>(&mut self, workspace_id: Uuid, f: impl FnOnce(&mut Self) -> Result<R>) -> Result<R> {
         let Some(pin) = self.store.workspace_pin(workspace_id)? else {
             return Err(refused("this device has no founder pin for the workspace (join it from an invite)"));
         };

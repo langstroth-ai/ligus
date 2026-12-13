@@ -13,7 +13,17 @@ use serde_json::{json, Value};
 /// joined the set (decision cards: who may answer, quorum, yes/no, free
 /// text); folded `ligus_ask` gained `to` (`person`, `room`); and
 /// `ligus_ask_human`'s description points at them. Nothing was renamed.
-pub const TOOLS: [(&str, &str); 30] = [
+/// Release note (0.6): `ligus_request_access` (an agent asks for one
+/// narrow grant on an access card) and `ligus_permission` (Claude Code's
+/// permission prompt, answered from the turn's grants) joined the set.
+/// Release note (0.8): `ligus_fan_out` joined the set (a coordinator gives
+/// parts to several agents at once and gathers their replies), and
+/// `ligus_flow` gained op `fanOut`.
+/// Release note (0.9): `ligus_detect_mcp_servers` (the MCP servers other
+/// tools set up on this device, names only) and `ligus_add_mcp_server` (ask
+/// this device's person to connect one, on a card with Allow and Not now)
+/// joined the set. Nothing was renamed.
+pub const TOOLS: [(&str, &str); 35] = [
     ("ligus_propose_diff", include_str!("schema/ligus_propose_diff.json")),
     ("ligus_propose_decision", include_str!("schema/ligus_propose_decision.json")),
     ("ligus_propose_command", include_str!("schema/ligus_propose_command.json")),
@@ -21,6 +31,7 @@ pub const TOOLS: [(&str, &str); 30] = [
     ("ligus_open_alternatives", include_str!("schema/ligus_open_alternatives.json")),
     ("ligus_assess", include_str!("schema/ligus_assess.json")),
     ("ligus_handoff", include_str!("schema/ligus_handoff.json")),
+    ("ligus_fan_out", include_str!("schema/ligus_fan_out.json")),
     ("ligus_mark", include_str!("schema/ligus_mark.json")),
     ("ligus_unmark", include_str!("schema/ligus_unmark.json")),
     ("ligus_react", include_str!("schema/ligus_react.json")),
@@ -50,6 +61,15 @@ pub const TOOLS: [(&str, &str); 30] = [
     // Issue #118: an agent's file offer, filed as a proposal a person
     // approves before anything is shared.
     ("ligus_offer_file", include_str!("schema/ligus_offer_file.json")),
+    // Agent access requests (0.6): ask the turn's person for one narrow
+    // grant; and the permission prompt Claude Code asks Ligus (answered
+    // from the turn's grants, inert when an agent calls it).
+    ("ligus_request_access", include_str!("schema/ligus_request_access.json")),
+    ("ligus_permission", include_str!("schema/ligus_permission.json")),
+    // MCP servers from this device (0.9): find the ones other tools set up,
+    // and ask the device's person to connect one.
+    ("ligus_detect_mcp_servers", include_str!("schema/ligus_detect_mcp_servers.json")),
+    ("ligus_add_mcp_server", include_str!("schema/ligus_add_mcp_server.json")),
 ];
 
 /// The same capabilities folded into four tools, for in-process tool loops
@@ -103,6 +123,7 @@ pub fn unfold(name: &str, input: &Value) -> Result<(String, Value), String> {
         },
         "ligus_flow" => match field("op").as_str() {
             "handoff" => "ligus_handoff",
+            "fanOut" => "ligus_fan_out",
             "mark" => "ligus_mark",
             "unmark" => "ligus_unmark",
             "react" => "ligus_react",
@@ -173,12 +194,12 @@ mod tests {
         }
         let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(digest, GOLDEN, "a frozen Ligus tool schema changed");
-        assert_eq!(TOOLS.len(), 30);
+        assert_eq!(TOOLS.len(), 35);
         assert_eq!(FOLDED.len(), 4, "the folded set fits the reserved MCP slots");
         assert!(FOLDED.len() <= crate::agent_tools::MCP_RESERVED_SLOTS);
     }
 
-    const GOLDEN: &str = "7a86e79a5db7f6edb29fe61c4eda69469b128f407ca94973433d3218992648d1";
+    const GOLDEN: &str = "253d850ea10e947ce0db9146675738f1583be9d12acfe2edb44aff14f4004778";
 
     #[test]
     fn folded_calls_unfold_to_the_full_tools() {

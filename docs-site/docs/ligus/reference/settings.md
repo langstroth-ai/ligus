@@ -49,7 +49,7 @@ written owner-only; keep the data dir private.
 | `retrieval_embed_url`, `retrieval_embed_model`, `retrieval_rerank_url`, `retrieval_rerank_model` | empty (off) | vault retrieval |
 | `retrieval_top_k` | `5` (max 20) | passages per turn |
 | `retrieval_candidates` | `20` (max 100) | candidates sent to the reranker |
-| `flow` | see below | **Settings → Flow** |
+| `flow` | see below | **Settings → Review** and **Settings → Experimental** |
 | `default_model` | none | falls back to `LIGUS_ANTHROPIC_MODEL`, then `claude-sonnet-4-6` |
 | `default_runtime_id` | none | overrides `[app].default_runtime` |
 | `local_workspace_id` | none | id of "My workspace" |
@@ -72,6 +72,7 @@ written owner-only; keep the data dir private.
 | `workspace_dirs` | `{}` | folder per workspace on this device; never synced. From 0.5 the folders live in `ligus.db` (copied in once on the first 0.5 start); this map is still written for an older build on the same data dir |
 | `phone_labels` | `{}` | the names phones gave themselves when this desktop added them (device id → label) |
 | `egress_presets_by_workspace`, `egress_presets_by_chat` | `{}` | opt-in network presets (**Settings → Guards**), per workspace and per chat |
+| `accept_access_grants` | `false` | **Accept access grants from people using my agents** (Settings → Guards): this device applies [access-card](../concepts/security.md#access-requests) grants that someone other than you allowed (never the shell, a path or a credential) |
 | `cli_user_config_workspaces` | `[]` | workspaces whose CLI agents run with your own CLI setup (hooks, plugins, skills) |
 | `sandbox_grants_here` | `{}` | per workspace: whether this device applies the workspace's signed sandbox grants (default: on for the Owner's devices, off for others) |
 | `sandbox_grants_seen` | `{}` | per workspace: the grants you last reviewed, so a change shows in the [Inbox](../features/inbox.md) |
@@ -83,8 +84,8 @@ so an edit by hand reads as tampered and the sandbox comes back on.
 `sandbox-off-last.json` remembers when it was last on, for `ligus doctor
 --sandbox`.
 | `onboarded`, `tour_seen` | `false` | first-run onboarding finished; the feature tour ran once |
-| `first_run_path` | none | the answer to **Is this your first device with Ligus?** (`first` or `link`); the invite guard reads it |
-| `first_run_workspace` | none | the workspace the first run made, so a first run that quit during Secure picks it up again |
+| `first_run_path` | none | how this device's first run went: `first` once it made the first workspace, `link` once linking to your account started; the invite guard reads it |
+| `first_run_workspace` | none | the workspace the first run made, so a first run started again reuses it |
 | `passkey_policy` | none (`ligus.ai`) | the passkey relying party written into workspaces this device founds |
 
 ### Window preferences
@@ -98,23 +99,26 @@ when you leave it or restart.
 
 ### `flow`
 
-| Key | Default | Range |
-|---|---|---|
-| `handoffCards` | `true` | |
-| `routeMode` | `shadow` | `off`, `shadow`, `live` |
-| `halfLifeDays` | `14` | 0.5 to 365 |
-| `cooldownMinutes` | `15` | |
-| `epsilonMin` / `epsilonMax` | `0.05` / `0.30` | each at most 0.5 |
-| `stopUpstream` | `on` | `on`, `off`, `ab` |
-| `queueLimit` | `5` | |
-| `longWaitMinutes` | `120` | |
-| `recruitApprovers` | `false` | |
-| `offerIdleHost` | `false` | |
-| `marksInContext` | `true` | |
-| `boardAutoPickup` | `false` | |
-| `reuseWorktrees` | `true` | |
+The key keeps its old name. Its settings are under **Settings → Review** and
+**Settings → Experimental**.
 
-See [Flow](../features/flow.md).
+| Key | Default | Notes |
+|---|---|---|
+| `handoffCards` | `true` | ignored since 0.6 (kept so older builds read the file) |
+| `routeMode` | `off` | `off` or `live` (the **Automatic assignment** switch); a stored `shadow` reads as `off` |
+| `halfLifeDays` | `14` | 0.5 to 365; only while automatic assignment is on |
+| `cooldownMinutes` | `15` | only while automatic assignment is on |
+| `epsilonMin` / `epsilonMax` | `0.05` / `0.30` | each at most 0.5; only while automatic assignment is on |
+| `stopUpstream` | `on` | `on` or `off` (**Ask agents to finish open work first when the queue is full**); a stored `ab` reads as `on` |
+| `queueLimit` | `5` | **Settings → Review → Queue limit** |
+| `longWaitMinutes` | `120` | **Settings → Review → More options** |
+| `recruitApprovers` | `false` | ask reviewers automatically when the queue backs up |
+| `offerIdleHost` | `false` | ignored since 0.6 (kept so older builds read the file) |
+| `marksInContext` | `true` | **Show working notes to agents** |
+| `boardAutoPickup` | `false` | only while automatic assignment is on |
+| `reuseWorktrees` | `true` | ignored since 0.6: worktree reuse is always on |
+
+These are this device's choices; workers and `ligus serve` use the defaults. See [When reviews back up](../features/approvals.md#when-reviews-back-up) and [Experimental: automatic assignment](../features/experimental-assignment.md).
 
 ## `ligus.config.toml`
 
@@ -182,8 +186,8 @@ on ingest. Its session id is a UUIDv5 of the workspace id. It carries:
 | Guarded mode, join approvals | Admin |
 | chat lockdown | raised by anyone in the workspace (Viewer); cleared by a human Contributor+ |
 | leases | Contributor, signed by the holder device |
-| Flow path zones, home beacon | Admin |
-| Flow route stops, marks, agent profiles | Contributor |
+| review rules by path (path zones), workspace home | Admin |
+| working notes (marks), paused agents and agent pins for automatic assignment | Contributor |
 | stale-proposal marks | the hygiene sweep (Contributor) |
 | auto-archive days for settled proposals (`proposalArchivePolicySet`; default 7, 0 = off, at most 365; **Settings → Review**) | Admin |
 

@@ -40,7 +40,7 @@ StorageClass to use and whether any worker hosts are wanted (`--workers a,b`).
   `docker build -f deploy/container/Dockerfile -t ligus:dev .` (kind: then
   `kind load docker-image ligus:dev --name <cluster>`; OrbStack and Docker
   Desktop see local images directly). The relay image is published
-  (`ghcr.io/langstroth-ai/langstroth-relay:0.3.0`, the trial's default);
+  (`ghcr.io/langstroth-ai/langstroth-relay:0.6.0`, the trial's default);
   pass `--relay-image-repository R --relay-image-tag T` only for a mirror or
   your own build.
 - The chart needs the relay chart in `deploy/helm/ligus/charts`. By default

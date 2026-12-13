@@ -27,14 +27,25 @@ pub const GRANT_LABELS: [&str; 2] = ["Allow once", "Deny"];
 /// The same, when the agent offered only a permission for the rest of its
 /// session.
 pub const STANDING_GRANT_LABELS: [&str; 2] = ["Allow for the rest of the session", "Deny"];
+/// Ligus's labels for an access card (agent access requests), by option
+/// index: 0 allows for the asking turn, 1 for the chat, 2 is "Not now".
+pub const ACCESS_LABELS: [&str; 3] = ["Allow for this turn", "Allow for this chat", "Not now"];
 /// "Not now".
 pub const NOT_NOW: &str = "Not now";
+/// Ligus's labels for a connect-a-tool card (an agent asks to add an MCP
+/// server on this device), by option index: 0 allows, 1 is "Not now".
+pub const CONNECT_LABELS: [&str; 2] = ["Allow", "Not now"];
+/// The effect `tool` of a connect-a-tool card: this prefix, then the
+/// server id (`mcp-connect:linear`).
+pub const CONNECT_TOOL_PREFIX: &str = "mcp-connect:";
 
 /// Labels of Ligus's own controls: an agent's option may not equal one
 /// (case-insensitively, after cleaning).
-pub const RESERVED_LABELS: [&str; 7] = [
+pub const RESERVED_LABELS: [&str; 9] = [
     "Allow once",
     "Allow for the rest of the session",
+    "Allow for this turn",
+    "Allow for this chat",
     "Approve",
     "Approve & apply",
     "Deny",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { growthSuggestions } from "@/lib/ipc";
 import { IconSparkle, IconX } from "@/lib/icons";
@@ -27,10 +27,12 @@ function saveDismissed(ids: string[]) {
 /// window, one busy agent), rather than up front. One suggestion at a time.
 /// It sits in the status bar, not a banner: top-of-window banners are kept
 /// for states that block work (Lockdown, Dearth).
-export function GrowthSuggestions({ onOpen }: { onOpen: (kind: string) => void }) {
+export function GrowthSuggestions({ onOpen, onShown }: { onOpen: (kind: string) => void; onShown?: (shown: boolean) => void }) {
   const [dismissed, setDismissed] = useState<string[]>(loadDismissed);
   const q = useQuery({ queryKey: ["growth-suggestions"], queryFn: growthSuggestions, refetchInterval: 5 * 60_000 });
   const next = (q.data ?? []).find((s) => !dismissed.includes(s.id));
+  // The status bar shows itself for a tip, and steps aside once it's dismissed.
+  useEffect(() => onShown?.(Boolean(next)), [next, onShown]);
   if (!next) return null;
   const dismiss = () => {
     const ids = [...dismissed, next.id];

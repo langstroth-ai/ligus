@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { waitsForHost } from "@/lib/sessionState";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SetupAction } from "@/components/setup/SetupAction";
@@ -122,7 +123,9 @@ import { PANES, type UtilityPane } from "@/lib/panes";
 import { WorkflowsPane, WorkflowStages } from "@/components/WorkflowsPane";
 import { ProposalSets, useProposalSets } from "@/components/ProposalSets";
 import { withoutSetAlternatives } from "@/lib/proposalSets";
-import { FlowPane } from "@/components/flow/FlowPane";
+import { ReviewBacklogLine } from "@/components/work/ReviewBacklog";
+import { UnassignedWorkSection } from "@/components/work/UnassignedWork";
+import { WorkspaceNotesSection } from "@/components/work/WorkspaceNotes";
 import { ProposalBadges } from "@/components/ReviewBadges";
 import { ImplementPreview } from "@/components/ImplementPreview";
 import { AgentAsks } from "@/components/AgentAsks";
@@ -131,6 +134,7 @@ import { hostGatewaysLabel } from "@/components/settings/GatewayPicker";
 import { LIKELY_ME_HINT, likelyMeReason } from "@/lib/likelyMe";
 import { isIdleSince, leftLine, loadHiddenLeft, saveHiddenLeft } from "@/lib/lifecycle";
 import { openArchivedProposals, openSetup, requestDevices } from "@/lib/nav";
+import { FoundMcpList } from "@/components/FoundMcpList";
 
 // Re-exported from the shared pane source so existing
 // `import type { UtilityPane } from "@/components/RightRail"` keeps working.
@@ -244,7 +248,6 @@ export function RightRail({
         {pane === "vaults" && <VaultsPane sessionId={sessionId} />}
         {pane === "skills" && <SkillsPane sessionId={sessionId} />}
         {pane === "workflows" && <WorkflowsPane sessionId={sessionId} />}
-        {pane === "flow" && <FlowPane />}
         {pane === "memory" && <MemoryPane sessionId={sessionId} />}
         {pane === "context" && <ContextPane sessionId={sessionId} activeRuntimeId={activeRuntimeId} />}
         {pane === "activity" && <ActivityPane />}
@@ -253,7 +256,7 @@ export function RightRail({
   );
 }
 
-// Scroll offsets per rail pane, so flipping Review → Flow → Review returns you
+// Scroll offsets per rail pane, so flipping Review → Workflows → Review returns you
 // to where you were instead of the top (module-level: survives remounts).
 const railScroll = new Map<string, number>();
 
@@ -509,7 +512,10 @@ export function ToolsPane({
         tag={<MetaTag>workspace</MetaTag>}
       >
         {mcpList.length === 0 ? (
-          <EmptyHint text="No MCP servers" action={<SetupAction flow="tool" />} />
+          <>
+            <EmptyHint text="No MCP servers" action={<SetupAction flow="tool" />} />
+            <FoundMcpList />
+          </>
         ) : (
           <RowList label="MCP servers">
             {mcpList.map((server) => (
@@ -726,6 +732,19 @@ export function EndpointNotice({
   );
 }
 
+/// One calm line under an agent placed where its harness can't run (agy on
+/// a Mac or a Landlock-only Linux host): why behind the ?, and Move it…
+/// when this person may move it.
+export function PlacementNotice({ agentName, note, onMove }: { agentName: string; note: string; onMove?: () => void }) {
+  return (
+    <div className="flex items-center gap-1.5 px-1 pb-1 text-[11.5px]" style={{ color: "var(--ligus-ink-soft)" }} data-testid={`placement-notice-${agentName}`}>
+      <span className="min-w-0 truncate">Can't run where it's placed.</span>
+      <InfoTip label={`Where @${agentName} runs`} help="agent.placement" text={note} />
+      {onMove && <LinkButton onClick={onMove}>Move it…</LinkButton>}
+    </div>
+  );
+}
+
 /// Editable agent row (Workspace scope): avatar upload + host badge + remove.
 function AgentRosterRow({
   sessionId,
@@ -842,6 +861,9 @@ function AgentRosterRow({
       </div>
       {rm.menu}
       {endpoint && agent.canManageAccess && <EndpointNotice endpoint={endpoint} agentName={agent.name} rules={rules} onMoved={onChanged} />}
+      {agent.placementNote && (
+        <PlacementNotice agentName={agent.name} note={agent.placementNote} onMove={agent.canManageAccess ? () => setChange("runs-on") : undefined} />
+      )}
       {accessOpen && (
         <Sheet title={`Access for @${agent.name}`} side="center" width={440} onClose={() => setAccessOpen(false)}>
           <AgentAccessEditor sessionId={sessionId} agent={agent} />
@@ -902,9 +924,22 @@ function RuntimeRow({
 /// ("OFFLINE → queued"), device/unknown = neutral. All tints route through
 /// --ligus-* tokens (R1).
 function HostStatusBadge({ item }: { item: QueuedWorkDto }) {
+  // The host said it won't run this agent: that, not its online dot.
+  if (item.refusal) {
+    return (
+      <Badge tone="warn" title={item.refusal}>
+        {item.hostLabel ? `can't run · ${item.hostLabel}` : "can't run"}
+      </Badge>
+    );
+  }
   switch (item.hostStatus) {
     case "online":
-      return <Badge tone="success">{item.hostLabel ? `online · ${item.hostLabel}` : "online"}</Badge>;
+      // Its host is up but hasn't answered: not queued, and not "all fine".
+      return (
+        <Badge title={item.hostLabel ? `${item.hostLabel} is online but hasn't answered yet` : undefined}>
+          {item.hostLabel ? `no reply yet · ${item.hostLabel}` : "no reply yet"}
+        </Badge>
+      );
     case "offline":
       return (
         <Badge tone="warn" title={item.hostLabel ? `${item.hostLabel} is offline` : undefined}>
@@ -971,11 +1006,12 @@ function QueuedWorkRow({
   workers: WorkspaceHostDto[];
   onReassign: (agentId: string, hostId: string) => void;
 }) {
-  const needsHandoff = item.hostStatus === "offline" || item.hostStatus === "device";
+  const needsHandoff = !item.refusal && (item.hostStatus === "offline" || item.hostStatus === "device");
   return (
     <ListRow
       title={`@${item.agentName}`}
       meta={`in ${item.chatTitle || "Untitled chat"}`}
+      tip={item.refusal ? `${item.hostLabel || "Its host"} won't run @${item.agentName}: ${item.refusal}` : undefined}
       trailing={
         <>
           <HostStatusBadge item={item} />
@@ -987,7 +1023,13 @@ function QueuedWorkRow({
           )}
         </>
       }
-    />
+    >
+      {item.refusal && (
+        <div className="mt-0.5 text-[11.5px] leading-snug" style={{ color: "var(--ligus-ink-soft)" }}>
+          {item.hostLabel || "Its host"} won't run it: {item.refusal}
+        </div>
+      )}
+    </ListRow>
   );
 }
 
@@ -1014,7 +1056,7 @@ function QueuedWorkSection() {
   // Nothing queued: no section at all, rather than an empty box.
   if (items.length === 0) return null;
   return (
-    <Section title="Queued work">
+    <Section title={items.some(waitsForHost) ? "Queued work" : "Not answered yet"}>
       <RowList label="Queued work">
         {items.map((item) => (
           <QueuedWorkRow
@@ -1781,6 +1823,8 @@ function ReviewPane({ sessionId }: { sessionId: string }) {
   // proposals leave the pane for the Archived proposals view (⋯); nothing is
   // deleted.
   const [showSettled, setShowSettled] = useState(false);
+  // "Leave a note…" (⋯): a Working on / Don't touch / Please review note on a file.
+  const [leavingNote, setLeavingNote] = useState(false);
 
   // Alternatives of a proposal set render inside their set, not on their own.
   const sets = useProposalSets(sessionId);
@@ -1828,15 +1872,18 @@ function ReviewPane({ sessionId }: { sessionId: string }) {
   return (
     <RailFrame
       title="Review"
-      about="Pending decisions and proposal quorum for this chat."
+      about="Pending decisions and proposal quorum for this chat, plus what waits in the whole workspace: unassigned work and notes on files."
       docs={PANE_DOCS.review}
       more={[
         {
           label: "Archived proposals",
           onSelect: openArchivedProposals,
         },
+        { label: "Leave a note…", onSelect: () => setLeavingNote(true) },
       ]}
     >
+      <ReviewBacklogLine />
+      <UnassignedWorkSection sessionId={sessionId} />
       <AgentAsks sessionId={sessionId} />
       <QueuedWorkSection />
       {failed && (
@@ -1887,6 +1934,7 @@ function ReviewPane({ sessionId }: { sessionId: string }) {
           </FormDisclosure>
         </Section>
       )}
+      <WorkspaceNotesSection adding={leavingNote} onAdding={setLeavingNote} />
 
 
           </>

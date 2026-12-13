@@ -182,7 +182,8 @@ The **Tools** pane shows MCP connectivity:
 - Warm tint: some connected, some failed.
 - Gray: none enabled.
 
-Open the Tools pane (the Tools toggle in the chat header) to inspect
+Open the **Agents & tools** pane (its icon is in the row at the bottom of
+the sidebar) to inspect
 per-server status.
 
 ## Recommended ecosystem

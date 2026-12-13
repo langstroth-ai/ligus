@@ -45,6 +45,13 @@ pub struct Budgets {
     pub cascade: CascadeBudgets,
 }
 
+/// Workers one fan-out may start on this host: `LIGUS_MCP_MAX_FAN_OUT`
+/// (default 4, never above [`ligus_core::flow::fan_out::MAX_WORKERS`]).
+pub fn max_fan_out() -> usize {
+    use ligus_core::flow::fan_out::{DEFAULT_MAX_WORKERS, MAX_WORKERS};
+    ligus_core::names::var("LIGUS_MCP_MAX_FAN_OUT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(DEFAULT_MAX_WORKERS).clamp(2, MAX_WORKERS)
+}
+
 impl Default for Budgets {
     fn default() -> Self {
         Self { max_tool_calls: 64, max_proposals: 8, max_handoffs: 2, max_asks: 3, max_read_messages: 500, max_forge_calls: 16, max_memory_proposals: 4, max_spend_usd: None, cascade: CascadeBudgets::default() }
@@ -109,6 +116,10 @@ impl Budgets {
 
 #[path = "decision.rs"]
 pub mod decision;
+#[path = "access.rs"]
+pub mod access;
+#[path = "connect.rs"]
+pub mod connect;
 
 /// What the server needs from its host.
 pub trait LigusHost: Send + Sync {
@@ -131,6 +142,19 @@ pub trait LigusHost: Send + Sync {
     fn stage_attachment(&self, _proposal_id: Uuid, _sha256: &str, _bytes: &[u8]) -> Result<(), String> {
         Err("this host can't offer files".into())
     }
+    /// MCP servers other tools set up on this device, for a chat of
+    /// `workspace_id` ([`crate::mcp_detect`]: names only, never env or
+    /// header values). `None`: this host doesn't look.
+    fn detect_mcp(&self, _workspace_id: Uuid, _chat_id: Uuid) -> Option<Vec<crate::mcp_detect::DetectedMcp>> {
+        None
+    }
+    /// Run the Connect a tool setup flow on this device for `workspace_id`
+    /// as its person (`dry_run`: the gates and checks only, nothing
+    /// written or started). Blocking (the handshake starts the server).
+    /// `None`: this host can't connect tools.
+    fn connect_tool(&self, _workspace_id: Uuid, _inputs: &crate::setup::Inputs, _dry_run: bool) -> Option<crate::setup::Outcome> {
+        None
+    }
 }
 
 /// One turn's binding and context.
@@ -149,6 +173,9 @@ pub struct TurnSpec {
     pub budgets: Budgets,
     /// The credential's lifetime (the turn's hard timeout).
     pub ttl: Duration,
+    /// What the turn may be granted on an access card, and its live grants
+    /// (`None`: `ligus_request_access` refuses, `not_grantable_here`).
+    pub access: Option<super::access::TurnAccess>,
 }
 
 /// Per-turn counters.
@@ -188,6 +215,10 @@ pub(crate) struct TurnState {
     /// The counters of the cascade this turn belongs to.
     cascade: Arc<Mutex<CascadeCounters>>,
     report: Mutex<Option<SelfReport>>,
+    /// An access request is open (at most one per turn).
+    pub(crate) access_open: AtomicBool,
+    /// The access grants this turn applies, by card.
+    pub(crate) access_applied: Mutex<super::access::Applied>,
 }
 
 /// The outcome of one call, for the audit record.
@@ -239,6 +270,8 @@ pub struct LigusMcp {
     /// Cascade counters by root (the human message a cascade descends
     /// from), most recent last; bounded.
     cascades: Mutex<std::collections::VecDeque<(Uuid, Arc<Mutex<CascadeCounters>>)>>,
+    /// Access cards posted per person (their times), for the hourly cap.
+    pub(crate) access_rate: Mutex<HashMap<String, std::collections::VecDeque<i64>>>,
 }
 
 /// How many cascades' counters a host keeps (oldest dropped first).
@@ -296,7 +329,7 @@ fn agent_cred_id(agent: Option<Uuid>) -> Uuid {
 
 impl LigusMcp {
     pub fn new(host: Arc<dyn LigusHost>) -> Arc<Self> {
-        Arc::new(Self { key: cred::host_key(), turns: Mutex::new(HashMap::new()), host, cascades: Mutex::new(Default::default()) })
+        Arc::new(Self { key: cred::host_key(), turns: Mutex::new(HashMap::new()), host, cascades: Mutex::new(Default::default()), access_rate: Mutex::new(HashMap::new()) })
     }
 
     /// Register a turn and mint its credential.
@@ -315,8 +348,18 @@ impl LigusMcp {
             revoked: AtomicBool::new(false),
             spend,
             report: Mutex::new(None),
+            access_open: AtomicBool::new(false),
+            access_applied: Mutex::new(Default::default()),
         });
         self.turns.lock().unwrap_or_else(|e| e.into_inner()).insert(binding.turn_id, state.clone());
+        // The chat grants the turn started with: taken back at once if
+        // revoked while it runs.
+        if let Some(a) = state.spec.access.clone() {
+            let ctx = Self::ctx(&state);
+            for (id, hosts) in a.seeded {
+                self.watch_grant(&state, &ctx, id, hosts);
+            }
+        }
         TurnHandle { mcp: self.clone(), state, cred: credential, socket: Mutex::new(None), finished: AtomicBool::new(false) }
     }
 
@@ -366,6 +409,11 @@ impl LigusMcp {
     /// Call `tool` with `args` under `credential`. Every call is audited.
     pub async fn call(&self, credential: &str, tool: &str, args: &Value) -> Result<ToolResult, AuthError> {
         let st = self.authorize(credential)?;
+        // Claude Code's own permission prompt, not the model's call: it
+        // draws on no budget (a long turn's prompts can't exhaust them).
+        if tool == "ligus_permission" {
+            return Ok(self.permission(&st, args));
+        }
         let started = Instant::now();
         // Every call counts toward maxToolCalls, unknown tools included: past
         // it, nothing runs and only the first refusal is audited, so a turn
@@ -422,6 +470,11 @@ impl LigusMcp {
         });
     }
 
+    /// This host's device id.
+    pub(crate) fn device_id(&self) -> Uuid {
+        self.svc(|svc| svc.device_id())
+    }
+
     /// Run `f` with the service; returns its result.
     fn svc<R>(&self, mut f: impl FnMut(&mut ChatService) -> R) -> R {
         let mut out = None;
@@ -462,6 +515,11 @@ impl LigusMcp {
         if st.spend.exhausted() {
             return Err(exhausted("maxSpendUsd"));
         }
+        // One fan-out per turn; its workers are charged to the cascade's
+        // hand-offs by the tool itself, once it knows how many.
+        if tool == "ligus_fan_out" && c.calls.get(tool).copied().unwrap_or(0) >= 1 {
+            return Err(exhausted("maxFanOuts"));
+        }
         if tool == "ligus_memory_propose" {
             if c.memory_proposals >= b.max_memory_proposals {
                 return Err(exhausted("maxMemoryProposals"));
@@ -472,7 +530,7 @@ impl LigusMcp {
             "ligus_propose_diff" | "ligus_propose_decision" | "ligus_propose_command" | "ligus_propose_workflow" | "ligus_open_alternatives"
             | "ligus_offer_file" => Some(0),
             "ligus_handoff" => Some(1),
-            "ligus_ask_human" | "ligus_ask_person" | "ligus_ask_room" => Some(2),
+            "ligus_ask_human" | "ligus_ask_person" | "ligus_ask_room" | "ligus_request_access" | "ligus_add_mcp_server" => Some(2),
             _ => None,
         };
         if let Some(k) = kind {
@@ -482,7 +540,7 @@ impl LigusMcp {
                 _ => (&mut c.asks, b.max_asks, "maxAsks", &mut cc.asks, cb.max_asks, "cascadeAsks"),
             };
             // A card past the asks budget posts nothing (section 4.1).
-            let card = matches!(tool, "ligus_ask_person" | "ligus_ask_room");
+            let card = matches!(tool, "ligus_ask_person" | "ligus_ask_room" | "ligus_request_access" | "ligus_add_mcp_server");
             let over = |name: &str| if card { ToolResult::err(Outcome::Budget, json!({"error": "ask_budget", "budget": name})) } else { exhausted(name) };
             if *n >= max {
                 return Err(over(name));
@@ -541,6 +599,11 @@ impl LigusMcp {
             // Unknown, or an attempt at something the server never offers
             // (apply, vote, admin): refused and audited as denied.
             return (ToolResult::err(Outcome::Denied, json!({"error": "unknown_tool", "message": format!("Ligus has no tool {tool:?}; agents can only propose, never apply or vote.")})), None);
+        }
+        // Claude Code's permission prompt (asked by the CLI itself, not the
+        // model): answered from the turn's grants, charged to no budget.
+        if tool == "ligus_permission" {
+            return (self.permission(st, args), None);
         }
         if let Err(r) = Self::charge(st, tool) {
             return (r, None);
@@ -704,6 +767,64 @@ impl LigusMcp {
                     Err(e) => (denied_or_err(e), None),
                 }
             }
+            "ligus_fan_out" => {
+                let tasks: Vec<effects::FanOutTask> = args
+                    .get("tasks")
+                    .and_then(Value::as_array)
+                    .map(|a| {
+                        a.iter()
+                            .map(|t| effects::FanOutTask {
+                                to: t.get("to").and_then(Value::as_str).unwrap_or("").to_string(),
+                                task: t.get("task").and_then(Value::as_str).unwrap_or("").to_string(),
+                                key_files: t
+                                    .get("keyFiles")
+                                    .and_then(Value::as_array)
+                                    .map(|f| f.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                                    .unwrap_or_default(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let deep = self.svc(|svc| svc.load_in(ctx.workspace_id, ctx.session_id).ok().flatten().is_some_and(|sess| sess.cascade_depth() >= ligus_core::MAX_CASCADE_DEPTH));
+                if deep {
+                    return (denied_or_err("the hand-off chain is too deep; let a person take it from here".into()), None);
+                }
+                // Every worker is a hand-off the cascade pays for.
+                {
+                    let cb = &st.spec.budgets.cascade;
+                    let cc = st.cascade.lock().unwrap_or_else(|e| e.into_inner());
+                    if cc.handoffs + tasks.len() as u32 > cb.max_handoffs {
+                        return (
+                            ToolResult::err(Outcome::Budget, json!({"error": "budget_exhausted", "budget": "cascadeHandoffs", "message": format!("this request has {} hand-offs left", cb.max_handoffs.saturating_sub(cc.handoffs))})),
+                            None,
+                        );
+                    }
+                }
+                match self.svc(|svc| effects::fan_out(svc, &ctx, &tasks, max_fan_out())) {
+                    Ok(cards) => {
+                        st.cascade.lock().unwrap_or_else(|e| e.into_inner()).handoffs += cards.len() as u32;
+                        log(&mut |l| {
+                            for (c, _) in &cards {
+                                l.handoffs_to.insert(c.to_name.to_lowercase());
+                            }
+                        });
+                        let mut workers = Vec::new();
+                        for (card, agent) in &cards {
+                            self.host.start_turn(ctx.session_id, *agent, st.spec.message_id);
+                            workers.push(json!({"to": card.to_name, "handoffId": card.id.to_string()}));
+                        }
+                        let group = cards.first().and_then(|(c, _)| c.fan_out.as_ref()).map(|f| f.group.to_string()).unwrap_or_default();
+                        (ToolResult::ok(json!({"ok": true, "fanOutId": group, "workers": workers, "next": "End your turn now; you get another turn with every worker's reply."})), None)
+                    }
+                    Err(e) => {
+                        // A refused fan-out started nothing: the turn may try again.
+                        if let Some(n) = st.counters.lock().unwrap_or_else(|e| e.into_inner()).calls.get_mut("ligus_fan_out") {
+                            *n = n.saturating_sub(1);
+                        }
+                        (denied_or_err(e), None)
+                    }
+                }
+            }
             "ligus_mark" => {
                 let kind = match s("kind").as_str() {
                     "claim" => MarkKind::Claim,
@@ -845,6 +966,9 @@ impl LigusMcp {
             "ligus_ask_human" => Box::pin(self.ask_human(st, &ctx, args)).await,
             "ligus_ask_person" => Box::pin(self.ask_card(st, &ctx, args, true)).await,
             "ligus_ask_room" => Box::pin(self.ask_card(st, &ctx, args, false)).await,
+            "ligus_request_access" => Box::pin(self.request_access(st, &ctx, args)).await,
+            "ligus_add_mcp_server" => Box::pin(self.add_mcp_server(st, &ctx, args)).await,
+            "ligus_detect_mcp_servers" => (self.detect_mcp_servers(&ctx).await, None),
             "ligus_report" => {
                 let status = s("status");
                 if !matches!(status.as_str(), "done" | "blocked" | "needsReview") {

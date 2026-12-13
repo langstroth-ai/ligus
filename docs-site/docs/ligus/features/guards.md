@@ -107,6 +107,24 @@ a chat by hand.
 The detectors only record what kind of thing they found (a credential type, a
 marker name, a count), never the content.
 
+## Access you've given agents {#access-grants}
+
+When an agent's sandbox blocks a site it needs, it can ask the person who
+started its turn on an [access card](../concepts/security.md#access-requests):
+**Allow for this turn**, **Allow for this chat** (that agent's turns you
+start in that chat, on the machine that runs it, 7 days at most) or **Not
+now**. **Settings → Guards → Access you've given agents** lists what you
+allowed, with **Revoke** (it stops everywhere at once), and, apart, the
+grants this device applies for other people, with **Stop on this device**.
+
+**Accept access grants from people using my agents** (off by default, this
+device only) lets this device apply grants that someone other than you
+allowed, in turns they start of an agent that runs here: sites and the
+`github` and `package-registries` presets only, never the shell, a path or
+a credential. With it off, a teammate's agent turn on your machine can't
+ask at all; the agent is told so. On a `ligus serve` or `ligus worker` box
+the switch is `LIGUS_ACCESS_GRANTS=accept`.
+
 ## Hygiene {#hygiene}
 
 Agents leave things behind: a turn interrupted by a crash leaves its git
@@ -118,7 +136,7 @@ repository (**Sweep now** in Settings → Guards runs it at once):
 - a turn worktree with no turn running is removed; any unfinished edits are
   saved first as a patch under `.ligus/stopped-turns/`. One a turn is still
   using, or one parked for a live chat's next turn
-  ([worktree reuse](flow.md#reusing-worktrees)), is never touched;
+  ([worktree reuse](repositories.md#worktree-reuse)), is never touched;
 - the checkout of a deleted or archived chat is removed, along with any
   worktrees parked for it, but its `ligus/chat/...` branch is kept, since it
   may hold applied work nobody has merged yet;

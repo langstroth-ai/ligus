@@ -49,6 +49,8 @@ mod rules4_ui;
 mod phone_enroll_ui;
 mod phones_ui;
 mod approvals_ui;
+#[cfg(test)]
+mod command_thread_tests;
 mod people;
 mod leave_ui;
 mod links_ui;
@@ -67,6 +69,7 @@ mod first_run_ui;
 mod link_code_ui;
 mod link_request_ui;
 mod link_more;
+mod revoke_everywhere_ui;
 mod turn_host;
 mod attention;
 mod notices;
@@ -186,7 +189,7 @@ struct AppState {
     settings: Arc<Mutex<LiveSettings>>,
     /// Sessions with an in-flight owner response — guards `maybe_respond`
     /// against double-dispatching the same incoming message.
-    responding: Mutex<std::collections::HashSet<Uuid>>,
+    responding: Mutex<std::collections::HashMap<Uuid, u64>>,
     /// Message ids we've already raised a local "you were mentioned"
     /// notification for, so syncs don't re-notify. Bounded to the most recent
     /// `NOTIFIED_CAP` ids so a long-running session doesn't leak memory.
@@ -540,6 +543,20 @@ struct LiveSettings {
     /// like the presets above, and ignored while egress is restricted.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     cli_user_config_workspaces: std::collections::BTreeSet<String>,
+    /// "Let agents use my GitHub login on this device": the turn's egress
+    /// proxy adds this device's GitHub token on github.com, api.github.com
+    /// and uploads.github.com (`ligus_runtime::github_login`), so `gh` and
+    /// `git push` work in turns started by this device's own user, and the
+    /// agent never sees the token. Device-local, off by default, ignored
+    /// while a chat is locked down or the workspace is in dearth mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    github_login_for_agents: bool,
+    /// "Accept access grants from people using my agents": this device
+    /// applies an access card's grant when someone other than its own person
+    /// allowed it (their turn of an agent that runs here), never the shell,
+    /// a path or a credential. Device-local, off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    accept_access_grants: bool,
     /// Per workspace (UUID string): whether this device applies the
     /// workspace's signed sandbox grants (Settings, Sandbox). No entry = the
     /// default: on for the workspace Owner's own devices, off for every
@@ -703,6 +720,8 @@ impl Default for LiveSettings {
             egress_presets_by_workspace: std::collections::HashMap::new(),
             egress_presets_by_chat: std::collections::HashMap::new(),
         cli_user_config_workspaces: Default::default(),
+        github_login_for_agents: false,
+        accept_access_grants: false,
         sandbox_grants_here: Default::default(),
         sandbox_grants_seen: Default::default(),
             onboarded: false,
@@ -2625,7 +2644,35 @@ fn message_dto(m: &ChatMessage, agents: &[WorkspaceAgent], viewer: Viewer) -> Ch
         requester_is_viewer: false,
         outcome: None,
         route: None,
+        thread_of: None,
+        fan_out: None,
+        reply_to_id: m.reply_to_message_id.map(|r| r.to_string()),
+        interrupted: false,
     }
+}
+
+/// The workers message `anchor` started, when it fanned out.
+fn fan_out_dto(s: &ChatSession, anchor: Uuid) -> Option<ligus_proto::FanOutDto> {
+    let g = ligus_core::flow::fan_out::groups(s).into_iter().find(|g| g.anchor == anchor)?;
+    let workers = g
+        .workers
+        .iter()
+        .map(|w| {
+            let failed = w.reply.and_then(|r| r.outcome.as_ref()).is_some_and(|o| o.status == ligus_core::outcome::ReplyStatus::Failed);
+            ligus_proto::FanOutWorkerDto {
+                agent_name: shown(&w.card.to_name),
+                task: w.card.fan_out.as_ref().map(|f| f.task.clone()).unwrap_or_else(|| w.card.task.clone()),
+                status: match (w.reply, failed) {
+                    (None, _) => "working",
+                    (Some(_), true) => "failed",
+                    (Some(_), false) => "done",
+                }
+                .into(),
+                reply_id: w.reply.map(|r| r.id.to_string()),
+            }
+        })
+        .collect();
+    Some(ligus_proto::FanOutDto { workers, expected: g.expected as u32 })
 }
 
 /// [`message_dto`] in its chat, for viewer `me` (an actor id): an agent reply's
@@ -2641,8 +2688,18 @@ fn message_dto_in(s: &ChatSession, m: &ChatMessage, viewer: Viewer, me: &str) ->
         s.workspace_hosts.iter().find(|x| x.id == h).map(|x| shown(&x.label)).filter(|l| !l.trim().is_empty()).unwrap_or_else(|| format!("host {}", h.get(..8).unwrap_or(h)))
     };
     dto.outcome = ligus_runtime::turn_route::outcome_dto(m, &label);
+    dto.thread_of = ligus_core::flow::fan_out::thread_anchor(s, m).map(|a| a.to_string());
+    dto.fan_out = fan_out_dto(s, m.id);
     // A failed reply reads as its plain sentence (the footer says Failed).
     dto.body = ligus_runtime::turn_route::shown_body(m);
+    // A reply whose writer went silent past the whole-turn limit isn't live:
+    // shown canceled and interrupted, with no event written for it (it may
+    // be another account's, which this device never completes).
+    if stream_went_silent(m, ligus_core::Timestamp::now(), whole_turn_limit()) {
+        dto.is_streaming = false;
+        dto.interrupted = true;
+        dto.outcome = Some(ligus_proto::ReplyOutcomeDto { status: "canceled".into(), ..Default::default() });
+    }
     // Shown at when it was posted, never before the message it answers (E1).
     dto.created_at = rfc3339(s.display_at(m));
     if let Some(r) = ligus_runtime::parse_mentions(&m.body, s).you.then(|| ligus_runtime::requester_of(s, m)).flatten() {
@@ -2846,6 +2903,7 @@ fn agent_dto(a: &WorkspaceAgent) -> WorkspaceAgentDto {
         available: true,
         unavailable_reason: None,
         can_manage_access: false,
+        placement_note: None,
     }
 }
 
@@ -2864,7 +2922,34 @@ fn agent_dto_for(svc: &ChatService, workspace_id: Uuid, a: &WorkspaceAgent) -> W
         d.unavailable_reason = why;
     }
     d.can_manage_access = svc.may_manage_agent(workspace_id, a);
+    d.placement_note = placement_note(svc, workspace_id, a);
     d
+}
+
+/// One calm line for an agent placed where its harness can't run (agy on a
+/// Mac or a Landlock-only Linux host), with the fix. An agent on its
+/// owner's devices is judged on this device when it is this person's.
+fn placement_note(svc: &ChatService, workspace_id: Uuid, a: &WorkspaceAgent) -> Option<String> {
+    use ligus_core::host_fit::{can_host_runtime, HostFit};
+    let (os, tier) = if a.host_id.is_empty() {
+        let links = svc.device_links(workspace_id).unwrap_or_default();
+        let me = svc.author().id.clone();
+        let mine = !a.owner_actor_id.is_empty() && (a.owner_actor_id == me || links.person(&a.owner_actor_id) == links.person(&me));
+        if !mine {
+            return None;
+        }
+        ligus_runtime::host_offers::platform()
+    } else {
+        svc.host_platform(&a.host_id)
+    };
+    // Cheap first: a host that runs every harness needs no runtime lookup.
+    if !can_host_runtime(ligus_core::ModelProviderKind::Antigravity, &os, &tier).is_unsupported() {
+        return None;
+    }
+    match can_host_runtime(svc.agent_harness(workspace_id, a)?, &os, &tier) {
+        HostFit::Unsupported { reason, suggestion } => Some(format!("{reason}. {suggestion}")),
+        _ => None,
+    }
 }
 
 fn provider_name(kind: ModelProviderKind) -> &'static str {
@@ -4648,6 +4733,16 @@ pub(crate) fn list_queued_work_sync(state: State<AppState>) -> Result<Vec<Queued
             } else {
                 (String::new(), "unknown")
             };
+            // The host's own word on why it won't run this agent, if it said so.
+            let refusal = if host_id.is_empty() {
+                String::new()
+            } else {
+                state
+                    .host_presence
+                    .status_of(&host_id)
+                    .and_then(|st| st.refusal_of(pm.agent_id).map(|r| shown(&r.why)))
+                    .unwrap_or_default()
+            };
             out.push(QueuedWorkDto {
                 session_id: pm.session_id.to_string(),
                 chat_title: shown(&s.title),
@@ -4656,6 +4751,7 @@ pub(crate) fn list_queued_work_sync(state: State<AppState>) -> Result<Vec<Queued
                 host_id,
                 host_label,
                 host_status: host_status.to_string(),
+                refusal,
             });
         }
     }
@@ -4750,8 +4846,14 @@ fn get_list_tools() -> bool {
 
 /// Turn listing this computer's tools on or off. The host record follows on
 /// the next host tick (offers emptied, never the record removed).
+// Off the main thread: it takes the service lock, which a write holds
+// while it waits for a passkey (command_thread_tests).
 #[tauri::command]
-fn set_list_tools(state: State<AppState>, list: bool) -> Result<(), String> {
+async fn set_list_tools(ligus_app: tauri::AppHandle, list: bool) -> Result<(), String> {
+    crate::off_main(ligus_app, move |app| set_list_tools_sync(tauri::Manager::state::<AppState>(app), list)).await
+}
+
+fn set_list_tools_sync(state: State<AppState>, list: bool) -> Result<(), String> {
     let cfg = ligus_runtime::host_config::set_list_tools(&state.data_dir, list).map_err(map_err)?;
     ligus_runtime::host_config::install(cfg);
     // The next beat carries the new refusals.
@@ -5268,6 +5370,17 @@ struct MyDeviceDto {
     never_written: bool,
     /// "pending" | "active" | "idle" | "revoked" (workspace model v3, 10.1).
     state: &'static str,
+    /// A revocation to finish: the other workspaces on this computer where
+    /// this device is already revoked, while it is active here (or the
+    /// reverse, `active_in`). Both empty when it stands the same everywhere.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    revoked_in: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    active_in: Vec<String>,
+    /// It receives the workspace key with the X25519 seal alone (it runs a
+    /// Ligus without quantum-safe keys, `docs/design/hybrid-key-seal.md`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    classical_keys: bool,
 }
 
 /// A host that names you as its owner but isn't certified as your device
@@ -5526,9 +5639,10 @@ fn first_profile(app: &AppHandle, ws: Uuid) {
     }
 }
 
-/// Rename one of your devices (or this one) in the active workspace: a
-/// synced `DeviceLabelSet` every member sees (identity model v2, 6). Empty
-/// clears it.
+/// Rename one of your devices (or this one) in the active workspace. The
+/// name is kept on this computer, and synced (`DeviceLabelSet`, identity
+/// model v2, 6) only where "Show my device names here" is on
+/// (`ligus_runtime::device_names`). Empty clears it.
 #[tauri::command]
 async fn rename_device(ligus_app: tauri::AppHandle, device_id: String, label: String) -> Result<(), String> {
     crate::off_main(ligus_app, move |ligus_app| rename_device_sync(tauri::Manager::state::<AppState>(ligus_app), device_id, label)).await
@@ -5551,6 +5665,8 @@ pub(crate) fn list_my_devices_sync(state: State<AppState>) -> Result<Vec<MyDevic
     let ws = state.active_workspace_id();
     // Read before the service lock: never hold both.
     let phone_labels = state.settings.lock().unwrap().phone_labels.clone();
+    let conns = crate::revoke_everywhere_ui::workspaces(&state);
+    let here_name = conns.iter().find(|w| w.id() == ws).map(|w| shown(&w.display_name()));
     let svc = state.service.lock().unwrap();
     let here = svc.device_id();
     let hosts = svc.list_hosts(ws).unwrap_or_default();
@@ -5563,14 +5679,8 @@ pub(crate) fn list_my_devices_sync(state: State<AppState>) -> Result<Vec<MyDevic
         .filter(|d| !d.revoked && !d.also_certified_by.is_empty())
         .filter_map(|d| Some((d.device_id, device_note(&svc, ws, roster.as_ref()?, d.device_id, phones.contains(&d.device_id))?)))
         .collect();
-    // Synced names (identity model v2, 6.3) under this account.
-    let me = svc.author().account_id;
-    let synced: HashMap<Uuid, String> = svc
-        .load_in(ws, ligus_core::workspace_config_session_id(ws))
-        .ok()
-        .flatten()
-        .map(|c| c.device_labels.iter().filter_map(|(d, m)| Some((*d, m.get(&me?)?.clone()))).collect())
-        .unwrap_or_default();
+    // A revocation to finish elsewhere (revoke everywhere).
+    let partly = crate::revoke_everywhere_ui::partly_revoked(&conns, &svc);
     let certified: HashMap<Uuid, Option<ligus_core::Timestamp>> = devices.iter().map(|d| (d.device_id, d.certified_at)).collect();
     let beats: HashMap<String, ligus_core::Timestamp> = hosts.iter().map(|h| (h.id.clone(), state.host_presence.last_seen(h))).collect();
     let mut rows = my_device_rows(devices, here, |d| phones.contains(&d), |d| {
@@ -5580,11 +5690,22 @@ pub(crate) fn list_my_devices_sync(state: State<AppState>) -> Result<Vec<MyDevic
     let now = ligus_core::Timestamp::now();
     for r in &mut rows {
         let Ok(d) = Uuid::parse_str(&r.device_id) else { continue };
-        if let Some(l) = synced.get(&d) {
-            r.label = shown(l);
+        // The name this computer knows it by, else the synced one under this
+        // account (identity model v2, 6.3; `device_names`).
+        if let Some(l) = svc.own_device_name(ws, d) {
+            r.label = shown(&l);
             r.named = true;
         }
+        if let Some((revoked_in, active_in)) = partly.get(&d) {
+            let others = |v: &Vec<String>| v.iter().filter(|n| Some(*n) != here_name.as_ref()).cloned().collect::<Vec<_>>();
+            if r.revoked {
+                r.active_in = others(active_in);
+            } else {
+                r.revoked_in = others(revoked_in);
+            }
+        }
         r.note = notes.get(&d).cloned();
+        r.classical_keys = !r.revoked && roster.as_ref().is_some_and(|ro| ro.ka_keys.contains_key(&d) && ro.hybrid_key(&d).is_none());
         if !r.phone && !r.revoked && !r.this_device {
             if let Ok(Some(at)) = svc.never_written(ws, d) {
                 r.never_written = true;
@@ -5699,6 +5820,9 @@ fn my_device_rows(
                 note: None,
                 never_written: false,
                 state: if d.revoked { "revoked" } else { "active" },
+                revoked_in: Vec::new(),
+                active_in: Vec::new(),
+                classical_keys: false,
             }
         })
         .collect()
@@ -6168,13 +6292,31 @@ async fn rotate_active_workspace_key(state: &AppState) -> Result<RevokeResultDto
 /// Rotate `ws`'s key and publish the rotation to `room` on `relay_url`.
 async fn rotate_workspace_key_for(state: &AppState, ws: Uuid, relay_url: Option<String>, room: String) -> Result<RevokeResultDto, String> {
     let issued = state.service.lock().unwrap().rotate_workspace_key(ws).map_err(map_err)?;
+    publish_rotation_to(state, relay_url, &room, &issued.rotation).await;
+    Ok(RevokeResultDto { rotated: true, recipients: issued.rotation.sealed.len() as u32 })
+}
+
+/// Publish a rotation body to `room` on `relay_url`'s keyring route (best
+/// effort: the config log carries it).
+async fn publish_rotation_to(state: &AppState, relay_url: Option<String>, room: &str, rotation: &ligus_core::keys::SignedRotation) {
     if let Some(url) = relay_url {
         let client = state.relay_client(&url);
-        if let Err(e) = ligus_runtime::keyring::publish_rotation(&client, &room, &issued.rotation).await {
+        if let Err(e) = ligus_runtime::keyring::publish_rotation(&client, room, rotation).await {
             tracing::warn!(target: "sync", "keyring route refused the rotation body ({e}); the config log carries it");
         }
     }
-    Ok(RevokeResultDto { rotated: true, recipients: issued.rotation.sealed.len() as u32 })
+}
+
+/// The active workspace's relay and room, read before a blocking step so
+/// that a workspace switch meanwhile doesn't send the rotation elsewhere.
+pub(crate) fn active_rotation_target(state: &AppState) -> (Option<String>, String) {
+    let s = state.settings.lock().unwrap();
+    (s.relay_url.clone().filter(|u| !u.trim().is_empty()), s.sync_room.clone())
+}
+
+/// [`publish_rotation_to`] for a target read with [`active_rotation_target`].
+pub(crate) async fn publish_rotation_body(state: &AppState, target: (Option<String>, String), rotation: &ligus_core::keys::SignedRotation) {
+    publish_rotation_to(state, target.0, &target.1, rotation).await;
 }
 
 /// Rotate the active workspace's key now (Settings → Security, or after a
@@ -6190,11 +6332,7 @@ async fn rotate_workspace_key(state: State<'_, AppState>) -> Result<RevokeResult
 fn key_source_for(state: &AppState, conn: Option<&WorkspaceConn>) -> ligus_runtime::keyring::KeySource {
     let device_id = state.service.lock().unwrap().device_id();
     let s = state.settings.lock().unwrap();
-    let ka = s
-        .ka_secret
-        .as_deref()
-        .and_then(parse_hex32)
-        .and_then(|seed| ligus_core::e2ee::KeyAgreementKeypair::from_seed(&seed).ok());
+    let ka = ka_keypair_from(&s, &state.identity);
     ligus_runtime::keyring::KeySource {
         device_id: Some(device_id),
         ka,
@@ -8595,7 +8733,7 @@ fn owns_responder(local_actor_id: &str, responder: &Responder) -> bool {
 #[allow(unused_imports)]
 use ligus_runtime::turn_dispatch::{
     deferred_turn_unanswered, dispatch_target, host_binding, human_member_count, runs_here_linked, synced_user_triggers,
-    turn_runs_here, turn_still_open, user_turn_answered, DispatchTarget, HostBinding, DEFERRED_CLAIM_TIMEOUT,
+    turn_runs_here, turn_still_open_for, user_turn_answered, DispatchTarget, HostBinding, DEFERRED_CLAIM_TIMEOUT,
 };
 
 /// Whether the host `host_id` beat recently on the relay's presence channel
@@ -8641,6 +8779,19 @@ fn provider_needs_key(provider: ModelProviderKind) -> bool {
 /// linked, which is today's behavior.
 fn device_links_of(svc: &ChatService, workspace_id: Uuid) -> ligus_core::DeviceLinks {
     svc.device_links(workspace_id).unwrap_or_default()
+}
+
+/// Who a turn answering `trigger` runs for, as a chat's Stop compares it
+/// (`TurnStops::stop_requested_by`): the nearest person behind the trigger.
+/// `None` (unattributed, any Stop reaches it) when no person is traced.
+fn turn_requester(svc: &ChatService, workspace_id: Uuid, session_id: Uuid, trigger: Option<Uuid>) -> Option<String> {
+    let links = device_links_of(svc, workspace_id);
+    svc.people_behind(workspace_id, session_id, trigger?, &links).ok().flatten().and_then(|p| p.into_iter().next())
+}
+
+/// This device's person in `workspace_id`, as [`turn_requester`] names people.
+fn local_person(svc: &ChatService, workspace_id: Uuid) -> String {
+    device_links_of(svc, workspace_id).person(&svc.author().id).to_string()
 }
 
 
@@ -9710,6 +9861,42 @@ async fn run_turn(
 /// such as the next user message of the same sync batch, addressed to someone
 /// else), and the reply is stamped as answering it. `None` → the whole
 /// transcript, answering its last message.
+/// The hard whole-turn backstop: the stream's own timeout
+/// (`LIGUS_TURN_TIMEOUT_SECS`) plus a margin for setup and teardown. No turn
+/// streams longer than this, so a reply silent for longer is dead.
+fn whole_turn_limit() -> std::time::Duration {
+    ligus_runtime::turn_engine::turn_timeout().saturating_add(std::time::Duration::from_secs(300))
+}
+
+/// A streaming reply whose writer has been silent past the whole-turn
+/// limit: its turn is gone (another account's crashed device, which this
+/// device never sweeps), so it isn't shown as live.
+fn stream_went_silent(m: &ChatMessage, now: ligus_core::Timestamp, limit: std::time::Duration) -> bool {
+    let silent = now.inner().unix_timestamp() - m.last_event_at().inner().unix_timestamp();
+    m.is_streaming && silent > i64::try_from(limit.as_secs()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod stream_went_silent_tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_silent_past_the_turn_limit_is_not_live() {
+        let mut m = ChatMessage::new(MessageRole::Agent, "coder", "half");
+        m.is_streaming = true;
+        m.created_at = ligus_core::Timestamp::from_unix_seconds(1_800_000_000);
+        let limit = std::time::Duration::from_secs(3900);
+        let at = |s: i64| ligus_core::Timestamp::from_unix_seconds(1_800_000_000 + s);
+        assert!(!stream_went_silent(&m, at(3900), limit), "still within the limit");
+        assert!(stream_went_silent(&m, at(3901), limit));
+        // A chunk restarts the clock.
+        m.last_chunk_at = Some(at(3000));
+        assert!(!stream_went_silent(&m, at(3901), limit));
+        m.is_streaming = false;
+        assert!(!stream_went_silent(&m, at(99_999), limit), "a finished reply is not a stream");
+    }
+}
+
 async fn run_turn_answering(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -9730,14 +9917,7 @@ async fn run_turn_answering(
     // kill_on_drop reaps any CLI subprocess) and the guard frees. It's a true
     // backstop — a margin above the stream's own timeout, so it never pre-empts
     // the finer-grained, better-messaged stream timeout on a legitimately long turn.
-    let hard = std::time::Duration::from_secs(
-        ligus_core::names::var("LIGUS_TURN_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&s| s > 0)
-            .unwrap_or(3600)
-            .saturating_add(300),
-    );
+    let hard = whole_turn_limit();
     let run = async {
         let mut session = {
             let svc = state.service.lock().unwrap();
@@ -9852,8 +10032,17 @@ async fn run_prepared_turn_inner(
         Err(reason) => {
             let note = format!("{} did not run: {reason}", responder.author);
             let mut svc = state.service.lock().unwrap();
-            if let Ok(mid) = svc.begin_assistant_message(session_id, workspace_id, &responder.author, &responder.runtime_id, responder.agent_id, reply_to) {
+            let failed = svc.begin_assistant_message(session_id, workspace_id, &responder.author, &responder.runtime_id, responder.agent_id, reply_to).ok();
+            if let Some(mid) = failed {
                 let _ = svc.complete_assistant_message_as(session_id, workspace_id, mid, &note, ligus_core::outcome::ReplyStatus::Failed);
+            }
+            drop(svc);
+            // The UI hears the turn end, like any engine failure.
+            if let Some(mid) = failed {
+                let _ = app.emit(
+                    ligus_proto::ChatStreamEvent::EVENT,
+                    ligus_proto::ChatStreamEvent { session_id: session_id.to_string(), message_id: mid.to_string(), phase: "error".into(), text: note.clone() },
+                );
             }
             return Err(note);
         }
@@ -10005,8 +10194,10 @@ async fn run_prepared_turn_inner(
     sandbox_policy.unsandboxed = unsandboxed;
     // Honor the Stop button on every dispatch path (send_message,
     // maybe_respond, workflow stages): the engine races the stop signal.
-    // This turn's own signal, registered while it runs.
-    let stop_guard = state.turn_stops.register(session_id);
+    // This turn's own signal, registered while it runs, for the person
+    // behind it (a chat's Stop on this device leaves a teammate's turn be).
+    let requester = turn_requester(&state.service.lock().unwrap(), workspace_id, session_id, reply_to);
+    let stop_guard = state.turn_stops.register_as(session_id, requester);
     let stop = stop_guard.signal();
     let host = crate::turn_host::DesktopHost {
         app,
@@ -10113,6 +10304,7 @@ mod shown_workspace_tests {
         ("attachments.rs", include_str!("attachments.rs"), "block_attachment_hash"),
         ("attachments.rs", include_str!("attachments.rs"), "unblock_attachment_hash"),
         ("passkey_ui.rs", include_str!("passkey_ui.rs"), "workspace_rules_set"),
+        ("passkey_ui.rs", include_str!("passkey_ui.rs"), "quantum_safe_delivery_set"),
         ("rules4_ui.rs", include_str!("rules4_ui.rs"), "workspace_rules4_status"),
         ("rules4_ui.rs", include_str!("rules4_ui.rs"), "workspace_rules_upgrade"),
         ("rules4_ui.rs", include_str!("rules4_ui.rs"), "runtime_endpoint_move"),
@@ -10313,10 +10505,22 @@ pub(crate) async fn off_main<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&
 /// discarded; the chat is free to accept a new message immediately. No-op if
 /// nothing is generating.
 #[tauri::command]
-fn stop_turn(state: State<AppState>, session_id: String, message_id: Option<String>) -> Result<(), String> {
+async fn stop_turn(ligus_app: tauri::AppHandle, session_id: String, message_id: Option<String>) -> Result<(), String> {
+    // Off the main thread: finding this device's person takes the service lock.
+    crate::off_main(ligus_app, move |ligus_app| stop_turn_sync(tauri::Manager::state::<AppState>(ligus_app), session_id, message_id)).await
+}
+
+pub(crate) fn stop_turn_sync(state: State<AppState>, session_id: String, message_id: Option<String>) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
     let mid = message_id.as_deref().map(Uuid::parse_str).transpose().map_err(map_err)?;
-    state.turn_stops.stop(sid, mid);
+    // Without a message: only the turns this device's person started, never
+    // a teammate's turn that runs here.
+    let me = {
+        let svc = state.service.lock().unwrap();
+        let ws = svc.load_resolving(sid).ok().flatten().map_or_else(|| state.active_workspace_id(), |c| c.workspace_id);
+        local_person(&svc, ws)
+    };
+    state.turn_stops.stop_requested_by(sid, mid, &me);
     Ok(())
 }
 
@@ -10334,7 +10538,8 @@ async fn reset_chat_dispatch(ligus_app: tauri::AppHandle, session_id: String) ->
 
 pub(crate) fn reset_chat_dispatch_sync(state: State<AppState>, session_id: String) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
-    // 1. Abort any turn still running for this chat.
+    // 1. Abort any turn still running for this chat (whoever started it: a
+    //    wedged teammate's turn holds the slot too).
     state.turn_stops.stop(sid, None);
     // 2. Free the per-chat busy slot — the wedge itself: a stuck turn left this set,
     //    so every later message was rejected as "already responding".
@@ -10342,7 +10547,7 @@ pub(crate) fn reset_chat_dispatch_sync(state: State<AppState>, session_id: Strin
     // 3. Complete any dangling streaming placeholder so the UI drops the perpetual
     //    "generating" bubble (idempotent; only touches our own-device streams).
     if let Ok(mut svc) = state.service.lock() {
-        let _ = svc.clear_stale_streaming();
+        let _ = svc.clear_stale_streaming_in(sid);
     }
     Ok(())
 }
@@ -10458,7 +10663,11 @@ fn arm_dispatch_watch(
 ) {
     let app = app.clone();
     // Registered before the wait, so the chat's Stop reaches it.
-    let guard = app.state::<AppState>().turn_stops.register(session_id);
+    let guard = {
+        let state = app.state::<AppState>();
+        let requester = turn_requester(&state.service.lock().unwrap(), workspace_id, session_id, Some(trigger_id));
+        state.turn_stops.register_as(session_id, requester)
+    };
     tauri::async_runtime::spawn(async move {
         // Stop cancels a pending fallback: the user asked for silence, not for a
         // late answer.
@@ -10499,7 +10708,9 @@ async fn run_dispatch_watch(
         let Some(session) = svc.load_in(workspace_id, session_id).map_err(map_err)? else {
             return Ok(());
         };
-        if !turn_still_open(&session, trigger_id) {
+        // Only this agent's answer closes its turn: another agent
+        // answering the same message doesn't.
+        if !turn_still_open_for(&session, trigger_id, agent) {
             return Ok(());
         }
         let Some(trigger) = session.messages.iter().find(|m| m.id == trigger_id) else {
@@ -10583,7 +10794,12 @@ async fn send_message(
     let local_actor_id = state.local_actor_id();
     // The cascade's stop signal: the chat's Stop button fires it (with each
     // turn's own), breaking the cascade loop below.
-    let cascade = state.turn_stops.register(sid);
+    let me = {
+        let svc = state.service.lock().unwrap();
+        let ws = svc.load_resolving(sid).ok().flatten().map_or_else(|| state.active_workspace_id(), |c| c.workspace_id);
+        local_person(&svc, ws)
+    };
+    let cascade = state.turn_stops.register_as(sid, Some(me));
     let stop = cascade.signal();
 
     // Record the user turn, then decide who (if anyone) answers it.
@@ -10790,15 +11006,7 @@ async fn send_message(
         // Cascade to the one agent the reply hands off to, if it's new
         // (agent→agent only; a reply never re-summons the primary). Same rule
         // as every host's queue (`cascade_target`), so one responder runs.
-        next_target = reloaded
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role != MessageRole::System && !m.superseded)
-            .and_then(|m| ligus_runtime::cascade_target(&reloaded, m))
-            .map(|a| a.id)
-            .filter(|id| !visited.contains(id))
-            .map(DispatchTarget::Agent);
+        next_target = cascade_next(&reloaded, reply_id, &visited).map(DispatchTarget::Agent);
     }
 
     // Auto-title a still-unnamed chat from its opening exchange, using the
@@ -10842,6 +11050,37 @@ async fn send_message(
     Ok(())
 }
 
+/// The agent this turn's own reply `reply_id` hands the cascade to, if it
+/// hasn't answered yet in this cascade: judged on that reply, never on
+/// whatever message synced in last (a teammate's message mid-turn neither
+/// breaks nor redirects the hand-off).
+fn cascade_next(session: &ChatSession, reply_id: Uuid, visited: &[Uuid]) -> Option<Uuid> {
+    let reply = session.messages.iter().find(|m| m.id == reply_id)?;
+    ligus_runtime::cascade_target(session, reply).map(|a| a.id).filter(|id| !visited.contains(id))
+}
+
+#[cfg(test)]
+mod cascade_next_tests {
+    use super::*;
+
+    /// A teammate's message that syncs in after the reply doesn't change
+    /// which agent the reply hands off to.
+    #[test]
+    fn the_cascade_follows_this_turns_reply() {
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let coder = WorkspaceAgent::new("coder", "rt");
+        let reviewer = WorkspaceAgent::new("reviewer", "rt");
+        let (coder_id, reviewer_id) = (coder.id, reviewer.id);
+        s.workspace_agents = vec![coder, reviewer];
+        let reply = ChatMessage::new(MessageRole::Agent, "coder", "Done; @reviewer please check it.");
+        let teammate = ChatMessage::new(MessageRole::User, "Sam", "unrelated, @coder later");
+        let reply_id = reply.id;
+        s.messages = vec![reply, teammate];
+        assert_eq!(cascade_next(&s, reply_id, &[coder_id]), Some(reviewer_id));
+        assert_eq!(cascade_next(&s, reply_id, &[coder_id, reviewer_id]), None, "already answered in this cascade");
+    }
+}
+
 /// Whether this device may take `agent`'s turn in `session` this once, in
 /// place of its pinned host ("Run here this time"): only for the case the
 /// composer offers it (the chat has a repo, and the agent's host says it
@@ -10869,6 +11108,37 @@ fn run_here_once(state: &AppState, session: &ChatSession, agent: Option<&Workspa
     Ok(())
 }
 
+/// The reply Regenerate replaces, and the message it answered: the last
+/// finished reply as the transcript draws it (where each finished), the one
+/// the chat's Regenerate sits on. Never a reply still streaming (the
+/// transcript puts those last) or one another device's answer superseded.
+fn regenerate_target(session: &ChatSession) -> Option<(Uuid, Option<Uuid>)> {
+    session
+        .transcript()
+        .into_iter()
+        .rev()
+        .find(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded && !m.is_streaming)
+        .map(|m| (m.id, m.reply_to_message_id))
+}
+
+#[cfg(test)]
+mod regenerate_target_tests {
+    use super::*;
+
+    #[test]
+    fn regenerate_skips_a_streaming_reply() {
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let ask = ChatMessage::new(MessageRole::User, "Alex", "hi");
+        let mut done = ChatMessage::new(MessageRole::Assistant, "Ligus", "hello");
+        done.reply_to_message_id = Some(ask.id);
+        let mut live = ChatMessage::new(MessageRole::Agent, "coder", "");
+        live.is_streaming = true;
+        let (ask_id, done_id) = (ask.id, done.id);
+        s.messages = vec![ask, done, live];
+        assert_eq!(regenerate_target(&s), Some((done_id, Some(ask_id))));
+    }
+}
+
 /// Replace the last assistant/agent turn with a fresh generation: drop it, then
 /// re-run the responder over the preceding context.
 #[tauri::command]
@@ -10888,15 +11158,7 @@ async fn regenerate(
     // different workspace is active would otherwise mis-scope its events (matches
     // `send_message`, which uses `session.workspace_id`).
     let workspace_id = session.workspace_id;
-    // The last reply as the transcript draws it (where each finished), the
-    // one the chat's Regenerate sits on.
-    let (last_id, answered) = session
-        .transcript()
-        .into_iter()
-        .rev()
-        .find(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded)
-        .map(|m| (m.id, m.reply_to_message_id))
-        .ok_or("nothing to regenerate yet")?;
+    let (last_id, answered) = regenerate_target(&session).ok_or("nothing to regenerate yet")?;
     let responder = responder_for(&state, &session, None);
     {
         let mut svc = state.service.lock().unwrap();
@@ -11002,6 +11264,12 @@ fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>) -> Result<O
                 }
                 owns.then_some((session.workspace_id, responder, m.id))
             }
+            // A message to no one (a teammate's remark) after an agent's
+            // hand-off leaves the hand-off open: the agent reply's, below.
+            None if trigger.is_none() => ligus_runtime::open_cascade(&session).and_then(|(reply, a)| {
+                let responder = responder_for(state, &session, Some(a));
+                runs_here(&responder).then_some((session.workspace_id, responder, reply.id))
+            }),
             None => None,
         },
         // #4: the trailing message is an agent reply that may @mention an
@@ -11140,7 +11408,39 @@ pub(crate) async fn handoff_turn(app: &AppHandle, sid: Uuid, agent_id: Uuid, tri
         }
         _ => return Ok(()),
     }
-    run_turn_answering(app, &state, sid, workspace_id, &responder, Some(trigger)).await.map(|_| ())
+    let ran = run_turn_answering(app, &state, sid, workspace_id, &responder, Some(trigger)).await.map(|_| ());
+    // A fan-out worker that ran here may have been the last one.
+    start_ready_joins(app, sid);
+    ran
+}
+
+/// Start the gathering turn of every finished fan-out in chat `sid` whose
+/// coordinator runs on this device ([`ligus_core::flow::fan_out`]).
+/// [`handoff_turn`] checks the turn is still pending and runs here, and the
+/// turn claim makes it run once across devices.
+pub(crate) fn start_ready_joins(app: &AppHandle, sid: Uuid) {
+    let joins = {
+        let state = app.state::<AppState>();
+        let svc = state.service.lock().unwrap();
+        svc.load_resolving(sid).ok().flatten().map(|s| ligus_core::flow::fan_out::pending_joins(&s)).unwrap_or_default()
+    };
+    // One task per gathering turn: sync pulls repeat while a busy chat
+    // makes it wait.
+    static STARTED: std::sync::OnceLock<Mutex<std::collections::HashSet<(Uuid, Uuid, Uuid)>>> = std::sync::OnceLock::new();
+    let started = STARTED.get_or_init(Default::default);
+    for j in joins {
+        let key = (sid, j.coordinator, j.trigger);
+        if !started.lock().unwrap_or_else(|e| e.into_inner()).insert(key) {
+            continue;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = handoff_turn(&app, sid, j.coordinator, j.trigger).await {
+                tracing::warn!(target: "dispatch", chat = %sid, "fan-out gathering turn failed: {e}");
+            }
+            started.lock().unwrap_or_else(|e| e.into_inner()).remove(&key);
+        });
+    }
 }
 
 /// Answer what a sync pull brought in: for each chat in the active workspace,
@@ -11195,6 +11495,8 @@ fn dispatch_synced_messages(app: &AppHandle, arrived: Vec<(Uuid, Uuid, Uuid, Opt
             if let Err(e) = respond_once(&app, &state, sid, None, false).await {
                 tracing::warn!(target: "dispatch", session = %sid, "synced dispatch failed: {e}");
             }
+            // A worker's reply from another host may finish a fan-out.
+            start_ready_joins(&app, sid);
         });
     }
 }
@@ -13547,6 +13849,8 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
         egress_presets_by_workspace: std::collections::HashMap::new(),
         egress_presets_by_chat: std::collections::HashMap::new(),
         cli_user_config_workspaces: Default::default(),
+        github_login_for_agents: false,
+        accept_access_grants: false,
         sandbox_grants_here: Default::default(),
         sandbox_grants_seen: Default::default(),
         onboarded: false,
@@ -13611,6 +13915,13 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
             save_settings(&data_dir, &s);
             kp
         });
+        // Its ML-KEM seed, the other half of its hybrid key, in the identity
+        // vault (not settings: an older build prunes a settings secret it
+        // doesn't know). Created here on first start, for a device from
+        // before the hybrid seal too.
+        if let Err(e) = identity.desktop_mlkem_seed(kp.mlkem_seed_bytes().as_deref()) {
+            tracing::warn!(target: "keys", "this device's ML-KEM seed couldn't be stored: {e}");
+        }
         service.set_author_key_agreement_public(Some(kp.public_key_bytes().to_vec()));
         // This device's contact id rides on what it stamps once a relay holds
         // its record, so co-members can deliver invites to its drop box.
@@ -13763,7 +14074,7 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
         managed_mcp: Mutex::new(managed_mcp),
         db_path,
         settings,
-        responding: Mutex::new(std::collections::HashSet::new()),
+        responding: Mutex::new(std::collections::HashMap::new()),
         notified: Mutex::new(BoundedIdSet::default()),
         run_wakers: Mutex::new(HashMap::new()),
         gate_runs: Mutex::new(HashMap::new()),
@@ -13847,20 +14158,6 @@ fn set_schedule_enabled(state: State<AppState>, id: String, enabled: bool) -> Re
 /// peers (and `ligus serve`) count a host online for 90 s.
 const DEVICE_HOST_TICK: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// The name this computer shows other members (macOS "Computer Name", else the
-/// host name), for the Device host label: "@ligus · on <name>" on the phone.
-fn computer_name() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        let out = std::process::Command::new("scutil").args(["--get", "ComputerName"]).output().ok()?;
-        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if out.status.success() && !name.is_empty() {
-            return Some(name);
-        }
-    }
-    hostname_label()
-}
-
 /// Keep this desktop registered as a `Device` host in the synced room's
 /// workspace (spec §12.4: a member's machine, online while its app runs) and
 /// beating on the room's relay presence channel. The phone's `ligus serve`
@@ -13873,11 +14170,6 @@ fn computer_name() -> Option<String> {
 /// the old durable heartbeat appended a signed host upsert a minute, forever.
 /// Each tick also refreshes everyone else's beats into `host_presence`.
 async fn run_device_host_loop(app: AppHandle) {
-    let label = tauri::async_runtime::spawn_blocking(computer_name)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| "Desktop".to_string());
     let beat_every = std::time::Duration::from_secs(ligus_runtime::host_presence::HOST_BEAT_EVERY_SECS as u64);
     let mut last_beat: Option<(String, std::time::Instant)> = None;
     let mut tick = tokio::time::interval(DEVICE_HOST_TICK);
@@ -13899,7 +14191,15 @@ async fn run_device_host_loop(app: AppHandle) {
             if !matches!(svc.load_in(ws, ligus_core::workspace_config_session_id(ws)), Ok(Some(_))) {
                 continue;
             }
-            let mut host = ligus_core::WorkspaceHost::new(host_id.clone(), ligus_core::HostKind::Device, label.clone());
+            // Your device names on this log follow "Show my device names
+            // here" (and the default: off once anyone else is in it).
+            if let Err(e) = svc.reconcile_device_names(ws) {
+                tracing::debug!(target: "identity", "device names not brought in line yet: {e}");
+            }
+            // Its name where your names show here, else what it is ("Mac"):
+            // never the computer's Sharing name by default.
+            let label = crate::revoke_everywhere_ui::desktop_host_label(&svc, ws);
+            let mut host = ligus_core::WorkspaceHost::new(host_id.clone(), ligus_core::HostKind::Device, label);
             // What this computer offers (names and kinds only; workspace
             // model v3, 5.1), unless Settings says "Don't list this
             // computer's tools".
@@ -14341,18 +14641,10 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                 // log once (B1), so the next rotation seals to it.
                 if ka_published.as_deref() != Some(room.as_str()) {
                     let st = app.state::<AppState>();
-                    let ka_pub = st
-                        .settings
-                        .lock()
-                        .unwrap()
-                        .ka_secret
-                        .as_deref()
-                        .and_then(parse_hex32)
-                        .and_then(|seed| ligus_core::e2ee::KeyAgreementKeypair::from_seed(&seed).ok())
-                        .map(|kp| kp.public_key_bytes());
+                    let ka_pub = ka_keypair_from(&st.settings.lock().unwrap(), &st.identity);
                     if let Some(ka_pub) = ka_pub {
                         let ws = room_workspace_id(&room);
-                        match st.service.lock().unwrap().publish_key_agreement(ws, ka_pub) {
+                        match st.service.lock().unwrap().publish_key_agreement(ws, &ka_pub) {
                             Ok(_) => ka_published = Some(room.clone()),
                             Err(e) => tracing::debug!(target: "sync", "key-agreement key not published yet: {e}"),
                         }
@@ -15185,6 +15477,9 @@ fn issue_box_admission_code(state: &AppState, id: Uuid, request: Option<String>,
         .issue_box_admission(id, ttl, request.as_ref())
         .map_err(|e| format!("Only a workspace Admin can admit a box ({e})."))?;
     conn.inv = Some(invite.to_string());
+    // Checked again as the code takes the key: the setting may have synced
+    // during the passkey step.
+    state.service.lock().unwrap().check_pq_admission(id, request.as_ref()).map_err(|e| e.to_string())?;
     // The redeem key's seed rides only in the code (`ligus_core::admission`).
     let code = ligus_runtime::box_admission::with_redeem_key(&encode_workspace_invite(&sign_invite(state, with_epoch_keys(state, conn))), &seed)?;
     let (code, sealed) = match &request {
@@ -15525,6 +15820,21 @@ fn parse_hex32(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// This device's key-agreement keys: the X25519 key from settings and the
+/// ML-KEM key of the hybrid seal from the identity vault
+/// (`docs/design/hybrid-key-seal.md` 2.1). Takes no lock (synchronous
+/// commands call it; see `command_thread_tests`).
+pub(crate) fn ka_keypair_from(s: &LiveSettings, identity: &IdentityStore<StoreKeyVault>) -> Option<ligus_core::e2ee::KeyAgreementKeypair> {
+    let kp = ligus_core::e2ee::KeyAgreementKeypair::from_seed(&s.ka_secret.as_deref().and_then(parse_hex32)?).ok()?;
+    match identity.desktop_mlkem_seed(None) {
+        Ok(pq) => kp.with_mlkem_seed(&pq[..]).ok(),
+        Err(e) => {
+            tracing::warn!(target: "keys", "this device's ML-KEM seed couldn't be read: {e}");
+            Some(kp)
+        }
+    }
+}
+
 /// Get-or-create this device's stable 32-byte P2P secret (persisted in settings).
 fn ensure_p2p_secret(state: &AppState) -> [u8; 32] {
     let mut s = state.settings.lock().unwrap();
@@ -15647,13 +15957,6 @@ fn configured_relay(state: &AppState) -> Result<String, String> {
 }
 
 /// A friendly device label (the machine's hostname).
-fn hostname_label() -> Option<String> {
-    std::env::var("HOSTNAME")
-        .ok()
-        .or_else(|| std::env::var("COMPUTERNAME").ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-}
 
 /// Whether this device's relay token names an account (an unexpired `hrt1`
 /// token with a subject). Without one the relay can't tell who is calling, so
@@ -17231,6 +17534,13 @@ pub fn run() {
             inspect_mcp_server,
             guards::set_workspace_egress_presets,
             guards::get_workspace_cli_user_config,
+            guards::get_github_login_for_agents,
+            guards::set_github_login_for_agents,
+            guards::get_accept_access_grants,
+            guards::set_accept_access_grants,
+            guards::list_access_grants,
+            guards::revoke_access_grant,
+            guards::drop_access_grant,
             guards::set_workspace_cli_user_config,
             guards::set_chat_egress_presets,
             guards::set_dearth_mode,
@@ -17256,6 +17566,7 @@ pub fn run() {
             setup_ui::setup_form,
             setup_ui::setup_run,
             setup_ui::setup_cancel,
+            setup_ui::detect_mcp_servers,
             chat_models::list_runtime_models,
             chat_models::get_chat_model,
             chat_models::set_chat_model,
@@ -17289,6 +17600,7 @@ pub fn run() {
             passkey_ui::passkey_regrant,
             passkey_ui::device_confirm,
             passkey_ui::workspace_rules_set,
+            passkey_ui::quantum_safe_delivery_set,
             rules4_ui::workspace_rules4_status,
             rules4_ui::workspace_rules_upgrade,
             rules4_ui::runtime_endpoint_move,
@@ -17409,6 +17721,11 @@ pub fn run() {
             keep_unpaired_phone,
             list_device_requests,
             revoke_my_device,
+            revoke_everywhere_ui::revoke_everywhere_plan,
+            revoke_everywhere_ui::revoke_device_in_workspace,
+            revoke_everywhere_ui::revoke_retry_sync,
+            revoke_everywhere_ui::device_names_status,
+            revoke_everywhere_ui::set_device_names_shown,
             list_device_revocations,
             retry_device_revocation,
             set_member_role,
@@ -20264,7 +20581,7 @@ mod settings_secret_tests {
         let ka = ligus_core::e2ee::KeyAgreementKeypair::generate().unwrap();
         let drop_blob = ligus_runtime::contacts::seal_drop(
             invite.as_bytes(),
-            &[ligus_runtime::directory_trust::Recipient { device_id: "d".into(), ka_public: ka.public_key_bytes() }],
+            &[ligus_runtime::directory_trust::Recipient { device_id: "d".into(), ka_public: ka.public_key_bytes(), mlkem_public: None }],
         )
         .unwrap();
         let record = ligus_runtime::contacts::build_record(&ligus_runtime::contacts::new_cid(), Uuid::new_v4(), &[7u8; 32], Vec::new(), ligus_core::Timestamp::now());

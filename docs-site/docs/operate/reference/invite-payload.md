@@ -28,7 +28,7 @@ The body is a `WorkspaceConn` serialized to JSON and base64url-encoded
 | `inv` | A single-use invite id an Admin issued for this code. The joiner's self-enrollment redeems it once; without an unused invite, joining a non-empty workspace is refused on every device. Absent on older codes. |
 
 The workspace **icon** is deliberately stripped before encoding — it's
-local rail decoration and could be a large `data:` URL.
+local decoration in the workspace menu and could be a large `data:` URL.
 
 !!! warning "The code embeds the workspace key"
     The `key` field is the actual E2EE passphrase, carried in the
@@ -66,7 +66,7 @@ which seals the code to their devices instead of brokering it in the clear.
    person.
 4. Pins the founder (`founder_actor_id`, `fk`) and stores the invite
    id (`inv`) on this device.
-5. Adds the workspace to the rail (refreshing relay/key if the room
+5. Adds the workspace to the workspace list (refreshing relay/key if the room
    is already known) and switches to it. The joiner's first membership
    event redeems the invite.
 

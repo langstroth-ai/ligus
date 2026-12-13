@@ -10,7 +10,8 @@
 use uuid::Uuid;
 
 use ligus_core::agent_run::{AgentRun, ResolvedRun, RunRules};
-use ligus_core::{workspace_config_session_id, SessionEvent, WorkspaceAgent, WorkspaceRole};
+use ligus_core::host_fit::{harness_kind, HostFit};
+use ligus_core::{workspace_config_session_id, ModelProviderKind, SessionEvent, WorkspaceAgent, WorkspaceRole};
 
 use super::{ChatError, ChatService, Result};
 
@@ -43,6 +44,10 @@ impl ChatService {
     /// A full run spec (rules 4) is also refused on a host that doesn't
     /// offer its source, and on one whose signed beat reports a build below
     /// 0.5, which can't run it (workspace model v3, 5.4, H16).
+    ///
+    /// An agent whose harness can't run on the host at all is refused too
+    /// ([`ChatService::placement_fit`]: agy on a Mac or a Landlock-only
+    /// Linux host); a host that hasn't reported its sandbox is let through.
     pub(crate) fn refuse_unoffered_placement(&self, workspace_id: Uuid, agent: &WorkspaceAgent) -> Result<()> {
         if agent.host_id.is_empty() {
             return Ok(());
@@ -51,7 +56,16 @@ impl ChatService {
         if existing.is_some_and(|e| e.host_id == agent.host_id && e.runtime_id == agent.runtime_id) {
             return Ok(());
         }
-        let Some(host) = self.list_hosts(workspace_id)?.into_iter().find(|h| h.id == agent.host_id) else {
+        let hosts = self.list_hosts(workspace_id)?;
+        if let HostFit::Unsupported { reason, suggestion } = self.placement_fit(workspace_id, agent) {
+            let at = match hosts.iter().find(|h| h.id == agent.host_id) {
+                _ if agent.host_id == self.device_id.to_string() => "this device".to_string(),
+                Some(h) if !h.label.trim().is_empty() => h.label.clone(),
+                _ => format!("host {}", agent.host_id.get(..8).unwrap_or(&agent.host_id)),
+            };
+            return Err(ChatError::Unauthorized(format!("{at} can't run @{}: {reason}. {suggestion}", agent.name)));
+        }
+        let Some(host) = hosts.into_iter().find(|h| h.id == agent.host_id) else {
             return Ok(());
         };
         let label = || if host.label.trim().is_empty() { host.id.clone() } else { host.label.clone() };
@@ -171,6 +185,84 @@ impl ChatService {
         self.ensure_host(workspace_id, host).map(|_| ())
     }
 
+    /// The harness `agent` runs, when this device can tell: its own run
+    /// spec's harness or source, the workspace runtime it names, the
+    /// writer's display hint, or a runtime id named after the harness.
+    pub fn agent_harness(&self, workspace_id: Uuid, agent: &WorkspaceAgent) -> Option<ModelProviderKind> {
+        if ligus_core::agent_run::is_full_spec_id(&agent.runtime_id) {
+            let spec = ligus_core::agent_run::from_legacy_id(&agent.runtime_id);
+            return harness_kind(&spec.harness).or_else(|| harness_kind(&spec.source));
+        }
+        if let Some(r) = agent.run.as_ref().filter(|r| r.runtime_ref().is_none()) {
+            if let Some(k) = harness_kind(&r.harness).or_else(|| harness_kind(&r.source)) {
+                return Some(k);
+            }
+        }
+        if let Some(rt) = self.list_workspace_runtimes(workspace_id).ok().and_then(|l| l.into_iter().find(|r| r.id == agent.runtime_id)) {
+            return Some(rt.provider);
+        }
+        agent
+            .run
+            .as_ref()
+            .and_then(|r| r.resolved.as_ref())
+            .and_then(|h| harness_kind(&h.harness))
+            .or_else(|| harness_kind(&agent.runtime_id))
+            .or_else(|| ligus_core::agent_run::device_local_parts(&agent.runtime_id).and_then(|(h, _)| harness_kind(h)))
+            .or_else(|| agent.runtime_id.starts_with("antigravity-").then_some(ModelProviderKind::Antigravity))
+    }
+
+    /// Rules 4: an agent moving to another host while it names a runtime
+    /// set up on one device only (`local:<harness>/<model>`) would never
+    /// resolve there. When that host offers the same CLI, the agent gets the
+    /// portable run spec `{harness, source, model}` instead, as Runs on…
+    /// writes it. Otherwise it is left as it is: the host may map the id in
+    /// its own runtimes.toml, and says so in its beat when it can't.
+    pub(crate) fn portable_for_move(&self, workspace_id: Uuid, agent: &mut WorkspaceAgent) -> Result<()> {
+        if agent.host_id.is_empty() || agent.host_id == self.device_id.to_string() {
+            return Ok(());
+        }
+        let Some((harness, model)) = ligus_core::agent_run::device_local_parts(&agent.runtime_id).map(|(h, m)| (h.to_string(), m.to_string())) else {
+            return Ok(());
+        };
+        let rules = self.workspace_config(workspace_id)?.map(|c| c.session().authz.rules).unwrap_or(0);
+        if rules < ligus_core::authz::RULES_V4 || self.list_workspace_runtimes(workspace_id)?.iter().any(|r| r.id == agent.runtime_id) {
+            return Ok(());
+        }
+        let host = self.list_hosts(workspace_id)?.into_iter().find(|h| h.id == agent.host_id);
+        if let Some(run) = host.as_ref().and_then(|h| portable_run(&harness, &model, h)) {
+            agent.run = Some(run);
+        }
+        Ok(())
+    }
+
+    /// The OS and sandbox tier of host `host_id`: this device's own, or
+    /// what the host's last signed beat reported (empty when unknown).
+    pub fn host_platform(&self, host_id: &str) -> (String, String) {
+        if host_id == self.device_id.to_string() {
+            return crate::host_offers::platform();
+        }
+        match self.host_presence.as_ref().and_then(|p| p.status_of(host_id)) {
+            Some(s) => (s.os, s.sandbox),
+            None => (String::new(), String::new()),
+        }
+    }
+
+    /// Whether `agent`'s host can run its harness at all
+    /// ([`ligus_core::host_fit::can_host_runtime`]): agy needs a Linux host
+    /// with bubblewrap. An agent on its owner's devices (no host) and one
+    /// whose harness this device can't tell are [`HostFit::Ok`].
+    pub fn placement_fit(&self, workspace_id: Uuid, agent: &WorkspaceAgent) -> HostFit {
+        if agent.host_id.is_empty() {
+            return HostFit::Ok;
+        }
+        let Some(kind) = self.agent_harness(workspace_id, agent) else { return HostFit::Ok };
+        if !ligus_core::host_fit::needs_private_network(kind) {
+            return HostFit::Ok;
+        }
+        let (os, tier) = self.host_platform(&agent.host_id);
+        ligus_core::host_fit::can_host_runtime(kind, &os, &tier)
+    }
+
     /// The build a host's last signed beat reported, when this service was
     /// given the hosts' presence ([`ChatService::set_host_presence`]).
     pub(crate) fn host_build(&self, host_id: &str) -> Option<String> {
@@ -222,6 +314,20 @@ pub fn build_runs_full_specs(build: &str) -> bool {
         (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (0, 5),
         _ => true,
     }
+}
+
+/// The portable run spec for an agent on `host` whose device-local runtime
+/// runs CLI `harness` with `model`: the host's offer of that CLI, when its
+/// record lists it. `None`: the host doesn't offer it (or hasn't said).
+pub(crate) fn portable_run(harness: &str, model: &str, host: &ligus_core::WorkspaceHost) -> Option<AgentRun> {
+    let kind = harness_kind(harness)?;
+    let (offer, _, _) = crate::host_offers::CLI_HARNESSES.iter().find(|(_, _, k)| *k == kind)?;
+    (host.offers.is_some() && host.offers_source(offer)).then(|| AgentRun {
+        harness: crate::host_offers::harness_name(kind),
+        source: (*offer).to_string(),
+        model: model.to_string(),
+        resolved: None,
+    })
 }
 
 #[cfg(test)]
@@ -321,6 +427,84 @@ mod tests {
         assert!(err.contains("build-1 doesn't offer ollama"), "{err}");
         assert!(build_runs_full_specs("0.5.0") && build_runs_full_specs("v1.2") && build_runs_full_specs("dev"));
         assert!(!build_runs_full_specs("0.4.1") && !build_runs_full_specs("0.4.0-rc1"));
+    }
+
+    /// A runtime set up on one device only ("local:antigravity/<model>",
+    /// older desktops) names its harness, and moving it to a host that
+    /// offers the same CLI gets the portable run spec; a host without it, or
+    /// that hasn't listed its offers, gets none.
+    #[test]
+    fn a_device_local_runtime_becomes_portable_where_its_cli_is_offered() {
+        let (mut svc, ws, chat) = svc4();
+        let mut a = WorkspaceAgent::new("agy", "local:antigravity/gemini-4-neon-medium");
+        a.owner_actor_id = svc.author().id.clone();
+        let id = a.id;
+        svc.add_agent(chat, ws, a).unwrap();
+        assert_eq!(svc.agent_harness(ws, &agent_in(&svc, ws, id)), Some(ModelProviderKind::Antigravity), "the id names its harness");
+
+        let offer = |name: &str| ligus_core::HostOffer { name: name.into(), kind: ligus_core::OfferKind::Cli, harness: name.into(), wire: String::new() };
+        let mut home = ligus_core::WorkspaceHost::new("h1", ligus_core::HostKind::Worker, "home-server");
+        home.offers = Some(vec![offer("claude-code"), offer("antigravity")]);
+        let run = portable_run("antigravity", "gemini-4-neon-medium", &home).expect("offered");
+        assert_eq!((run.source.as_str(), run.model.as_str()), ("antigravity", "gemini-4-neon-medium"));
+        assert!(ligus_core::agent_run::is_full_spec_id(&ligus_core::agent_run::legacy_id(&run)), "a portable id");
+
+        let mut codex_box = ligus_core::WorkspaceHost::new("h2", ligus_core::HostKind::Worker, "codex-box");
+        codex_box.offers = Some(vec![offer("codex")]);
+        assert!(portable_run("antigravity", "m", &codex_box).is_none(), "not offered there");
+        assert!(portable_run("antigravity", "m", &ligus_core::WorkspaceHost::new("h3", ligus_core::HostKind::Worker, "quiet")).is_none(), "no offers listed");
+        assert!(portable_run("ollama", "m", &home).is_none(), "only a CLI moves this way");
+        // Now that its harness is known, the Mac is judged like any agy host.
+        let here = svc.device_id().to_string();
+        let err = svc.set_agent_host(ws, id, &here).unwrap_err().to_string();
+        assert!(err.contains("can't run @agy"), "{err}");
+    }
+
+    /// agy runs only on a Linux host with bubblewrap: placing it on a host
+    /// whose signed beat says macOS or Landlock-only is refused with why and
+    /// the fix; a host that hasn't said is let through; another harness
+    /// goes anywhere.
+    #[test]
+    fn agy_is_refused_on_a_host_that_cant_run_it() {
+        let (mut svc, ws, chat) = svc4();
+        let presence = crate::HostPresence::new();
+        let now_ms = ligus_core::Timestamp::now().inner().unix_timestamp() as u64 * 1000;
+        // Hosts known only by their signed beats (no record needed to judge).
+        let mut ids = Vec::new();
+        for (os, tier) in [("macos", "seatbelt"), ("linux", "landlock"), ("linux", "bwrap"), ("", "")] {
+            let id = Uuid::new_v4().to_string();
+            if !os.is_empty() {
+                presence.record_status(&id, now_ms, ligus_core::HostStatus { build: "0.6.0".into(), os: os.into(), sandbox: tier.into(), ..Default::default() });
+            }
+            ids.push(id);
+        }
+        svc.set_host_presence(presence);
+        let a = full_agent(&svc, "antigravity", "");
+        let id = a.id;
+        svc.add_agent(chat, ws, a).unwrap();
+        let agent = agent_in(&svc, ws, id);
+        assert_eq!(svc.agent_harness(ws, &agent), Some(ModelProviderKind::Antigravity));
+        let err = svc.set_agent_host(ws, id, &ids[0]).unwrap_err().to_string();
+        assert!(err.contains("can't run @scout") && err.contains("macOS") && err.contains("bubblewrap"), "{err}");
+        let err = svc.set_agent_host(ws, id, &ids[1]).unwrap_err().to_string();
+        assert!(err.contains("can't run @scout") && err.contains("Landlock") && err.contains("AppArmor"), "{err}");
+        let at = |h: &str| {
+            let mut a = agent.clone();
+            a.host_id = h.to_string();
+            svc.placement_fit(ws, &a)
+        };
+        assert!(at(&ids[2]).is_ok(), "Linux with bubblewrap runs it");
+        assert!(matches!(at(&ids[3]), HostFit::Warn { .. }), "not reported: a warning, not a refusal");
+        assert!(at("").is_ok(), "its owner's devices aren't judged here");
+        // Another harness is never judged by its host's OS.
+        let mut b = full_agent(&svc, "codex", "");
+        b.host_id = ids[0].clone();
+        assert!(svc.placement_fit(ws, &b).is_ok());
+        // This device is judged by its own OS and sandbox.
+        let here = svc.device_id().to_string();
+        let (os, tier) = crate::host_offers::platform();
+        let res = svc.set_agent_host(ws, id, &here);
+        assert_eq!(res.is_err(), ligus_core::host_fit::can_host_runtime(ModelProviderKind::Antigravity, &os, &tier).is_unsupported(), "{os}/{tier}: {res:?}");
     }
 
     /// "Run here this time" on rules 4 signs a one-turn delegation; on rules

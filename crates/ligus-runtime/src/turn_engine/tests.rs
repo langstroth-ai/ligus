@@ -423,6 +423,41 @@ async fn the_stop_signal_cancels_a_running_turn() {
     assert_eq!(*w.host.phases.lock().unwrap(), vec![Phase::Completed]);
 }
 
+/// A host that drops the turn's future mid-stream (its Stop `select!`, its
+/// whole-turn timeout) still gets the reply completed and a terminal phase:
+/// Canceled when the turn was stopped, Failed when it was just dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_dropped_mid_stream_completes_its_reply() {
+    use ligus_core::outcome::ReplyStatus;
+    let (endpoint, _model) = spawn_model(vec![vec![HANG.to_string()]]).await;
+    let reply_of = |w: &World| load(w).messages.into_iter().find(|m| matches!(m.role, ligus_core::MessageRole::Assistant | ligus_core::MessageRole::Agent)).expect("the placeholder was begun");
+
+    // Stopped: the host's select wins against the turn.
+    let w = world(Vec::new());
+    let stop = StopSignal::new();
+    let mut i = input(&w, runtime(&endpoint), false, Arc::new(Recording::default()));
+    i.stop = Some(stop.clone());
+    tokio::select! {
+        biased;
+        _ = async { tokio::time::sleep(Duration::from_millis(1500)).await; stop.stop(); } => {}
+        _ = run(&w.host, i) => panic!("the turn hangs"),
+    }
+    let reply = reply_of(&w);
+    assert!(!reply.is_streaming, "{reply:?}");
+    assert_eq!(reply.outcome.as_ref().map(|o| o.status), Some(ReplyStatus::Canceled), "{reply:?}");
+    assert_eq!(*w.host.phases.lock().unwrap(), vec![Phase::Completed]);
+
+    // Dropped by a timeout: failed, with an error phase.
+    let w = world(Vec::new());
+    let i = input(&w, runtime(&endpoint), false, Arc::new(Recording::default()));
+    assert!(tokio::time::timeout(Duration::from_millis(1500), run(&w.host, i)).await.is_err(), "the turn hangs");
+    let reply = reply_of(&w);
+    assert!(!reply.is_streaming, "{reply:?}");
+    assert_eq!(reply.outcome.as_ref().map(|o| o.status), Some(ReplyStatus::Failed), "{reply:?}");
+    assert!(reply.body.contains(ABANDONED), "{reply:?}");
+    assert_eq!(*w.host.phases.lock().unwrap(), vec![Phase::Error]);
+}
+
 /// A Stop pressed before the turn waits on it (here: during the repo gate)
 /// is not lost: the turn never asks the model, and its placeholder is
 /// completed empty.
@@ -823,6 +858,7 @@ fn handoff_to(w: &World, to: Uuid, notes: &str) -> ligus_core::flow::HandoffCard
         via: "directive".into(),
         parcel: Some(ligus_core::flow::ContextParcel { key_files: vec!["README.md".into()], notes: notes.into(), ..Default::default() }),
         at_ms: ligus_core::flow::now_ms() - 1_000,
+        fan_out: None,
     }
 }
 
@@ -931,4 +967,19 @@ async fn a_change_touching_someone_elses_working_note_is_flagged() {
     let note = s.messages.iter().find(|m| m.body.starts_with("Touches hello.txt")).expect("a plain chat line");
     assert_eq!(note.body, "Touches hello.txt, which Ana is working on.");
     assert!(!note.body.chars().any(|c| (c as u32) > 0x2000 && !"—’".contains(c)), "no emoji: {}", note.body);
+}
+
+/// The empty-reply notice points a desktop at its own Settings, and a box's
+/// reader at the box (by name when the workspace lists it).
+#[test]
+fn the_empty_reply_notice_names_where_the_runtime_ran() {
+    let w = world(vec![]);
+    let mut svc = w.host.inner.svc.lock().unwrap();
+    assert!(empty_notice(&svc, w.ws, "@coder", false).contains("(Settings, Models, Test)"));
+    let generic = empty_notice(&svc, w.ws, "@coder", true);
+    assert!(generic.contains("check that runtime on the host that ran it.") && !generic.contains("Settings"), "{generic}");
+    let me = svc.device_id().to_string();
+    svc.register_host(w.ws, ligus_core::WorkspaceHost::new(me, ligus_core::HostKind::Worker, "lab-box")).unwrap();
+    let named = empty_notice(&svc, w.ws, "@coder", true);
+    assert!(named.starts_with("[error] @coder returned an empty reply.") && named.ends_with("check that runtime on lab-box."), "{named}");
 }

@@ -10,6 +10,7 @@
 //! (hand-off notes, working notes, the full-queue note, the turn's tag) is
 //! added here on every host ([`prime`]).
 
+pub mod access;
 pub mod ligus;
 pub mod mcp;
 pub mod prime;
@@ -325,6 +326,12 @@ pub trait TurnHost: Sync {
     fn tools_selected(&self, _per_server: &[(String, u32, u32)]) {}
     fn progress(&self, _progress: &crate::patch_leaving::ProgressTracker) {}
     fn egress_denials(&self, _denied: &[crate::egress::HostPort]) {}
+    /// This host applies access grants from people using its agents who
+    /// aren't its own person (agent access requests): the desktop's
+    /// Settings → Guards switch, `LIGUS_ACCESS_GRANTS=accept` headless.
+    fn accept_access_grants(&self) -> bool {
+        crate::chat_service::accept_from_others_env()
+    }
     fn usage_error(&self, _provider: ModelProviderKind, _message: &str) {}
     /// An agent turn passed agent access and is about to run (`agent`: the
     /// responder's name). A host may tell the owner when someone else uses
@@ -396,6 +403,24 @@ pub fn turn_timeout() -> Duration {
 pub const TURN_FENCED: &str = "another device answered this turn first";
 
 /// Whether this device's placeholder `mid` was fenced by the dispatcher.
+/// A model name that asks a gateway or router to pick (`auto`,
+/// `openrouter/auto`), so the name says nothing about what answered.
+fn is_router_model(model: &str) -> bool {
+    // The last path segment is the gateways' `auto` (setup::agent::AUTO_MODEL).
+    model.trim().rsplit('/').next().is_some_and(|last| last.eq_ignore_ascii_case("auto"))
+}
+
+#[cfg(test)]
+#[test]
+fn router_models_are_auto_names() {
+    for m in ["auto", " Auto ", "openrouter/auto"] {
+        assert!(is_router_model(m), "{m}");
+    }
+    for m in ["gpt-oss:20b", "autocoder", "auto-v2", ""] {
+        assert!(!is_router_model(m), "{m}");
+    }
+}
+
 fn placeholder_fenced(svc: &ChatService, chat_id: Uuid, mid: Uuid) -> bool {
     svc.load(chat_id).ok().flatten().is_some_and(|s| s.messages.iter().any(|m| m.id == mid && m.superseded))
 }
@@ -407,9 +432,15 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     let trigger = input.reply_to.and_then(|id| input.session.messages.iter().find(|m| m.id == id).cloned());
     let decision = trigger.as_ref().and_then(|t| input.session.flow.route_decisions.get(&t.id).cloned());
     let seen = Seen::default();
+    // The turn's stop signal, shared with the guard: it names the reply
+    // placeholder once one is begun, and says whether a Stop dropped it.
+    let mut input = input;
+    let abandoned = Abandoned { host, chat_id, workspace_id, stop: input.stop.get_or_insert_with(StopSignal::new).clone(), armed: true };
     // On the heap: the turn's future is large, and a host may poll it on a
     // small stack (a current-thread runtime's thread).
     let result = Box::pin(run_turn(host, input, &seen)).await;
+    // Every way `run_turn` returns has completed its placeholder.
+    abandoned.disarm();
     if host.tags_turns() {
         let (message_id, error, proposals) = match &result {
             Ok(o) => (Some(o.message_id), None, o.proposal.into_iter().collect()),
@@ -441,11 +472,79 @@ pub async fn run<H: TurnHost>(host: &H, input: TurnInput) -> Result<TurnOutcome,
     result
 }
 
+/// The reply text of a turn dropped before it finished (not stopped).
+pub const ABANDONED: &str = "the turn was abandoned before it finished (it timed out or crashed)";
+
+/// Completes a begun reply placeholder when the turn's future is dropped
+/// before one of its terminal arms ran (a host's Stop `select!`, its
+/// whole-turn timeout, a panic), so the reply never stays "generating" and
+/// the UI hears the turn end. Canceled when the turn was stopped, else
+/// Failed. Disarmed once `run_turn` returns.
+struct Abandoned<'a, H: TurnHost> {
+    host: &'a H,
+    chat_id: Uuid,
+    workspace_id: Uuid,
+    stop: StopSignal,
+    armed: bool,
+}
+
+impl<H: TurnHost> Abandoned<'_, H> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl<H: TurnHost> Drop for Abandoned<'_, H> {
+    fn drop(&mut self) {
+        let Some(mid) = self.stop.message_id().filter(|_| self.armed) else { return };
+        let stopped = self.stop.is_stopped();
+        let mut svc = locked(self.host);
+        let streaming = svc.load_in(self.workspace_id, self.chat_id).ok().flatten().is_some_and(|c| c.messages.iter().any(|m| m.id == mid && m.is_streaming));
+        if !streaming {
+            return;
+        }
+        tracing::warn!(target: "dispatch", message = %mid, stopped, "turn dropped before it finished; completing its reply");
+        let (body, status) = if stopped {
+            (String::new(), ligus_core::outcome::ReplyStatus::Canceled)
+        } else {
+            (format!("[error] {ABANDONED}"), ligus_core::outcome::ReplyStatus::Failed)
+        };
+        let _ = svc.complete_assistant_message_as(self.chat_id, self.workspace_id, mid, body, status);
+        drop(svc);
+        self.host.changed();
+        if stopped {
+            self.host.phase(mid, Phase::Completed, "");
+        } else {
+            self.host.phase(mid, Phase::Error, ABANDONED);
+        }
+    }
+}
+
 /// What the engine saw of a turn, for its tag.
 #[derive(Default)]
 struct Seen {
     primed: Mutex<prime::Primed>,
     activity: Mutex<prime::TurnActivity>,
+}
+
+/// The history a fan-out worker's turn starts from: the person's request the
+/// coordinator split, and a line saying this is one part of it. Its task
+/// itself comes with its hand-off card ([`prime`]). `None`: not a worker.
+pub fn fan_out_scope(session: &ligus_core::ChatSession, agent: Uuid, trigger: Option<Uuid>) -> Option<Vec<ChatTurn>> {
+    let card = ligus_core::flow::fan_out::pending_task(session, agent)?;
+    // Only the worker's own turn, the one answering its coordinator's
+    // message; any other turn of this agent keeps its usual history.
+    let anchor = card.message_id.filter(|a| Some(*a) == trigger)?;
+    let ask = crate::effects::trigger_of(session, Some(anchor)).and_then(|id| session.messages.iter().find(|m| m.id == id));
+    let mut body = String::new();
+    if let Some(a) = ask {
+        body.push_str(&format!("{}: {}\n\n", a.author, a.body.trim()));
+    }
+    body.push_str(&format!(
+        "{} split this request between several agents and gave you one part. Do only your part; your reply goes back to {} with the others'.",
+        card.from_name, card.from_name
+    ));
+    Some(vec![ChatTurn::user(body)])
 }
 
 async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Result<TurnOutcome, TurnError> {
@@ -520,6 +619,11 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
         None => None,
     };
     let agent_use = agent_use.map(|(a, u, _)| (a, u));
+    // A fan-out worker sees only what the person asked and its own task
+    // while it works, not the whole chat; its reply joins the chat after.
+    if let Some(scoped) = responder.agent_id.and_then(|a| fan_out_scope(&session, a, reply_to)) {
+        turns = scoped;
+    }
     // Prime the turn (every host): the hand-off notes waiting for this
     // responder, the working notes, the full-review-queue note, and the
     // directive guidance for them.
@@ -539,6 +643,44 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     let restricted = !envelope.egress.is_open();
     let cli = rt.provider.is_cli_agent();
     let anthropic_loop = tools_allowed && rt.provider == ModelProviderKind::Anthropic && rt.api_key.is_some();
+
+    // Access the person gave this turn, only under an open, untightened
+    // envelope (dearth mode and a lockdown win):
+    // - links they sent in the message that started it: exactly those
+    //   hosts, public addresses only, for this turn (`egress::linked_hosts`;
+    //   never links in agent output or anyone else's messages);
+    // - this device's GitHub login, when the host opted in and the people
+    //   behind the turn qualify (`ChatService::trigger_may_use_github_login`).
+    let widenable = envelope.egress.is_open() && !envelope.is_tightened();
+    let box_host = matches!(policy.host, crate::executor::HostKind::Worker | crate::executor::HostKind::Serve);
+    policy.github_login = policy.github_login
+        && widenable
+        && reply_to.is_some_and(|t| locked(host).trigger_may_use_github_login(workspace_id, chat_id, t, box_host));
+    if !widenable {
+        policy.linked_hosts.clear();
+    } else if let Some(trigger) = reply_to.filter(|_| policy.linked_hosts.is_empty()) {
+        let body = session.messages.iter().find(|m| m.id == trigger).map(|m| m.body.clone()).unwrap_or_default();
+        let linked = locked(host).person_linked_hosts(workspace_id, chat_id, trigger, &body);
+        // Said only when something in the turn can fetch.
+        let can_fetch = cli || (tools_allowed && tools.run_command && shell_allowed);
+        if !linked.is_empty() && can_fetch {
+            if let Err(e) = locked(host).post_system_note(chat_id, workspace_id, crate::egress::linked_note(&linked)) {
+                tracing::warn!(target: "dispatch", "couldn't note the linked hosts: {e}");
+            }
+            host.changed();
+        }
+        policy.linked_hosts = linked;
+    }
+
+    // Access cards (agent access requests): a CLI agent's turn under an
+    // open, untightened envelope can be granted hosts while it runs. Its
+    // chat grants in force start it off (this agent, on this host, every
+    // person behind the turn the grantor).
+    let turn_access = if cli && widenable && tools_allowed && host.ligus().is_some() {
+        Some(access::begin(host, &mut policy, &session, workspace_id, chat_id, reply_to, &responder, shell_allowed))
+    } else {
+        None
+    };
 
     // MCP tools: the Anthropic loop, and HTTP runtimes that run the tool
     // loop. Injection markers in their results lock the chat down after.
@@ -617,6 +759,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     if placeholder_fenced(&locked(host), chat_id, mid) {
         let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
         host.changed();
+        host.phase(mid, Phase::Completed, "");
         return Err(fail(TURN_FENCED.into()));
     }
 
@@ -705,6 +848,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
             message_id: mid,
             worktree: worktree.as_ref().map(|w| w.path.clone()),
             timeout,
+            access: turn_access,
         },
     );
     let mut guidance = host.directive_guidance();
@@ -820,6 +964,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     let denials = policy.denials.clone();
     let scope = iface.scope();
     let turn_notes = scope.notes.clone();
+    let served_model = scope.served_model.clone();
     let meter = scope.spend.clone();
     let stream = async {
         if anthropic_loop {
@@ -862,6 +1007,12 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
             Err(_) => Err(ProviderError::Subprocess(host.timeout_text(timeout.as_secs()))),
         },
     };
+    // A router model (`auto`): the reply shows the model that answered.
+    if let Some(m) = served_model.lock().ok().and_then(|mut m| m.take()) {
+        if is_router_model(&rt.effective_model()) && !is_router_model(&m) {
+            locked(host).note_reply_model(mid, &m);
+        }
+    }
     host.egress_denials(&denials.lock().map(|d| d.clone()).unwrap_or_default());
     // The turn's estimated cost, counted against the agent's daily cap
     // (`None`: the runtime reported no usage; counted in turns only).
@@ -895,7 +1046,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
                 && full.trim().is_empty()
                 && captured.is_none()
                 && effects.as_ref().is_none_or(|m| m.is_empty());
-            let full = if empty { crate::empty_reply_notice(&responder.effect_author) } else { full };
+            let full = if empty { empty_notice(&locked(host), workspace_id, &responder.effect_author, box_host) } else { full };
             let body = {
                 let mut s = locked(host);
                 host.finalize(
@@ -1001,6 +1152,20 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
             Err(fail(shown))
         }
     }
+}
+
+/// [`crate::empty_reply_notice`] as this host says it. A box's reader is on
+/// another device, where Settings > Models > Test checks their own runtime,
+/// not this one: the notice names the box when the workspace knows it.
+fn empty_notice(svc: &ChatService, workspace_id: Uuid, author: &str, box_host: bool) -> String {
+    let notice = crate::empty_reply_notice(author);
+    if !box_host {
+        return notice;
+    }
+    let me = svc.device_id().to_string();
+    let label = svc.list_hosts(workspace_id).ok().and_then(|h| h.into_iter().find(|h| h.id == me)).map(|h| h.label).filter(|l| !l.trim().is_empty());
+    let place = label.map_or_else(|| "on the host that ran it".to_string(), |l| format!("on {}", l.trim()));
+    notice.replace("(Settings, Models, Test)", &place)
 }
 
 /// Lock the chat down for every infection signal the turn showed.

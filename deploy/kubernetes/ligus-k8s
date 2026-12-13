@@ -28,8 +28,8 @@ AC_TOOL=ligus-k8s
 # The relay chart the ligus chart depends on (optional dependency, but Helm
 # needs it present to render). Same pin as .github/workflows/kind-e2e.yml.
 RELAY_REPO_URL=${LIGUS_RELAY_REPO_URL:-https://github.com/langstroth-ai/langstroth-relay.git}
-RELAY_REF=${LIGUS_RELAY_REF:-be28f5dff482284cb5ec641f4f690042437d01e1}
-RELAY_CHART_VERSION=0.5.0
+RELAY_REF=${LIGUS_RELAY_REF:-9ee35abc5e990c9dfa7bd36dba89a61525a9b65a}
+RELAY_CHART_VERSION=0.6.0
 MANAGED_LABEL=ligus.ai/managed-by
 MANAGED_VALUE=ligus-k8s
 RELEASE_LABEL=ligus.ai/release
@@ -97,7 +97,7 @@ FLAGS
   --image REPO:TAG         the Ligus image for the Landlock probe (ligus doctor --turn-test in a
                            restricted pod); without it that probe is skipped. Also accepted:
                            --image-repository R [--image-tag T | --image-digest sha256:...]
-                           (tag default 0.5.0 when only a repository is given)
+                           (tag default 0.8.2 when only a repository is given)
   --probe-image REF        the image for the probe pods, with httpd and wget (default busybox:1.37)
   --storage-class NAME     check this StorageClass instead of the default one
 EOF
@@ -188,7 +188,7 @@ FLAGS
                            --image-digest sha256:... (a digest overrides the tag)
   --relay-image-repository R, --relay-image-tag T
                            trial: the in-release relay's image (default
-                           ghcr.io/langstroth-ai/langstroth-relay:0.5.0)
+                           ghcr.io/langstroth-ai/langstroth-relay:0.6.0)
   --relay-url URL          team-external-relay: the relay, https:// only (required there)
   --relay-namespace NS     team-in-cluster-relay: where the relay runs (default langstroth-relay)
   --workspace-secret NAME  the workspace Secret (default <release>-workspace)
@@ -663,7 +663,7 @@ EOF
   # Landlock: run ligus doctor in a restricted pod, as the chart's init container does.
   local img=""
   if [ -n "$IMG_REPO" ]; then
-    img=$IMG_REPO; [ -n "$IMG_DIGEST" ] && img="$img@$IMG_DIGEST" || img="$img:${IMG_TAG:-0.5.0}"
+    img=$IMG_REPO; [ -n "$IMG_DIGEST" ] && img="$img@$IMG_DIGEST" || img="$img:${IMG_TAG:-0.8.2}"
   fi
   if [ -z "$img" ]; then
     ac_check sandbox.landlock.probe skip "no Ligus image given, so the Landlock probe did not run" "rerun with --probe --image <repository:tag> (the image you will install)"

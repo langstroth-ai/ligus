@@ -19,7 +19,14 @@ pub mod tools;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod access_tests;
+#[cfg(test)]
+mod connect_tests;
 
+pub use server::access;
+pub use server::access::TurnAccess;
+pub use server::connect;
 pub use server::{Budgets, CascadeBudgets, HostAsker, InProcessTools, LigusHost, LigusMcp, Outcome, SelfReport, ToolResult, TurnHandle, TurnSpec, WithLigus};
 
 impl TurnHandle {

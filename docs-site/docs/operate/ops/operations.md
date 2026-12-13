@@ -14,7 +14,7 @@ upgrades. For problems by symptom, see [Troubleshooting](../../ligus/help/troubl
 | `ligus serve` relay link | `ligus remote status` (server's env) | `serve: connected for …` |
 | `ligus serve` sync | the dashboard's built-in Ligus section (relay and push status, turns) | |
 | `ligus worker` | with `--health-listen ADDR` (or `LIGUS_WORKER_HEALTH_LISTEN`): `curl -s http://ADDR/v1/ready`; otherwise its host shows **online** in `ligus hosts`, `ligus queue` or the desktop's **People** > **Boxes** | `/v1/health` and `/v1/ready` answer 200 |
-| Desktop | the sync item in the status bar | **Live**, with the lock (encrypted) |
+| Desktop | **Settings → Team sync** (the status bar at the foot of the window shows sync only when it isn't live) | **Live**, with the lock (encrypted) |
 
 A host counts as online while it beats on the relay's presence channel
 (about every 30 s; offline after about 90 s without a beat). `ligus queue`

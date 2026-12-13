@@ -16,6 +16,7 @@ import type { AppSettingsDto } from "@/bindings/AppSettingsDto";
 import type { WorkspaceAgentDto } from "@/bindings/WorkspaceAgentDto";
 import type { SkillDto } from "@/bindings/SkillDto";
 import type { McpServerDto } from "@/bindings/McpServerDto";
+import type { DetectedMcpDto } from "@/bindings/DetectedMcpDto";
 import type { ProposalDto } from "@/bindings/ProposalDto";
 import type { ArchivedProposalDto } from "@/bindings/ArchivedProposalDto";
 import type { ProposalSetDto } from "@/bindings/ProposalSetDto";
@@ -39,6 +40,7 @@ export type { AppSettingsDto } from "@/bindings/AppSettingsDto";
 export type { WorkspaceAgentDto } from "@/bindings/WorkspaceAgentDto";
 export type { SkillDto } from "@/bindings/SkillDto";
 export type { McpServerDto } from "@/bindings/McpServerDto";
+export type { DetectedMcpDto } from "@/bindings/DetectedMcpDto";
 export type { ProposalDto } from "@/bindings/ProposalDto";
 export type { ApplyRequestDto } from "@/bindings/ApplyRequestDto";
 export type { ImplementPreviewDto } from "@/bindings/ImplementPreviewDto";
@@ -178,8 +180,8 @@ export const linkRequestStatus = () => invoke<LinkFlowDto>("link_request_status"
 /// Post this desktop's link request to the approval address the other
 /// device shows, or to the one behind the short code it shows (`K7Q-4MX`),
 /// typed for `relay` (the community relay when left out).
-export const linkRequestStart = (address: string, relay?: string) =>
-  relay ? invoke<LinkFlowDto>("link_request_start", { address, relay }) : invoke<LinkFlowDto>("link_request_start", { address });
+export const linkRequestStart = (address: string, relay?: string, name?: string) =>
+  invoke<LinkFlowDto>("link_request_start", { address, ...(relay ? { relay } : {}), ...(name?.trim() ? { name: name.trim() } : {}) });
 
 /// My devices > Add a computer: "Link a device: code K7Q-4MX"
 /// (`app/src/link_code_ui.rs`). `state`: idle, posting, live, used (the
@@ -1339,6 +1341,9 @@ export const removeSkill = (sessionId: string, skillId: string) =>
   invoke<void>("remove_skill", { sessionId, skillId });
 
 export const listMcpServers = () => invoke<McpServerDto[]>("list_mcp_servers");
+/// MCP servers other tools on this device set up (Claude Code, Cursor, …),
+/// for "Found on this device". Names only: never an env or header value.
+export const detectMcpServers = () => invoke<DetectedMcpDto[]>("detect_mcp_servers");
 /// List an enabled server's tools now; returns the ones that run shell
 /// commands (such a server is offered only to turns that have the shell).
 export const inspectMcpServer = (serverId: string) => invoke<string[]>("inspect_mcp_server", { serverId });
@@ -1454,8 +1459,14 @@ export interface MyDeviceDto {
   note?: string;
   /** Approved here but it never wrote anything: offered as Remove. */
   neverWritten?: boolean;
+  /** It receives the workspace key without quantum protection (it runs an older Ligus). */
+  classicalKeys?: boolean;
   /** Pending (approved, nothing written), Active, Idle (no signature or beat for 30 days) or Revoked. */
   state?: DeviceState;
+  /** Active here, already revoked in these other workspaces: a revocation to finish. */
+  revokedIn?: string[];
+  /** Revoked here, still active in these other workspaces: a revocation to finish. */
+  activeIn?: string[];
 }
 export type DeviceState = "pending" | "active" | "idle" | "revoked";
 export interface DeviceRequestDto {
@@ -1473,6 +1484,40 @@ export const inspectDeviceCode = (code: string) => invoke<DeviceCodeDto>("inspec
 export const approveDevice = (code: string, retireMember: boolean) =>
   invoke<ApproveDeviceDto>("approve_device", { code, retireMember });
 export const listMyDevices = () => invoke<MyDeviceDto[]>("list_my_devices");
+/** One workspace on the Revoke everywhere sheet: `active` (to revoke) or `revoked` (already). */
+export interface RevokeRowDto {
+  workspaceId: string;
+  name: string;
+  state: "active" | "revoked";
+}
+export interface RevokePlanDto {
+  deviceId: string;
+  rows: RevokeRowDto[];
+}
+/** One step: `revoked` (and on the relay), `waiting` (written here, not on the relay yet), `alreadyRevoked`, or `failed` (nothing written). */
+export interface RevokeStepDto {
+  workspaceId: string;
+  state: "revoked" | "waiting" | "alreadyRevoked" | "failed";
+  message: string | null;
+}
+/// Every workspace on this computer where the device is one of yours.
+export const revokeEverywherePlan = (deviceId: string) => invoke<RevokePlanDto>("revoke_everywhere_plan", { deviceId });
+/// Revoke it in one workspace (`index` of `total`, for the passkey sheet), then push.
+export const revokeDeviceInWorkspace = (deviceId: string, workspaceId: string, index: number, total: number) =>
+  invoke<RevokeStepDto>("revoke_device_in_workspace", { deviceId, workspaceId, index, total });
+/// Send a `waiting` workspace's revocation to its relay again.
+export const revokeRetrySync = (workspaceId: string) => invoke<RevokeStepDto>("revoke_retry_sync", { workspaceId });
+/** "Show my device names here" in the workspace the view shows. */
+export interface DeviceNamesDto {
+  shown: boolean;
+  choice: boolean | null;
+  alone: boolean;
+  local: boolean;
+}
+export const deviceNamesStatus = () => invoke<DeviceNamesDto>("device_names_status", { workspaceId: shownWorkspace() });
+/// `on`: your choice; `null`: back to the default (on while you're alone here).
+export const setDeviceNamesShown = (on: boolean | null) =>
+  invoke<DeviceNamesDto>("set_device_names_shown", { workspaceId: shownWorkspace(), on });
 /// Rename one of your devices: a synced name every member sees; empty clears it.
 export const renameDevice = (deviceId: string, label: string) => invoke<void>("rename_device", { deviceId, label });
 
@@ -2177,6 +2222,32 @@ export type AskEffectDto = {
   standing: boolean;
   /// Too large to review on a card: Deny only.
   tooLarge: boolean;
+  /// An access card's grant, in Ligus's words (never the agent's).
+  access?: AccessViewDto | null;
+};
+
+/// One thing an access card grants, as Ligus words it.
+export type AccessItemDto = {
+  kind: "host" | "preset" | "web" | "github" | "mcp" | "shell" | "path" | string;
+  /// "Reach www.amazon.com (site: amazon.com)".
+  line: string;
+  /// A host (punycode) and its registrable domain, which the card emphasizes.
+  host?: string | null;
+  site?: string | null;
+  /// The agent found the host itself; the person didn't link it.
+  agentFound: boolean;
+  risks?: string[];
+};
+
+/// What an access card grants.
+export type AccessViewDto = {
+  items: AccessItemDto[];
+  /// "This chat: @coder's turns you start here, on Ana's mbp, for 7 days".
+  chatScope: string;
+  chatDays: number;
+  /// The viewer is an Admin or Owner: the card links to Settings, where
+  /// workspace-wide access is set (never on the card itself).
+  workspaceLink?: boolean;
 };
 
 export type AskOriginDto = { via: "subagent" | "chat" | "outside" | string; label: string; chatId?: string | null; runtime: string };
@@ -2191,7 +2262,7 @@ export type AskDto = {
   /// The asking turn (its reply message): the card sits there.
   turnId?: string | null;
   agentName: string;
-  kind: "question" | "permission" | "secret";
+  kind: "question" | "permission" | "secret" | "access";
   /// 2 for a card with the 0.4 rules, 0 for an older ligus_ask_human one.
   v: number;
   /// The agent's words, cleaned, plain text (never Markdown).
@@ -2217,7 +2288,43 @@ export type AskDto = {
   /// Posted by someone other than the agent or its host: theirs, never a grant.
   postedBy?: string | null;
   atMs: number;
+  /// An access card that was allowed: for this turn or this chat.
+  granted?: "turn" | "chat" | null;
+  /// Who revoked an access grant, and when.
+  revokedBy?: AskVoteDto | null;
 };
+
+/// One access grant (Settings → Guards → Access you've given agents).
+export type AccessGrantDto = {
+  workspaceId: string;
+  chatId: string;
+  chatTitle: string;
+  grantId: string;
+  agentName: string;
+  scope: "turn" | "chat";
+  items: string[];
+  grantorId: string;
+  grantorName: string;
+  hostDeviceId: string;
+  givenAtMs: number;
+  expiresAtMs: number;
+  inForce: boolean;
+  ended?: string | null;
+  /// This device applies it (it runs the agent).
+  heldHere: boolean;
+  /// You allowed it.
+  mine: boolean;
+};
+
+/// Access-card grants you gave, and the ones this device applies.
+export const listAccessGrants = (workspaceId?: string | null) => invoke<AccessGrantDto[]>("list_access_grants", { workspaceId: workspaceId ?? null });
+/// Take back a grant you gave, everywhere (a signed answer).
+export const revokeAccessGrant = (sessionId: string, grantId: string) => invoke<void>("revoke_access_grant", { sessionId, grantId });
+/// Stop applying a grant on this device (writes nothing).
+export const dropAccessGrant = (workspaceId: string, grantId: string) => invoke<void>("drop_access_grant", { workspaceId, grantId });
+/// "Accept access grants from people using my agents" (this device only).
+export const getAcceptAccessGrants = () => invoke<boolean>("get_accept_access_grants");
+export const setAcceptAccessGrants = (enabled: boolean) => invoke<void>("set_accept_access_grants", { enabled });
 
 /// The agents' questions in a chat, newest first.
 export const listAsks = (sessionId: string) => invoke<AskDto[]>("list_asks", { sessionId });
@@ -2456,6 +2563,12 @@ export const getWorkspaceCliUserConfig = () => invoke<boolean>("get_workspace_cl
 /// Opt the active workspace's CLI agents into (or out of) the user's own
 /// CLI setup on this device. Off by default.
 export const setWorkspaceCliUserConfig = (enabled: boolean) => invoke<void>("set_workspace_cli_user_config", { workspaceId: shownWorkspace(), enabled });
+
+/// "Let agents use my GitHub login on this device" (Settings → Code hosts)
+/// and which login it would use; never the token.
+export type GithubLoginForAgents = { enabled: boolean; source: string | null; detail: string };
+export const getGithubLoginForAgents = () => invoke<GithubLoginForAgents>("get_github_login_for_agents");
+export const setGithubLoginForAgents = (enabled: boolean) => invoke<void>("set_github_login_for_agents", { enabled });
 
 /// Turn presets on for the active workspace on this device (`[]` = off).
 export const setWorkspaceEgressPresets = (presets: string[]) =>
@@ -2722,6 +2835,12 @@ export type SecurityStatusDto = {
   isOwner?: boolean;
   /** Rules 3's readiness list: devices whose certificate would stop counting. */
   rules3Gaps?: string[];
+  /** This account is an Admin or Owner here. */
+  isAdmin?: boolean;
+  /** The workspace requires quantum-safe key delivery. */
+  pqRequired?: boolean;
+  /** Devices that still receive the workspace key without quantum protection. */
+  pqGaps?: string[];
 };
 /** What the "Confirm with passkey" sheet shows while a ceremony runs. `via`:
  * `browser` (the hand-off page is open), `native` (the system passkey dialog
@@ -2739,6 +2858,8 @@ export const passkeyRegister = (label: string) => invoke<void>("passkey_register
 export const recoveryKeyCreate = () => invoke<string>("recovery_key_create");
 export const passkeyRemove = (credentialId: string) => invoke<void>("passkey_remove", { workspaceId: shownWorkspace(), credentialId });
 export const workspaceRulesSet = (version: number) => invoke<void>("workspace_rules_set", { workspaceId: shownWorkspace(), version });
+/** Require (or stop requiring) quantum-safe key delivery; turning it on rotates the key. Returns the devices the new key reached. */
+export const quantumSafeDeliverySet = (on: boolean) => invoke<number>("quantum_safe_delivery_set", { workspaceId: shownWorkspace(), on });
 // ── Workspace rules (rules 4: workspace model v3, 15.2; rules 5: 0.6; app/src/rules4_ui.rs) ─────
 
 export type DeviceBuildDto = { name: string; person: string; build: string | null };
@@ -2761,6 +2882,8 @@ export type Rules4StatusDto = {
   readiness: string[];
   oldDevices: DeviceBuildDto[];
   unknownDevices: DeviceBuildDto[];
+  /** What goes read-only, for one sentence ("lt on Mac", "2 of Ben's devices"): never another person's device name. */
+  readOnly?: string[];
   endpointRuntimes: EndpointRuntimeDto[];
   /** Rules 4: agents a person here may pin to what their runtime runs. */
   pins: PinOfferDto[];
@@ -3071,7 +3194,9 @@ export type SetupFlowDef = {
   minRole: string | null;
   personSteps: boolean;
 };
-export type SetupChoice = { value: string; label: string; hint?: string; disabled?: boolean };
+/// `fix`: a disabled choice a picker keeps shown, dimmed with its hint
+/// (where the harness can't run at all), and what to do instead.
+export type SetupChoice = { value: string; label: string; hint?: string; disabled?: boolean; fix?: string };
 export type SetupField = {
   id: string;
   label: string;
@@ -3116,7 +3241,9 @@ export const setupFlows = () => invoke<SetupFlowDef[]>("setup_flows");
 export const setupStatus = () => invoke<SetupStatus[]>("setup_status");
 
 // ── Set up Ligus: the checklist every surface shows (`ligus.setup.v1`) ──────
-export type SetupRowId = "you" | "passkey" | "device" | "sandbox" | "devices" | "phone" | "box" | "agents" | "workspace" | "cleanup";
+/// "home" shows only when this device's relay or base branch differs from the
+/// workspace home an Admin published.
+export type SetupRowId = "you" | "passkey" | "device" | "sandbox" | "devices" | "phone" | "box" | "agents" | "workspace" | "home" | "cleanup";
 /// done ✓, notSetUp ○ (grey: never chosen), attention • (amber). Never red.
 export type SetupRowState = "done" | "notSetUp" | "attention";
 export interface SetupRowAction {

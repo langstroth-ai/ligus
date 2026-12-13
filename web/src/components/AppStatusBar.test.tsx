@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { AppStatusBar, workingCount } from "./AppStatusBar";
+import { AppStatusBar, statusBarRoutineBreak, workingCount } from "./AppStatusBar";
 import { blockingBanner } from "@/lib/banners";
 import { liveTurns } from "@/state/liveTurns";
 import { _resetToasts, toast } from "@/components/Toast";
@@ -50,14 +50,28 @@ describe("AppStatusBar", () => {
   it("shows sync, encryption, work in progress and queued work, quietly", async () => {
     liveTurns.onStream({ sessionId: "c1", messageId: "m1", phase: "delta", text: "" });
     const p = mount();
-    const bar = screen.getByRole("contentinfo", { name: "Status" });
-    expect(await screen.findByText("Live · room apiary")).toBeInTheDocument();
+    expect(await screen.findByText("Live")).toBeInTheDocument();
+    const bar = await screen.findByRole("contentinfo", { name: "Status" });
     expect(screen.getByText("1 agent working")).toBeInTheDocument();
     expect(bar.querySelector('[role="alert"]')).toBeNull();
     await userEvent.click(await screen.findByText("1 queued"));
     expect(p.onOpenReview).toHaveBeenCalled();
-    await userEvent.click(screen.getByText("Live · room apiary"));
+    await userEvent.click(screen.getByText("Live"));
     expect(p.onOpenSettings).toHaveBeenCalledWith("team-sync");
+  });
+
+  it("steps aside while everything is routine", () => {
+    const fine = { syncColor: "success", syncLabel: "Live", errors: 0, update: false, queued: 0, guarded: false, inbox: false };
+    expect(statusBarRoutineBreak(fine)).toBe(false);
+    expect(statusBarRoutineBreak({ ...fine, syncColor: null, syncLabel: "Local only" })).toBe(false);
+    expect(statusBarRoutineBreak({ ...fine, syncColor: null, syncLabel: "Offline · not syncing" })).toBe(true);
+    expect(statusBarRoutineBreak({ ...fine, syncColor: "warn" })).toBe(true);
+    expect(statusBarRoutineBreak({ ...fine, errors: 1 })).toBe(true);
+    expect(statusBarRoutineBreak({ ...fine, update: true })).toBe(true);
+    expect(statusBarRoutineBreak({ ...fine, queued: 2 })).toBe(true);
+    expect(statusBarRoutineBreak({ ...fine, guarded: true })).toBe(true);
+    expect(statusBarRoutineBreak({ ...fine, inbox: true })).toBe(true);
+    expect(statusBarRoutineBreak({ ...fine, tip: true })).toBe(true);
   });
 
   it("lists unseen errors and the needs-you count only when asked to", async () => {

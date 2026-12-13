@@ -159,10 +159,18 @@ that another host manages.
 out** is on by default in workspaces you own and off elsewhere. With it off,
 others see "unknown", not "not checked out".
 
+<a id="worktree-reuse"></a>
+A turn's isolated worktree is kept for the chat's next turn (up to two per
+chat, at most six per checkout, oldest removed first) with its build output
+and dependency caches, so builds start warm. Its changes and stray files are
+cleared first. This happens on every host,
+workers and `ligus serve` included, and has no setting.
+
 ## A chat's repository
 
-The chip at the top of a chat shows its repository and base branch ("WeFit ·
-main") or "No repository". Click it to pick another workspace repository, or
+The chip at the top of a chat (on a wide window, in the context card beside
+the chat) shows its repository and base branch ("WeFit · main") or "No
+repository". Click it to pick another workspace repository, or
 none. Contributors and above can change it; agents can't.
 
 A new chat branch, `ligus/chat/<chat-id>`, is cut from the chat's base branch

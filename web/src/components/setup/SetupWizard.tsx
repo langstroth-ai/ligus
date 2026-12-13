@@ -29,7 +29,7 @@ import { Button, ErrorState, LoadingState, Switch, fieldStyle } from "@/componen
 import { helpTip } from "@/components/Tooltip";
 import { helpUrl, openDocs, type HelpId } from "@/lib/helpLinks";
 import { IconAlertTriangle, IconCheck, IconInfo } from "@/lib/icons";
-import { openAdmitBox, requestAddPhone } from "@/lib/nav";
+import { openAdmitBox, requestAddPhone, takeSetupPrefill } from "@/lib/nav";
 import { errMsg } from "@/components/Toast";
 
 /// Fields that change other fields' options (the models of a harness).
@@ -44,7 +44,8 @@ export function applies(f: SetupField, inputs: Record<string, string>): boolean 
 
 export function SetupWizard({ flow, workspaceId, onClose }: { flow: SetupFlowId; workspaceId?: string; onClose: () => void }) {
   const qc = useQueryClient();
-  const [inputs, setInputs] = useState<Record<string, string>>({});
+  // A server found on this device opens the wizard with its fields filled.
+  const [inputs, setInputs] = useState<Record<string, string>>(() => takeSetupPrefill(flow));
   // Masked values: a ref, so they are never in React state or a re-render.
   const secrets = useRef<Record<string, string>>({});
   const [secretNonce, setSecretNonce] = useState(0);
@@ -300,6 +301,7 @@ export function FieldView({
                   role="radio"
                   aria-checked={on}
                   disabled={o.disabled}
+                  data-tip={o.disabled && o.fix ? o.fix : undefined}
                   onClick={() => onChange(o.value)}
                   className="ligus-press flex w-full items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left text-[13px] disabled:opacity-50"
                   style={{

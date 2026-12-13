@@ -26,6 +26,9 @@ mod agent_access_tests;
 mod dispatch_outcome_tests;
 pub mod author_gate;
 pub mod box_admission;
+pub mod hybrid_binding;
+#[cfg(test)]
+mod hybrid_channels_tests;
 pub mod builtin_tools;
 pub mod chat_service;
 pub mod checks;
@@ -36,6 +39,7 @@ pub mod context;
 pub mod device_binding;
 pub mod device_enroll;
 pub mod device_lifecycle;
+pub mod device_names;
 pub mod directory_trust;
 pub mod display;
 pub mod dm;
@@ -50,6 +54,7 @@ pub mod forge_secrets;
 pub mod envelope_verifier;
 pub mod event_store;
 pub mod executor;
+pub mod github_login;
 pub mod git_attribution;
 pub mod git_worktree;
 pub mod frozen_ns;
@@ -72,6 +77,7 @@ pub mod lockdown_view;
 pub mod ligus_auth;
 pub mod ligus_mcp;
 pub mod mcp;
+pub mod mcp_detect;
 pub mod mcp_oauth;
 pub mod mentions;
 pub mod model_catalog;
@@ -136,7 +142,7 @@ mod relay_refusal_tests;
 
 pub use builtin_tools::{BuiltinTools, Policy as BuiltinToolPolicy};
 pub use chat_service::{
-    cascade_target, claim_receiver, empty_reply_notice, pending_mentions, pending_turns, resolve_declared_credential, resolve_workspace_credential, undeclared_secret, turns_for, turns_from, turns_with_summary,
+    cascade_target, claim_receiver, empty_reply_notice, open_cascade, pending_mentions, pending_turns, resolve_declared_credential, resolve_workspace_credential, undeclared_secret, turns_for, turns_from, turns_with_summary,
     ChatService, DispatchCtx, PendingMention, SUMMARY_TURN_HEADER,
 };
 pub use context::{Compactor, CompactionResult, Summarizer};

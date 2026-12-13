@@ -6,8 +6,8 @@ groups are **You** ([Set up Ligus](set-up-ligus.md), Profile, Appearance),
 **This workspace** (Folder & Git, Repositories, Code hosts, Team sync,
 Passkeys & keys, Workspace rules, File attachments, Review, Guards,
 Schedules), **Agents** (Models & runtimes, Tools & MCP, Permissions,
-Sandbox, Flow), and **Advanced** (Updates & data, Diagnostics, Danger
-zone). A **Search settings** box at the top filters the nav by section
+Sandbox), and **Advanced** (Updates & data, Diagnostics, Experimental,
+Danger zone). A **Search settings** box at the top filters the nav by section
 name *and* by the controls a section contains — typing `api key`,
 `dark mode`, `relay`, or `bypass` jumps you to the right place.
 
@@ -37,9 +37,12 @@ the app data dir; the theme is stored locally per device.
   here: **Contact forges to check linked identities** (on by default) and the
   self-managed forges this device may ask. See [Linked accounts](linked-identities.md).
 - **My devices** — devices that act as you in this workspace. **Rename…**
-  on a row gives it a name every member sees ("Ana's MacBook Air"); a box
-  names itself after its `--label`, and a linked computer after its link
-  request. A computer you approved that never redeemed its code says
+  on a row names it; other members see the name only where **Show my device
+  names here** (under **Privacy**) is on, else "one of *your* devices"
+  ([Device names](linked-devices.md#device-names)). A box names itself after
+  its `--label`, and a linked computer after its link request. **Revoke
+  everywhere…** revokes a device in every workspace on this computer
+  ([Revoke everywhere](linked-devices.md#revoke-everywhere)). A computer you approved that never redeemed its code says
   *Approved on …, it hasn't written anything yet* and offers **Remove**.
   Each device reads **pending**, **active**, **idle** or **revoked** (see
   [Device states](linked-devices.md#device-states)). **Add a computer**
@@ -96,6 +99,12 @@ typing/pasting a path. The section also shows a one-line git status
 (current **branch** + **changed-file count**) and an **Open in editor**
 shortcut.
 
+**Workspace home** below it shows the relay and base branch an Admin
+published as the workspace's home, and where this device differs (then
+[Set up Ligus](set-up-ligus.md#the-rows) shows a row too). An Admin
+publishes this device's setup as home from there; it shares the relay
+address and branch name, never a token or passphrase.
+
 The folder link is **per workspace and local to this device** — it's
 never synced, so teammates in the same workspace each point it at their
 own clone. Switching workspaces switches the folder the editor/terminal/
@@ -109,8 +118,9 @@ and [Git integration](git.md).
 
 Everything needed to share a workspace, editable at runtime (applied
 within a few seconds, no restart). Teams are normally created/joined
-from the **workspace rail's ＋ button** (which generates the room, key,
-and a shareable code); this tab is the manual/advanced surface and the
+from **Create or join a workspace…** in the workspace menu (click the
+workspace name at the top of the sidebar), which generates the room, key,
+and a shareable code; this tab is the manual/advanced surface and the
 relay configuration:
 
 - **Relay URL** — peers on the same relay + room converge. Blank =
@@ -170,7 +180,9 @@ whose host wouldn't count, members with no account and model server
 addresses kept on the workspace), **What changes** behind a disclosure, and
 one button that asks for the passkey once and can't be undone. Other members
 see the rules version and that the Owner can upgrade it. On rules 4 and
-later, agents that still name a runtime are listed with **Pin**. See
+later, agents that still name a runtime are listed with **Pin**. Below
+that, on any rules version, **Review rules by path**: Stricter review or
+Lighter review for a folder, file or glob. See
 [Workspace rules](workspace-rules.md).
 
 ## Schedules
@@ -213,8 +225,9 @@ LLM access is organized as a hierarchy:
   retry resumes), **Remove** a model, or **Use** one to point the
   runtime at it — no ssh + `ollama pull` needed.
 - **Agents**: **Add an agent** opens the one-step sheet (name, what
-  answers, model, where it runs). The workspace's agents are in each chat's
-  **Tools** pane. Saved agent templates from older versions are no longer
+  answers, model, where it runs). The workspace's agents are in the
+  **Agents & tools** pane (its icon is in the row at the bottom of the
+  sidebar). Saved agent templates from older versions are no longer
   shown.
 - **List this computer's tools** and **Run other people's agents on this
   computer**: see [below](#list-tools).
@@ -352,22 +365,28 @@ processes](../concepts/security.md#os-sandbox)). At its foot, one row:
   to change). See [Running your own agents without the
   sandbox](../concepts/security.md#unsandboxed).
 
-## Flow
+<a id="flow"></a>
 
-Per-device settings for [Flow](flow.md):
+## Review and experimental options
 
-- **Routing**: route un-addressed messages **Off**, in **Shadow** (the
-  default: log what the router would pick, the primary still answers) or
-  **Live**; the outcome half-life; the cool-down after a failure (15 min,
-  0 = never); the exploration share bounds (5–30 %).
-- **Review queue**: the queue limit (5) and long-wait threshold (2 h); the
-  stop-upstream note (**On**, **A/B** in half the chats, or **Off**); **Ask
-  more reviewers** and **Take queued stages when idle** (both off by
-  default).
-- **Task board**: let agents pick up work on their own (off by default).
-- **Workspace marks**: show marks in agent context (on).
-- **Worktrees**: reuse turn worktrees (on).
-- **Hand-offs**: hand-off cards and context parcels (on).
+Per-device choices (workers and `ligus serve` use the defaults):
+
+- **Settings → Review → When reviews back up**: the queue limit (5) that
+  shows a line at the top of Review, and **Ask agents to finish open work
+  first when the queue is full** (on). The long-wait time (2 h) is under
+  **More options**. See [When reviews back up](approvals.md#when-reviews-back-up).
+- **Settings → Review → Working notes**: **Show working notes to agents**
+  (on). See [Working notes](working-notes.md).
+- **Settings → Experimental → Automatic assignment** (off). See
+  [Experimental: automatic assignment](experimental-assignment.md).
+
+A workspace setting, not a device one: **Settings → Workspace rules →
+Review rules by path** (Admins change it). See
+[Review rules by path](workspace-rules.md#review-rules-by-path). The
+workspace home is in **Settings → Folder & Git**.
+
+Hand-offs are always recorded, and worktree reuse is always on: neither has
+a setting any more.
 
 ## Updates & data
 
@@ -413,14 +432,15 @@ developer to copy and run on the agent's box. Detached agents run on
   opens the chat you last had open there, in the mode you left it in
   (Chat, Diff or Code). In Code, that chat's open files come back with
   the active tab and the cursor and scroll position; a file that has
-  since been deleted is skipped. The Inbox or Friends view comes back
+  since been deleted is skipped. The Inbox or People view comes back
   too; Settings doesn't. This is remembered on this device only (chat
   ids, file paths and modes, never file contents or messages), and
   **Reset local data** forgets it. If the chat was archived or deleted,
   Ligus opens the workspace's most recent chat instead.
 - New chats are **auto-titled** from the opening exchange using the
   chat's primary runtime — no setting required. Rename any chat with the
-  ✎ pencil next to its title.
+  ✎ pencil that shows when you hover its title in the chat header, or
+  double-click the title.
 - **System tray / menu bar** — the tray icon's menu jumps straight to
   **People**, **Team & Relay Sync** (this page's Team sync tab), and
   **Settings**, besides showing/quitting the app. Its tooltip says how many
@@ -437,7 +457,7 @@ developer to copy and run on the agent's box. Detached agents run on
 - **Keyboard shortcuts** — **⌘/** (or "Keyboard shortcuts" in the
   palette) opens a sheet of every shortcut, grouped General, Chat, Panes,
   View and Code. It's built from the same list the keys use, so it is
-  always current. **⌘⌥1** to **⌘⌥0** open the ten panes, and **Esc** stops
+  always current. **⌘⌥1** to **⌘⌥9** open the nine panes, and **Esc** stops
   a running turn unless you're typing in a field with text in it (your
   draft is never touched). On Windows and Linux, ⌘ is Ctrl and ⌥ is Alt.
 - **Tooltips** — buttons and controls show a short themed tooltip on
@@ -445,15 +465,16 @@ developer to copy and run on the agent's box. Detached agents run on
   chip where there is one. Menus (such as the **⋯** more-actions menus)
   work from the keyboard: arrow keys to move, Enter to pick, Esc to close.
 - **Focus mode** — **⌘.** (or "Focus mode" in the ⌘K palette) hides
-  everything but the chat and the message box: the workspace rail, the
-  sidebar, the tools rail and the status bar. A lockdown or Guarded mode
+  everything but the chat and the message box: the sidebar, the right
+  rail, the context card and the status bar. A lockdown or Guarded mode
   banner still shows. The chat header keeps one quiet "N need you" badge
   that opens the [Inbox](inbox.md), and **Leave focus**. Press **⌘.** again
   to bring everything back as it was; **⌘B**, **⌘J** or opening a pane also
   leaves focus mode. Focus mode lasts until you leave it or restart.
-- **Sidebar and tools rail** — collapse the sidebar with **⌘B** (or the
-  panel button at the bottom of the workspace rail) and the tools rail with
-  **⌘J** (or the **Tools** button in the chat header). Both persist across
+- **Sidebar and side panel** — hide the sidebar with **⌘B**; while it's
+  hidden, a panel icon at the left of the chat header brings it back. Show
+  or hide the side panel (the [right rail](right-rail.md)) with **⌘J** or
+  the panel icon at the right of the chat header. Both persist across
   restarts, and both live in the ⌘K palette as "Toggle sidebar" / "Toggle
   tools rail".
 - Workspace config round-trips through the TOML encoder, so hand-edited

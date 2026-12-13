@@ -16,6 +16,7 @@ import { runtimeLabelWithModel, useChatModel } from "@/components/ModelPicker";
 import { toast, errMsg } from "@/components/Toast";
 import { REPOS_KEY } from "@/components/settings/RepositoriesSection";
 import { KeepScratchDialog, ScratchNotice, ScratchTag, refreshScratch } from "@/components/ScratchRepo";
+import { IconBranch, IconChevronDown } from "@/lib/icons";
 
 /// The warning a chat shows when this device can't run a turn in its repo.
 export function repoWarning(r: ChatWorkspaceRepoDto | null | undefined, hostLabel: string): string | null {
@@ -35,7 +36,7 @@ export function repoWarning(r: ChatWorkspaceRepoDto | null | undefined, hostLabe
 /// the workspace's repos, and a warning when this device has no checkout of
 /// the chat's repo. Hidden while the workspace has no repos and the chat
 /// names none, unless this person can start a scratch repo (an Admin).
-export function ChatRepoChip({ sessionId }: { sessionId: string }) {
+export function ChatRepoChip({ sessionId, variant = "chip" }: { sessionId: string; variant?: "chip" | "row" }) {
   const qc = useQueryClient();
   const repos = useQuery({ queryKey: REPOS_KEY, queryFn: listWorkspaceRepos });
   const mine = useQuery({ queryKey: ["chat-repo", sessionId], queryFn: () => chatWorkspaceRepo(sessionId) });
@@ -83,20 +84,35 @@ export function ChatRepoChip({ sessionId }: { sessionId: string }) {
   };
   const scratchInfo = current && !current.removed ? (current.scratchInfo ?? null) : null;
   const label = current ? `${current.name ?? "Unknown repository"}${current.baseBranch ? ` · ${current.baseBranch}` : ""}` : "No repository";
+  const row = variant === "row";
   return (
-    <div className="relative flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs" style={{ borderColor: "var(--ligus-line)" }}>
-      <button
-        type="button"
-        aria-label="Chat repository"
-        className="flex items-center gap-1 rounded-full border px-2 py-0.5"
-        style={{ borderColor: "var(--ligus-line)" }}
-        onClick={() => setOpen((o) => !o)}
-      >
-        {warning && <span aria-hidden style={{ color: "var(--ligus-accent-warm, orange)" }}>●</span>}
-        {label}
-        {current?.scratch && !current.removed && <ScratchTag />}
-      </button>
-      {warning && <span className="text-ink-soft">{warning}</span>}
+    <div
+      className={row ? "relative flex flex-col" : "relative flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs"}
+      style={row ? undefined : { borderColor: "var(--ligus-line)" }}
+    >
+      {row ? (
+        // The context card's first row, styled like Changes and Context.
+        <button type="button" aria-label="Chat repository" className="ctx-row w-full" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+          <IconBranch size={13} />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {current?.scratch && !current.removed && <ScratchTag />}
+          {warning && <span aria-hidden style={{ color: "var(--ligus-accent-warm, orange)" }}>●</span>}
+          <IconChevronDown size={12} />
+        </button>
+      ) : (
+        <button
+          type="button"
+          aria-label="Chat repository"
+          className="flex items-center gap-1 rounded-full border px-2 py-0.5"
+          style={{ borderColor: "var(--ligus-line)" }}
+          onClick={() => setOpen((o) => !o)}
+        >
+          {warning && <span aria-hidden style={{ color: "var(--ligus-accent-warm, orange)" }}>●</span>}
+          {label}
+          {current?.scratch && !current.removed && <ScratchTag />}
+        </button>
+      )}
+      {warning && <span className={row ? "ctx-note" : "text-ink-soft"}>{warning}</span>}
       {scratchInfo && <ScratchNotice entry={scratchInfo} onKeep={() => setKeeping(true)} />}
       {scratchErr && (
         <span role="alert" className="inline-flex items-center gap-1.5 text-ink-soft">
@@ -263,9 +279,12 @@ export function ChatRunsOn({
   sessionId,
   runtime: runtimeText,
   runtimeDto,
+  hideBranch = false,
 }: {
   sessionId: string;
   runtime: string | null;
+  /// The branch is shown elsewhere (the context card's own row).
+  hideBranch?: boolean;
   /// The chat's runtime: its label then shows this device's model choice.
   runtimeDto?: RuntimeSummaryDto | null;
 }) {
@@ -281,7 +300,7 @@ export function ChatRunsOn({
     enabled: root.trim().length > 0,
     staleTime: 15_000,
   });
-  const branch = git.data?.branch ?? null;
+  const branch = hideBranch ? null : git.data?.branch ?? null;
   const parts = runsOnParts({ host: settings.data?.deviceName ?? "", runtime, branch });
   return (
     <div

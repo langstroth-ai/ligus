@@ -569,6 +569,28 @@ pub enum SessionEvent {
     /// signed by that device, `signer_device_id == device_id`). Rotations
     /// seal only to keys published this way, never to a relay directory entry.
     DeviceKeyAgreementPublished { device_id: Uuid, ka_public: Vec<u8> },
+    /// A device publishes its hybrid key (`docs/design/hybrid-key-seal.md`
+    /// 2.2): its current X25519 key again (`ka_public`, which must match its
+    /// `DeviceKeyAgreementPublished`) and the ML-KEM-768 key derived from the
+    /// same seed. Config log; signed by that device. Rotations seal to it
+    /// with the hybrid (v2) seal. Additive: an older build decodes it as
+    /// `Unknown` and keeps sealing to the X25519 key alone.
+    DeviceHybridKeyPublished {
+        device_id: Uuid,
+        ka_public: Vec<u8>,
+        /// Base64url on the wire (1184 bytes as a number array would be ~4 KB).
+        #[serde(with = "crate::b64_serde")]
+        mlkem_public: Vec<u8>,
+    },
+    /// Require quantum-safe key delivery (`docs/design/hybrid-key-seal.md`
+    /// 2.5; config log; an Admin's, with passkey presence). While on, the
+    /// workspace key is sealed only with the hybrid (v2) seal: rotations
+    /// leave out devices without a hybrid key, and admissions and computer
+    /// links need a request with an ML-KEM key. Turning it on is refused
+    /// while a device that rotations seal to has no hybrid key; the device
+    /// that turns it on rotates the key right after. Additive: an older build
+    /// decodes it as `Unknown`.
+    PostQuantumSealsRequired { on: bool },
     /// A passkey (or recovery key) for one account (Phase 0, B3; config log).
     /// Signed by a certified, non-delegated device of that account. The
     /// account's first carries its own proof (an assertion by the new
@@ -719,6 +741,8 @@ impl SessionEvent {
             SessionEvent::AgentKeyCertified { .. } => "agentKeyCertified",
             SessionEvent::WorkspaceKeyRotated { .. } => "workspaceKeyRotated",
             SessionEvent::DeviceKeyAgreementPublished { .. } => "deviceKeyAgreementPublished",
+            SessionEvent::DeviceHybridKeyPublished { .. } => "deviceHybridKeyPublished",
+            SessionEvent::PostQuantumSealsRequired { .. } => "postQuantumSealsRequired",
             SessionEvent::PasskeyRegistered { .. } => "passkeyRegistered",
             SessionEvent::PasskeyRemoved { .. } => "passkeyRemoved",
             SessionEvent::IdentityLinkPublished { .. } => "identityLinkPublished",
@@ -779,6 +803,7 @@ impl SessionEvent {
             | SessionEvent::AgentKeyCertified { .. }
             | SessionEvent::WorkspaceKeyRotated { .. }
             | SessionEvent::DeviceKeyAgreementPublished { .. }
+            | SessionEvent::DeviceHybridKeyPublished { .. }
             | SessionEvent::PasskeyRegistered { .. }
             | SessionEvent::PasskeyRemoved { .. }
             | SessionEvent::IdentityLinkPublished { .. }
@@ -793,6 +818,7 @@ impl SessionEvent {
             | SessionEvent::WorkspaceRepoAliasesSet { .. }
             | SessionEvent::WorkspaceHostAliasSet { .. }
             | SessionEvent::AttachmentPolicySet { .. }
+            | SessionEvent::PostQuantumSealsRequired { .. }
             | SessionEvent::AttachmentHashBlocked { .. }
             | SessionEvent::AttachmentHashUnblocked { .. } => EventScope::Workspace,
             SessionEvent::FlowRecorded { record } if record.is_config() => EventScope::Workspace,
@@ -992,13 +1018,18 @@ impl ChatSession {
                     // A re-append keeps the first append's time and signer.
                     message.appended_at = self.messages[idx].appended_at;
                     message.appended_by = self.messages[idx].appended_by;
+                    message.last_chunk_at = self.messages[idx].last_chunk_at;
                     self.messages[idx] = message;
                 } else {
                     self.messages.push(message);
                 }
             }
             SessionEvent::MessageChunkReceived { message_id, chunk } => {
-                if let Some(idx) = self.message_index(*message_id) {
+                // A completed reply stays completed: a chunk folded after its
+                // completion (a late flush, a sweep that canceled it) changes
+                // nothing, so the result is the same whichever of the two
+                // sorts first (the completion's body wins either way).
+                if let Some(idx) = self.message_index(*message_id).filter(|&i| self.messages[i].outcome.is_none()) {
                     self.messages[idx].body.push_str(chunk);
                     self.messages[idx].is_streaming = true;
                 }
@@ -1228,11 +1259,13 @@ impl ChatSession {
             | SessionEvent::AgentKeyCertified { .. }
             | SessionEvent::WorkspaceKeyRotated { .. }
             | SessionEvent::DeviceKeyAgreementPublished { .. }
+            | SessionEvent::DeviceHybridKeyPublished { .. }
             | SessionEvent::PasskeyRegistered { .. }
             | SessionEvent::PasskeyRemoved { .. }
             | SessionEvent::IdentityLinkPublished { .. }
             | SessionEvent::IdentityLinkRemoved { .. }
             | SessionEvent::AttachmentPolicySet { .. }
+            | SessionEvent::PostQuantumSealsRequired { .. }
             | SessionEvent::AttachmentHashBlocked { .. }
             | SessionEvent::AttachmentHashUnblocked { .. } => {}
             // Folded with their signed author in projection (`fold_pass`),
@@ -2614,6 +2647,14 @@ fn fold_pass(
                     // signed by its own device (workspace model v3, 5.1, H11).
                     crate::workspace_host::fold_signers(&mut session.authz.host_signers, payload, env.signer_device_id);
                 }
+                // A chunk's signed time (`ChatMessage::last_event_at`): the
+                // latest, whatever order the chunks fold in.
+                if let SessionEvent::MessageChunkReceived { message_id, .. } = payload {
+                    if let Some(idx) = session.message_index(*message_id).filter(|_| env.raw.as_ref().is_none_or(|r| r.timestamp().is_some())) {
+                        let m = &mut session.messages[idx];
+                        m.last_chunk_at = Some(m.last_chunk_at.map_or(env.timestamp, |t| t.max(env.timestamp)));
+                    }
+                }
                 // The first append's signed time (`ChatMessage::appended_at`)
                 // and signer (`ChatMessage::appended_by`).
                 if let SessionEvent::MessageAppended { message } = payload {
@@ -3054,6 +3095,57 @@ mod tests {
         let s = project(&envs).unwrap();
         assert_eq!(s.messages[0].body, "Hello");
         assert!(!s.messages[0].is_streaming);
+    }
+
+    /// A chunk and a completion of the same reply fold to the same result in
+    /// either order: completed, with the completion's body. A chunk folded
+    /// after a completion (a sweep canceled the reply) never brings it back
+    /// as streaming.
+    #[test]
+    fn a_chunk_after_a_completion_never_streams_again() {
+        let base = base_session();
+        let (sid, wid) = (base.id, base.workspace_id);
+        let mut placeholder = ChatMessage::new(MessageRole::Assistant, "Ligus", "");
+        placeholder.is_streaming = true;
+        let mid = placeholder.id;
+        let chunk = SessionEvent::MessageChunkReceived { message_id: mid, chunk: " late".into() };
+        let done = SessionEvent::MessageCompleted { message_id: mid, body: "Hello".into(), outcome: outcome(crate::outcome::ReplyStatus::Canceled) };
+        for (first, second) in [(chunk.clone(), done.clone()), (done, chunk)] {
+            let envs = vec![
+                snapshot_env(base.clone(), 1),
+                SessionEventEnvelope::new(sid, wid, 2, SessionEvent::MessageAppended { message: placeholder.clone() }),
+                SessionEventEnvelope::new(sid, wid, 3, first),
+                SessionEventEnvelope::new(sid, wid, 4, second),
+            ];
+            let s = project(&envs).unwrap();
+            let m = &s.messages[0];
+            assert!(!m.is_streaming, "{m:?}");
+            assert_eq!(m.body, "Hello");
+            assert_eq!(m.outcome.as_ref().map(|o| o.status), Some(crate::outcome::ReplyStatus::Canceled));
+        }
+    }
+
+    /// A streamed reply's last event is its latest chunk's signed time,
+    /// whatever order the chunks fold in; before any chunk, its append.
+    #[test]
+    fn a_streaming_reply_knows_when_it_last_heard_from_its_writer() {
+        let base = base_session();
+        let (sid, wid) = (base.id, base.workspace_id);
+        let mut placeholder = ChatMessage::new(MessageRole::Assistant, "Ligus", "");
+        placeholder.is_streaming = true;
+        let mid = placeholder.id;
+        let at = |secs, seq, ev| {
+            let mut e = SessionEventEnvelope::new(sid, wid, seq, ev);
+            e.timestamp = Timestamp::from_unix_seconds(secs);
+            e
+        };
+        let chunk = |s: &str| SessionEvent::MessageChunkReceived { message_id: mid, chunk: s.into() };
+        let appended = at(1_800_000_000, 2, SessionEvent::MessageAppended { message: placeholder });
+        let s = project(&[snapshot_env(base.clone(), 1), appended.clone()]).unwrap();
+        assert_eq!(s.messages[0].last_event_at(), Timestamp::from_unix_seconds(1_800_000_000));
+        let envs = vec![snapshot_env(base, 1), appended, at(1_800_000_090, 3, chunk("a")), at(1_800_000_060, 4, chunk("b"))];
+        let s = project(&envs).unwrap();
+        assert_eq!(s.messages[0].last_event_at(), Timestamp::from_unix_seconds(1_800_000_090));
     }
 
     fn owner_and_viewer_base() -> ChatSession {

@@ -154,14 +154,6 @@ pub fn deferred_turn_unanswered(session: &ChatSession, trigger_id: Uuid) -> bool
     if session.turn_claims.contains_key(&trigger_id) {
         return false;
     }
-    turn_still_open(session, trigger_id)
-}
-
-/// Guards 2 and 3 of [`deferred_turn_unanswered`] without the claim check:
-/// nobody answered the trigger (a superseded duplicate doesn't count) and
-/// the user hasn't moved on. The dispatcher's watcher uses it, because a
-/// claimed turn whose holder went silent is exactly what it hands over.
-pub fn turn_still_open(session: &ChatSession, trigger_id: Uuid) -> bool {
     let Some(at) = session.messages.iter().position(|m| m.id == trigger_id) else {
         // Trigger vanished (message deleted mid-wait): nothing to answer.
         return false;
@@ -184,6 +176,46 @@ pub fn turn_still_open(session: &ChatSession, trigger_id: Uuid) -> bool {
     !session.messages[at + 1..].iter().any(|m| m.role == MessageRole::User)
 }
 
+/// Whether the turn `trigger_id` started is still waiting for its answer, for
+/// the dispatcher's watcher (a claimed turn whose holder went silent is
+/// exactly what it hands over). Only the trigger's own answer ends it: a reply
+/// stamped with the trigger (or a System row right after it, see
+/// [`user_turn_answered`]). A later post by anyone, or a reply to some other
+/// message, leaves it open. [`turn_still_open_for`] narrows it to one agent.
+pub fn turn_still_open(session: &ChatSession, trigger_id: Uuid) -> bool {
+    turn_still_open_for(session, trigger_id, None)
+}
+
+/// [`turn_still_open`] for the turn of `agent` (`None`: any responder's
+/// answer counts). With several agents mentioned in one message each is its
+/// own turn (`Turn::of`), so one agent's reply doesn't close another's.
+pub fn turn_still_open_for(session: &ChatSession, trigger_id: Uuid, agent: Option<Uuid>) -> bool {
+    if !session.messages.iter().any(|m| m.id == trigger_id) {
+        // Trigger vanished (message deleted mid-wait): nothing to answer.
+        return false;
+    }
+    !answered_by(session, trigger_id, agent)
+}
+
+/// Whether `trigger` has a reply stamped with it (or with a System row
+/// directly after it), by `agent` when given (its responder id, or its name
+/// on a legacy row).
+fn answered_by(session: &ChatSession, trigger: Uuid, agent: Option<Uuid>) -> bool {
+    let Some(at) = session.messages.iter().position(|m| m.id == trigger) else {
+        return true; // Gone (deleted): nothing to answer.
+    };
+    let keys: Vec<Uuid> = std::iter::once(trigger)
+        .chain(session.messages[at + 1..].iter().take_while(|m| m.role == MessageRole::System).map(|m| m.id))
+        .collect();
+    let name = agent.and_then(|a| session.workspace_agents.iter().find(|x| x.id == a)).map(|a| a.name.as_str());
+    session.messages[at + 1..].iter().any(|m| {
+        matches!(m.role, MessageRole::Assistant | MessageRole::Agent)
+            && !m.superseded
+            && m.reply_to_message_id.is_some_and(|id| keys.contains(&id))
+            && agent.is_none_or(|a| m.responder_id == Some(a) || (m.responder_id.is_none() && name == Some(m.author.as_str())))
+    })
+}
+
 /// Whether `trigger` (a user message) already has an answer: a later reply
 /// stamped with its id. A peer that predates exact trigger stamping stamped
 /// the last non-streaming row, which is a System row when one trails the
@@ -191,17 +223,7 @@ pub fn turn_still_open(session: &ChatSession, trigger_id: Uuid) -> bool {
 /// Deliberately exact otherwise: a reply to a *later* user message does not
 /// answer this one.
 pub fn user_turn_answered(session: &ChatSession, trigger: Uuid) -> bool {
-    let Some(at) = session.messages.iter().position(|m| m.id == trigger) else {
-        return true; // Gone (deleted): nothing to answer.
-    };
-    let keys: Vec<Uuid> = std::iter::once(trigger)
-        .chain(session.messages[at + 1..].iter().take_while(|m| m.role == MessageRole::System).map(|m| m.id))
-        .collect();
-    session.messages[at + 1..].iter().any(|m| {
-        matches!(m.role, MessageRole::Assistant | MessageRole::Agent)
-            && !m.superseded
-            && m.reply_to_message_id.is_some_and(|id| keys.contains(&id))
-    })
+    answered_by(session, trigger, None)
 }
 
 /// The user messages among `arrived` (what one sync pull brought into this
@@ -317,6 +339,37 @@ mod tests {
         s.messages.last_mut().unwrap().superseded = false;
         // A deleted trigger counts as answered.
         assert!(user_turn_answered(&s, Uuid::new_v4()));
+    }
+
+    /// The watcher hands a silent turn over until the trigger's own answer
+    /// lands: a later post by anyone, or a reply to another message, leaves
+    /// it open; with two agents mentioned, one's reply doesn't close the
+    /// other's turn.
+    #[test]
+    fn only_the_triggers_own_answer_closes_a_watched_turn() {
+        let mut s = session(&["me", "you"]);
+        let (coder, reviewer) = (WorkspaceAgent::new("coder", "rt"), WorkspaceAgent::new("reviewer", "rt"));
+        s.workspace_agents = vec![coder.clone(), reviewer.clone()];
+        let user = msg(MessageRole::User, None);
+        let trigger = user.id;
+        s.messages.push(user);
+        s.messages.push(msg(MessageRole::User, None));
+        let other = s.messages[1].id;
+        s.messages.push(msg(MessageRole::Assistant, Some(other)));
+        assert!(turn_still_open(&s, trigger), "a later post and a reply to it leave the turn open");
+        assert!(!deferred_turn_unanswered(&s, trigger), "the legacy fallback still stands down");
+        let mut answer = msg(MessageRole::Agent, Some(trigger));
+        answer.responder_id = Some(coder.id);
+        s.messages.push(answer);
+        assert!(!turn_still_open(&s, trigger));
+        assert!(!turn_still_open_for(&s, trigger, Some(coder.id)));
+        assert!(turn_still_open_for(&s, trigger, Some(reviewer.id)), "@reviewer's turn is its own");
+        // A legacy row with no responder id matches by name.
+        let mut legacy = msg(MessageRole::Assistant, Some(trigger));
+        legacy.author = "reviewer".into();
+        s.messages.push(legacy);
+        assert!(!turn_still_open_for(&s, trigger, Some(reviewer.id)));
+        assert!(!turn_still_open(&s, Uuid::new_v4()), "a deleted trigger is closed");
     }
 
     #[test]

@@ -41,11 +41,11 @@ claude --version        # or: codex --version, or your model server's own check
 
 ## 2. First launch
 
-Open **Ligus** and answer **Yes, start here** to "Is this your first device
-with Ligus?". The first run asks for a name, secures your first workspace
-(a passkey and your recovery key) and adds your first agent: a name, what
-answers, its model and where it runs, in one sheet. No relay is asked.
-Then pick your project folder from the sidebar.
+Open **Ligus**. The first run is one screen: type your name, choose **Add
+an agent** (a name, what answers, its model and where it runs, in one
+sheet), choose your project folder under **Code folder**, and optionally
+set up a passkey and your recovery key under **Security**. Then choose
+**Start**. No relay is asked.
 See [First launch](../../ligus/getting-started/first-launch.md#first-run).
 
 Expected result: an empty workspace with your folder bound and your agent

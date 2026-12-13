@@ -20,8 +20,8 @@
 use ligus_core::WorkspaceRole;
 
 use super::agent::{
-    default_model, host_name, host_word, login_word, model_choices, model_list, needs_model, ops_code, placeable, runs_on_note, runtime_matches, sources,
-    spec_for, target, Kind, Source, Target, HERE,
+    default_model, host_name, host_word, login_word, mark_unfit, model_choices, model_list, needs_model, nowhere_note, ops_code, placeable, runs_on_fix,
+    runs_on_note, runtime_matches, sources, spec_for, target, Kind, Source, Target, HERE,
 };
 use super::{exit, gate, AgentEdit, AgentFact, Choice, Ctx, Field, FieldKind, HostSourceFact, Inputs, RuntimeFact, SetupOps, StepDef};
 
@@ -84,6 +84,7 @@ fn offered(ops: &dyn SetupOps, name: &str) -> Option<Source> {
         here: None,
         runs_here: false,
         hosts: facts,
+        here_tier: ops.sandbox().tier,
     })
 }
 
@@ -109,9 +110,16 @@ fn current(ops: &dyn SetupOps, list: &[Source], agent: AgentFact) -> Current {
     let (source, model) = if !agent.source.is_empty() {
         let s = list.iter().find(|s| s.offer == agent.source && !matches!(s.kind, Kind::Local | Kind::Key)).cloned().or_else(|| offered(ops, &agent.source));
         (s, agent.model.clone())
+    } else if let Some(r) = runtime.as_ref() {
+        (source_of_runtime(list, r).cloned(), r.model.clone())
+    } else if let Some((h, m)) = ligus_core::agent_run::device_local_parts(&agent.runtime_id) {
+        // A runtime older desktops kept on one device ("local:<harness>/<model>"):
+        // the CLI it names, so Change model… and Runs on… can make it portable.
+        let kind = ligus_core::host_fit::harness_kind(h);
+        let s = list.iter().find(|s| s.kind == Kind::Cli && kind.is_some() && ligus_core::host_fit::harness_kind(&s.harness) == kind).cloned();
+        (s, m.to_string())
     } else {
-        let s = runtime.as_ref().and_then(|r| source_of_runtime(list, r)).cloned();
-        (s, runtime.as_ref().map(|r| r.model.clone()).unwrap_or_default())
+        (None, String::new())
     };
     let target = if agent.host_id.is_empty() {
         Target::Here
@@ -325,7 +333,8 @@ pub(crate) fn steps(ops: &dyn SetupOps, inputs: &Inputs) -> Vec<StepDef> {
                     hosts.push(Choice::new(h.host_id.clone(), host_name(&h)).hint(format!("doesn't offer {}", s.label)).disabled(true));
                 }
             }
-            let mut note = runs_on_note(Some(s), Some(&t), &name);
+            mark_unfit(s, &mut hosts);
+            let mut note = nowhere_note(s, &hosts).unwrap_or_else(|| runs_on_note(Some(s), Some(&t), &name));
             if t.host_id() != cur.agent.host_id {
                 let w = plan(ops, &cur, s, &t, inputs.get("model").unwrap_or(&cur.model));
                 if let Some((role, _)) = needed_role(ops, &cur, &w, &t) {
@@ -389,7 +398,7 @@ pub(crate) fn run(ctx: &mut Ctx, ops: &mut dyn SetupOps, inputs: &Inputs) {
     ctx.ok("agent", "agent", format!("@{name} · {}", s.label));
     let t = match new_target(&cur, inputs) {
         Ok(t) => t,
-        Err(why) => return ctx.fail("input.runs-on", "runs on", why, "pick a host that offers it (ligus hosts lists what each offers)", exit::USAGE),
+        Err(why) => return ctx.fail("input.runs-on", "runs on", why, runs_on_fix(&s, inputs), exit::USAGE),
     };
     if t == Target::Here && !s.runs_here && !cur.target.host_id().is_empty() {
         return ctx.fail("input.runs-on", "runs on", format!("{} runs only on a host that offers it", s.label), "pass --runs-on with a host that offers it", exit::USAGE);

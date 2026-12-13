@@ -260,13 +260,14 @@ acts as you, not as a second person with your name. See
 | `ligus devices link [--wait 10m] [--json]` | on a device you already use: shows **Link a device: code K7Q-4MX**, a 6-character code for this workspace's approval address (10 minutes, one use). The new device types it (*I already use Ligus* on the desktop, Add to my devices in lt, or `ligus devices request --code`). It waits until the code is used (exit 0: approve the request in your Inbox), posts the same code again if the relay restarts, and exits 4 when `--wait` passes or the code expires unused. A relay without short codes exits 3, and the fix prints the approval address to use with `--to` |
 | `ligus devices request --code K7Q-4MX [--relay URL] [--label NAME] [--wait 15m] [--json]` | **code match with a short code**: the relay resolves the code your other device shows to its approval address, once, then it goes on as `--to`. The code is for one relay: the community relay unless this data dir has another or `--relay` names it (the other device says when it isn't the community one). Exit 2 for something that isn't a code, 5 when no device shows it there (mistyped, expired or used), 3 when the relay has no short codes (use `--to`), 7 offline. If the relay restarts while this computer waits, it asks again and says so |
 | `ligus devices list [--json]` | your devices in this workspace, whether this computer acts as you, and a link still waiting for the desktop's code (`ligus status` shows that too). Expired requests are cleaned up as you go |
-| `ligus devices rename <device-id \| this> <name> [--json]` | gives one of your devices (or this one) a name every member sees; an empty name clears it. A linked computer renames only itself |
+| `ligus devices rename <device-id \| this> <name> [--json]` | names one of your devices (or this one); an empty name clears it. The name is kept on this computer, and goes on the workspace's log only where your device names show (on while you're the workspace's only person, off once anyone else is in it); elsewhere other members see "one of *you*'s devices". A linked computer renames only itself |
+| `ligus devices revoke <device-id> [--timeout 10m \| --no-wait \| --recovery-words-file PATH] [--json]` | revokes one of your devices (a lost phone, a computer you gave away) in this data dir's workspace, with your passkey on your desktop or phone (or your recovery key), then syncs: every member stops accepting it and every box there cuts its pairings. A data dir holds one workspace, so your desktop finishes the others: My devices shows where the device is still active, with **Revoke everywhere**. Exit 4 for your passkey, 5 not your device here, 6 refused, 7 written here but not on the relay yet (`ligus sync`) |
 | `ligus profile set [--name NAME] [--avatar FILE \| --clear-avatar] [--json]` | publishes your name and/or picture (PNG, JPEG or WebP, 16 KB at most) as your profile in this workspace: every member sees it, in past content too. Only a computer holding your account key can; at most one change a minute and 20 a day |
 
 ```console
 $ ligus devices request --copy
 Copied this computer's link request (it holds no secret).
-Fingerprint: 7F3A-91C0-77DE-0B14-5E62  (label "ligus on work-laptop")
+Fingerprint: 7F3A-91C0-77DE-0B14-5E62  (label "ligus on Mac")
 On your desktop: Settings > Profile > My devices > Add a computer; paste the request, compare the fingerprint, confirm with your passkey (by 14:17).
 Then here: ligus devices redeem   (it reads the desktop's code from the clipboard or a hidden paste)
 $ ligus devices redeem
@@ -326,6 +327,22 @@ Deny) needs your passkey, which the CLI can't ask for: answer it in the
 desktop app or on your phone (exit 4). Prompts from `ligus hook permission`
 are never answered from the CLI (exit 6). Other exits: 5 for an unknown
 card, 6 for one that isn't yours, 1 for one already settled or expired.
+An [access card](../concepts/security.md#access-requests) is listed here
+but answered only in the desktop app or on your phone (exit 4).
+
+### Access given to agents {#access}
+
+| Command | What it does |
+|---|---|
+| `ligus access list [--chat ID] [--json]` (or `ligus access`) | the [access-card](../concepts/security.md#access-requests) grants you gave and the ones this device applies: agent, chat, what it may reach, turn or chat, who allowed it, when it lapses, and whether it is still in force (or why not) |
+| `ligus access revoke <grant-id> [--json]` | takes back a grant you allowed, everywhere: a signed answer every host acts on at once (only the person who allowed it) |
+| `ligus access drop <grant-id> [--json]` | stops applying a grant on this device (it runs the agent); writes nothing, and the grant never applies here again |
+
+`revoke` and `drop` ask for your yes on `/dev/tty` and exit 4 without one.
+Other exits: 5 for an unknown grant, 6 for one you didn't allow (`revoke`)
+or that this device doesn't apply (`drop`). Allowing access is never done
+from the CLI. A `ligus serve` or `ligus worker` applies grants from people
+other than its own person only with `LIGUS_ACCESS_GRANTS=accept`.
 
 ### Claude Code's permission prompts {#hook}
 
@@ -415,7 +432,7 @@ keeps the old answer (exit 4: the desktop, or `--recovery-words-file`).
 | `ligus config import <file.toml>` | adds or replaces runtimes from that TOML (by id); a runtime with an inline key is refused |
 | `ligus agents [--json]` | lists workspace agents, and which may run local servers. |
 | `ligus agents set <agent> [--model M] [--runs-on here\|HOST] [--no-wait \| --timeout 10m] [--recovery-words-file PATH] [--dry-run] [--json]` | Change model and Runs on, the same form as the agent's ⋯ menu on the desktop and in lt. `--model` picks from what the agent's source lists where it runs (a gateway's own list, `auto` included when it has one); `--runs-on` moves it to your own devices (`here`) or a host that offers its source. One record, one event. On rules 4 a model change within one source on your own agent needs no passkey; a move, or pinning an agent that still names a runtime to the source it runs, takes one; a shared agent is an Admin's. On rules 3 the engine reuses or defines a runtime with the new model, and any change is an Admin's with a passkey. A step that needs your passkey goes to your desktop or phone (`--no-wait`: exit 4, then [`ligus handoff wait`](#handoff)). Exit 5 for no such agent, 6 when your role can't change it or place it there. |
-| `ligus agents set <agent> --local-servers on\|off [--json]` | turns an agent's [local-servers switch](../concepts/security.md#local-servers) on or off (agy needs it for its helper server; Linux with bubblewrap; not available on macOS yet, where it is stored but has no effect). The workspace Owner's; in a shared workspace it needs a passkey, so use Settings → Sandbox there. Exit 6 when refused. |
+| `ligus agents set <agent> --local-servers on\|off [--json]` | turns an agent's [local-servers switch](../concepts/security.md#local-servers) on or off (agy needs it for its helper server; Linux with bubblewrap only, see [Where agy can run](../addons/byo-agents.md#where-agy-runs); on macOS it is stored but has no effect). The workspace Owner's; in a shared workspace it needs a passkey, so use Settings → Sandbox there. Exit 6 when refused. |
 | `ligus add-agent <name> <runtime-id> [--host <id>] [--role <role>] [--dry-run]` | defines an agent on an existing workspace runtime (the older, runtime-first way; `ligus setup agent` does it in one step). |
 | `ligus workspace rules [--json]` | the workspace's rules version and, below rules 5, what [upgrading](../features/workspace-rules.md) changes and the readiness list: devices whose signed beat reports a build below 0.6, by name and build (`lt on zaz-mbp (Ana) is on 0.5.0`: read-only there until updated), devices that haven't said which build they run, and, below rules 4, agents whose placement wouldn't resolve, host records not signed by their device, members with no account, model server addresses kept on the workspace. `--json` adds `latest`, the rules an upgrade goes to. `ligus workspace` alone prints its usage |
 | `ligus workspace rules upgrade [--dry-run] [--no-wait \| --timeout 10m] [--recovery-words-file PATH] [--json]` | switches an existing workspace to rules 5, from rules 3 or 4: the Owner only (exit 6 otherwise), one passkey handed off to your desktop or phone (exit 4 with `--no-wait`), never back. `--dry-run` prints the readiness list and writes nothing |

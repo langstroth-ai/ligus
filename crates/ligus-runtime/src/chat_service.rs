@@ -28,18 +28,22 @@ use crate::provider::ChatTurn;
 mod agent_run;
 mod approval_check;
 pub use approval_check::WorkspaceApprovers;
+mod access;
+pub use access::{accept_from_others_env, GrantRow, ACCESS_GRANTS_ENV};
 mod asks;
 pub use asks::{answer_record, AskChoice, OutsidePrompt, OUTSIDE_AGENT_KEY};
 mod attachments;
 mod changes;
 mod computer_link;
 pub use computer_link::LinkPreview;
+mod device_privacy;
+pub use device_privacy::{DeviceStanding, PartlyRevoked};
 pub use leave::{leave_consequence, LeaveCheck, LEAVE_CONSEQUENCE, NOT_REVOKING};
 pub use changes::{ChangeFeed, ChangeOrigin, ChatChange, CHANGE_FEED_CAPACITY};
 mod facts;
 mod guards;
 mod identity;
-mod keys;
+pub mod keys;
 mod leave;
 mod links;
 mod memory;
@@ -1434,6 +1438,14 @@ impl ChatService {
         self.reply_runs.insert(message_id, run);
     }
 
+    /// The model that actually answered reply `message_id`, when the
+    /// runtime only named a router (`auto`): its outcome shows this instead.
+    pub fn note_reply_model(&mut self, message_id: Uuid, model: &str) {
+        if let Some(run) = self.reply_runs.get_mut(&message_id) {
+            run.model = model.to_string();
+        }
+    }
+
     /// Finish a streamed reply with `status` (`ok`, `failed`, `canceled`):
     /// its `MessageCompleted` carries the outcome, with what ran it when the
     /// turn said so ([`Self::note_reply_run`]).
@@ -1481,6 +1493,16 @@ impl ChatService {
     pub fn clear_stale_streaming(&mut self) -> Result<usize> {
         let mut cleared = 0usize;
         for session_id in self.store.list_session_ids()? {
+            cleared += self.clear_stale_streaming_in(session_id)?;
+        }
+        Ok(cleared)
+    }
+
+    /// [`Self::clear_stale_streaming`] for one chat only: a chat's reset
+    /// never touches this device's live turns in other chats.
+    pub fn clear_stale_streaming_in(&mut self, session_id: Uuid) -> Result<usize> {
+        let mut cleared = 0usize;
+        {
             // Isolate per-session failures. `load` projects the workspace config
             // log on every call, so a single un-projectable session (e.g. leftover
             // events from a since-rotated device/founder identity) would otherwise
@@ -1489,10 +1511,10 @@ impl ChatService {
             // a session we can't load and keep going.
             let session = match self.load(session_id) {
                 Ok(Some(s)) => s,
-                Ok(None) => continue,
+                Ok(None) => return Ok(0),
                 Err(e) => {
                     eprintln!("clear stale streaming: skipping session {session_id}: {e}");
-                    continue;
+                    return Ok(0);
                 }
             };
             let workspace_id = session.workspace_id;
@@ -2343,7 +2365,8 @@ impl ChatService {
         // The host and the placement move together; an agent whose host was
         // gone is placed again.
         slot.place(host_id);
-        let agent = slot.clone();
+        let mut agent = slot.clone();
+        self.portable_for_move(workspace_id, &mut agent)?;
         self.ensure_own_host_record(workspace_id, host_id)?;
         self.refuse_unoffered_placement(workspace_id, &agent)?;
         let agent = self.agent_for_write(workspace_id, &agent);
@@ -2773,10 +2796,22 @@ impl ChatService {
     /// admission code only (`box_admission::with_redeem_key`); nothing here
     /// keeps it.
     pub fn issue_box_admission(&mut self, workspace_id: Uuid, ttl_ms: i64, request: Option<&crate::box_admission::JoinRequest>) -> Result<(Uuid, [u8; 32])> {
+        self.check_pq_admission(workspace_id, request)?;
         let (payload, id, seed) = box_admission_payload(ttl_ms, request)?;
         let config_id = self.ensure_workspace_config(workspace_id)?;
         self.append_signed(config_id, workspace_id, payload)?;
         Ok((id, seed))
+    }
+
+    /// Where the workspace requires quantum-safe key delivery, a box that
+    /// asked must offer an ML-KEM key: its code is sealed to the keys in its
+    /// request. A bearer code (no request) goes to a person, never through
+    /// the relay. Every admission path checks this before drafting.
+    pub fn check_pq_admission(&self, workspace_id: Uuid, request: Option<&crate::box_admission::JoinRequest>) -> Result<()> {
+        if request.is_some_and(|r| r.mlkem_public.is_none()) && self.pq_required(workspace_id)? {
+            return Err(ChatError::Unauthorized(keys::PQ_NEEDS_UPDATE.into()));
+        }
+        Ok(())
     }
 
     /// Close this workspace's box admissions that have settled (Phase B,
@@ -3314,6 +3349,51 @@ impl ChatService {
     /// [`Self::trigger_shell_role`] on the chat (`workspace_id`, `session_id`).
     pub fn trigger_shell_role_in(&self, workspace_id: Uuid, session_id: Uuid, message_id: Uuid) -> Result<Option<WorkspaceRole>> {
         Ok(self.trigger_chain(workspace_id, session_id, message_id, true)?.map(|c| c.lowest))
+    }
+
+    /// The hosts a person linked in `message_id`, when it is their **own**
+    /// message: a human's chat message (not an agent's or a runtime's
+    /// output, not a workflow stage prompt), every event shaping it a
+    /// human's. `body` is the message as the turn sees it. Links in agent
+    /// output, or in anyone's earlier messages, never count; a person's
+    /// message only ever widens the turn it starts.
+    pub fn person_linked_hosts(&self, workspace_id: Uuid, session_id: Uuid, message_id: Uuid, body: &str) -> Vec<String> {
+        let Ok(envs) = self.store.list_copies_in(workspace_id, session_id) else { return Vec::new() };
+        let touching = touching_message(&envs, message_id);
+        if touching.is_empty() || touching.iter().any(|e| e.workspace_id != workspace_id) {
+            return Vec::new();
+        }
+        let appended: Vec<&ChatMessage> = touching
+            .iter()
+            .filter_map(|e| match &e.payload {
+                SessionEvent::MessageAppended { message } => Some(message),
+                _ => None,
+            })
+            .collect();
+        let human = !appended.is_empty()
+            && appended.iter().all(|m| {
+                m.role == MessageRole::User && m.responder_id.is_none() && m.workflow_run_id.is_none() && m.kind == ligus_core::TranscriptEventKind::Message
+            })
+            && touching.iter().all(|e| e.actor_stamp.as_ref().is_some_and(|s| s.actor.kind == ligus_core::ActorKind::Human && !s.runtime_effect && !s.actor.id.is_empty()));
+        if !human {
+            return Vec::new();
+        }
+        crate::egress::linked_hosts(body)
+    }
+
+    /// Whether a turn answering `message_id` may use this device's GitHub
+    /// login (its opt-in is on): on a person's device, every person behind
+    /// the turn is this device's own user (a teammate's message never acts
+    /// as them on GitHub); on a box (`ligus serve`, `ligus worker`), which
+    /// has no person of its own, every person behind it is a workspace
+    /// Owner. Unresolved fails closed.
+    pub fn trigger_may_use_github_login(&self, workspace_id: Uuid, session_id: Uuid, message_id: Uuid, box_host: bool) -> bool {
+        let Ok(Some(chain)) = self.trigger_chain(workspace_id, session_id, message_id, true) else { return false };
+        if box_host {
+            chain.lowest == WorkspaceRole::Owner
+        } else {
+            !chain.people.is_empty() && chain.people.iter().all(|p| *p == self.author.id)
+        }
     }
 
     /// The signed sandbox grants in force for `workspace_id`
@@ -3873,12 +3953,13 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
             }
         }
     }
-    // Cross-device cascade: the trailing message is an agent reply that @mentions
-    // another agent (not itself). It's actionable work for that agent's worker,
-    // which — unlike the desktop's inline loop — otherwise never sees it. Bound by
-    // cascade depth so an A↔B chain across devices/workers can't loop forever.
-    if let Some(last) = session.messages.iter().rev().find(|m| m.role != MessageRole::System && !m.superseded) {
-        if let Some(agent) = cascade_target(session, last) {
+    // Cross-device cascade: the latest agent reply @mentions another agent (not
+    // itself) that hasn't answered it. It's actionable work for that agent's
+    // worker, which — unlike the desktop's inline loop — otherwise never sees
+    // it. Bound by cascade depth so an A↔B chain across devices/workers can't
+    // loop forever.
+    {
+        if let Some((last, agent)) = open_cascade(session) {
             out.retain(|p| p.agent_id != agent.id);
             out.push(PendingMention {
                 session_id: session.id,
@@ -3954,6 +4035,14 @@ pub fn pending_turns(session: &ChatSession) -> Vec<PendingMention> {
             out.push(PendingMention { session_id: session.id, message_id: trigger, agent_id, agent_name: agent.name.clone() });
         }
     }
+    // A coordinator whose fan-out has finished gathers the results, once.
+    for j in ligus_core::flow::fan_out::pending_joins(session) {
+        let Some(agent) = session.workspace_agents.iter().find(|a| a.id == j.coordinator) else { continue };
+        if out.iter().any(|p| p.agent_id == j.coordinator) {
+            continue;
+        }
+        out.push(PendingMention { session_id: session.id, message_id: j.trigger, agent_id: j.coordinator, agent_name: agent.name.clone() });
+    }
     out
 }
 
@@ -3966,6 +4055,19 @@ pub fn empty_reply_notice(runtime_label: &str) -> String {
     format!(
         "[error] {who} returned an empty reply. Ask again; if it keeps happening, check that runtime (Settings, Models, Test)."
     )
+}
+
+/// The hand-off the latest agent reply makes ([`cascade_target`]) while its
+/// receiver hasn't replied after it: judged on that reply, not on whatever
+/// message is last, so a teammate's message that syncs in after it neither
+/// drops nor redirects the hand-off.
+pub fn open_cascade(session: &ChatSession) -> Option<(&ChatMessage, &ligus_core::WorkspaceAgent)> {
+    let is_reply = |m: &ChatMessage| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded;
+    let at = session.messages.iter().rposition(|m| is_reply(m) && !m.is_streaming)?;
+    let reply = &session.messages[at];
+    let agent = cascade_target(session, reply)?;
+    let answered = session.messages[at + 1..].iter().any(|m| is_reply(m) && (m.responder_id == Some(agent.id) || m.author == agent.name));
+    (!answered).then_some((reply, agent))
 }
 
 /// The one agent an agent's reply hands the conversation to: the first
@@ -4683,6 +4785,30 @@ mod tests {
             !pend.iter().any(|p| p.agent_name == "Scout"),
             "an agent's self-mention never re-triggers itself"
         );
+    }
+
+    /// A teammate's message that lands after an agent's hand-off doesn't
+    /// drop it; the receiver's reply does.
+    #[test]
+    fn a_handoff_survives_a_later_teammate_message() {
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let sid = svc.create_chat("c", wid, "anthropic").unwrap().id;
+        let nova = WorkspaceAgent::new("Nova", "r");
+        let nova_id = nova.id;
+        svc.add_agent(sid, wid, WorkspaceAgent::new("Scout", "r")).unwrap();
+        svc.add_agent(sid, wid, nova).unwrap();
+        svc.post_user_message(sid, wid, "kick off").unwrap();
+        let m = svc.begin_assistant_message(sid, wid, "Scout", "r", None, None).unwrap();
+        svc.complete_assistant_message(sid, wid, m, "@Nova your turn").unwrap();
+        svc.post_user_message(sid, wid, "meanwhile, lunch?").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert_eq!(open_cascade(&s).map(|(r, a)| (r.id, a.id)), Some((m, nova_id)));
+        assert!(pending_mentions(&s).iter().any(|p| p.agent_id == nova_id && p.message_id == m));
+        let r = svc.begin_assistant_message(sid, wid, "Nova", "r", Some(nova_id), Some(m)).unwrap();
+        svc.complete_assistant_message(sid, wid, r, "on it").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert!(open_cascade(&s).is_none(), "answered");
     }
 
     /// Regression (an untagged "Hello"): the primary's greeting listed the
@@ -5524,7 +5650,7 @@ mod tests {
         let wid = Uuid::new_v4();
         svc.create_chat("A", wid, "anthropic").unwrap();
         svc.ensure_workspace_config(wid).unwrap();
-        let status = ligus_core::HostStatus { build: "0.5.0".into(), offers: vec![ligus_core::OfferStatus { name: "codex".into(), ready: true, models: vec!["gpt-5.3-codex".into()], ..Default::default() }], refuses: vec![], refused_agents: vec![] };
+        let status = ligus_core::HostStatus { build: "0.5.0".into(), offers: vec![ligus_core::OfferStatus { name: "codex".into(), ready: true, models: vec!["gpt-5.3-codex".into()], ..Default::default() }], refuses: vec![], refused_agents: vec![], ..Default::default() };
         crate::host_offers::set_local_status(Some(status.clone()));
         let beat = svc.signed_beat(wid, Vec::new());
         crate::host_offers::set_local_status(None);
@@ -6716,6 +6842,21 @@ mod tests {
             let m = s.messages.iter().find(|m| m.id == mid).unwrap();
             assert!(!m.is_streaming, "ghost cleared in every session");
         }
+    }
+
+    #[test]
+    fn clear_stale_streaming_in_leaves_other_chats_alone() {
+        // A chat's reset sweeps that chat only: a live turn in another chat
+        // keeps streaming.
+        let (mut svc, _) = service();
+        let a = svc.create_chat("A", Uuid::nil(), "anthropic").unwrap();
+        let b = svc.create_chat("B", Uuid::nil(), "anthropic").unwrap();
+        let ga = svc.begin_assistant_message(a.id, a.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        let gb = svc.begin_assistant_message(b.id, b.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        assert_eq!(svc.clear_stale_streaming_in(a.id).unwrap(), 1);
+        let streaming = |svc: &ChatService, sid: Uuid, mid: Uuid| svc.load(sid).unwrap().unwrap().messages.iter().any(|m| m.id == mid && m.is_streaming);
+        assert!(!streaming(&svc, a.id, ga), "the reset chat's ghost is swept");
+        assert!(streaming(&svc, b.id, gb), "another chat's live turn keeps streaming");
     }
 
     #[test]

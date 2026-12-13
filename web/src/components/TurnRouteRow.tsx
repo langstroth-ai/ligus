@@ -78,7 +78,16 @@ export function unsandboxedLine(outcome: ReplyOutcomeDto): string | null {
   return outcome.host ? `${how} on ${outcome.host}` : how;
 }
 
-export function ReplyOutcomeLine({ outcome }: { outcome: ReplyOutcomeDto | null | undefined }) {
+export function ReplyOutcomeLine({ outcome, interrupted }: { outcome: ReplyOutcomeDto | null | undefined; interrupted?: boolean }) {
+  // A reply whose device went silent mid-stream for longer than a turn may
+  // last: it stopped somewhere we can't see, so it isn't shown as live.
+  if (interrupted) {
+    return (
+      <div role="note" data-outcome="interrupted" className="py-0.5 pl-11 text-xs text-ink-soft">
+        Interrupted · nothing more came from the device that was writing it
+      </div>
+    );
+  }
   if (!outcome) return null;
   const unsandboxed = unsandboxedLine(outcome);
   if (outcome.status === "ok") {

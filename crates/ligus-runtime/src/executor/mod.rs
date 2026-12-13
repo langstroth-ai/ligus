@@ -222,6 +222,17 @@ pub struct EnforcementPlan {
     /// (no namespace) can't confine it and keeps refusing. Never set for an
     /// open-egress child, a tool or a pre-flight test.
     pub local_servers: bool,
+    /// Allow-list entries from links the person sent (already in the
+    /// egress allow-list): the proxy lets them reach public addresses only.
+    pub linked: Vec<HostPort>,
+    /// The proxy adds this device's GitHub login on the GitHub hosts
+    /// (`crate::github_login`): the device opted in, the turn qualifies, and
+    /// the envelope is open and untightened. Agents and commands only.
+    pub github_login: bool,
+    /// The proxy also allows the hosts a person grants on an access card
+    /// while the turn runs ([`TurnPolicy::access`]): agents and commands
+    /// only, under an open, untightened envelope.
+    pub granted: bool,
 }
 
 /// A CLI agent's model gateway route: which gateway, its wire, and the CLI
@@ -270,6 +281,13 @@ pub struct HostPaths {
     pub egress_presets: Vec<EgressPreset>,
     /// Device-local extra writable paths (`LIGUS_SANDBOX_WRITE_ALLOW`).
     pub extra_write: Vec<PathBuf>,
+    /// "Let agents use my GitHub login on this device" for a `ligus serve`
+    /// or `ligus worker` (`LIGUS_SANDBOX_GITHUB_LOGIN=1`). The desktop keeps
+    /// its own switch in its settings. Off by default.
+    pub github_login: bool,
+    /// The data dir whose Settings → Code hosts (`forges.toml`) a GitHub
+    /// login comes from: the first one [`configure_host`] was given.
+    pub login_data_dir: Option<PathBuf>,
     /// Paths under `~` the user lets agents read (`LIGUS_SANDBOX_READ_ALLOW`,
     /// e.g. `~/.aws` for a runtime that needs it). Device-local, so unlike a
     /// signed grant it may open a credential dir.
@@ -331,6 +349,7 @@ impl HostPaths {
         h.extra_egress = list("LIGUS_SANDBOX_EGRESS_ALLOW").iter().filter_map(|s| HostPort::parse(s)).collect();
         h.egress_presets = EgressPreset::parse_list(list("LIGUS_SANDBOX_EGRESS_PRESETS").iter().map(String::as_str));
         h.extra_write = list("LIGUS_SANDBOX_WRITE_ALLOW").into_iter().map(|p| expand_home(&p)).collect();
+        h.github_login = ligus_core::names::var("LIGUS_SANDBOX_GITHUB_LOGIN").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes"));
         h.home_read_allow = list("LIGUS_SANDBOX_READ_ALLOW").into_iter().map(|p| expand_home(&p)).collect();
         if let Some(home) = home_dir() {
             let t = toolchain_allow(&home, std::env::var_os("PATH").as_deref(), &|k| std::env::var_os(k), &|p| p.exists());
@@ -634,6 +653,9 @@ pub fn configure_host(data_dir: &Path, secret_files: &[PathBuf], allow_read: &[P
     if !h.data_dirs.iter().any(|d| d == data_dir) {
         h.data_dirs.push(data_dir.to_path_buf());
     }
+    if h.login_data_dir.is_none() {
+        h.login_data_dir = Some(data_dir.to_path_buf());
+    }
     for f in secret_files {
         if !h.secret_files.contains(f) {
             h.secret_files.push(f.clone());
@@ -806,6 +828,15 @@ pub struct PlanInputs<'a> {
     pub extra_home_read: &'a [PathBuf],
     /// The workspace opted its CLI agents into the user's own CLI setup.
     pub user_config: bool,
+    /// Hosts the person linked in the message that started the turn
+    /// (`egress::linked_hosts`). Ignored unless the envelope is open.
+    pub linked_hosts: &'a [String],
+    /// The device's GitHub login applies to this turn (opt-in, and the
+    /// people behind the turn qualify). Ignored unless the envelope is open.
+    pub github_login: bool,
+    /// The turn takes access-card grants ([`TurnPolicy::access`]). Ignored
+    /// unless the envelope is open and untightened.
+    pub granted: bool,
 }
 
 /// Model endpoints each subscription CLI must reach (its API, its sign-in
@@ -1124,10 +1155,30 @@ impl EnvelopeEnforcer {
         widen.extend(presets.into_iter().flat_map(EgressPreset::hosts));
         widen.sort();
         widen.dedup();
+        // The person's own links and the device's GitHub login: for the
+        // turn's agent and its commands, never a pre-flight test (a
+        // proposal's code) or an MCP server, and only while the envelope is
+        // open and untightened (dearth mode and a lockdown win).
+        let person_scoped = matches!(i.purpose, Purpose::Agent(_) | Purpose::Tool) && matches!(egress, EgressPolicy::Open) && !i.envelope.is_tightened();
+        let github_login = person_scoped && i.github_login;
+        let mut person_widen: Vec<HostPort> = Vec::new();
+        if github_login {
+            person_widen.extend(crate::github_login::TOKEN_HOSTS.iter().map(|h| HostPort::new(*h, 443)));
+            person_widen.extend(EgressPreset::Github.hosts());
+        }
+        let linked_all = if person_scoped { crate::egress::linked_allow(i.linked_hosts) } else { Vec::new() };
+        let linked: Vec<HostPort> =
+            linked_all.iter().filter(|h| !widen.contains(h) && !person_widen.contains(h) && !i.mcp_hosts.contains(h)).cloned().collect();
+        person_widen.extend(linked_all);
+        let mut tool_widen = widen.clone();
+        tool_widen.extend(person_widen.iter().cloned());
+        tool_widen.sort();
+        tool_widen.dedup();
         let egress_plan = match (i.purpose, egress) {
             (Purpose::McpServer, EgressPolicy::Closed) => EgressPlan::Closed,
             (Purpose::McpServer, _) => EgressPlan::Open,
-            (Purpose::Tool | Purpose::Preflight, EgressPolicy::Open) if !widen.is_empty() => EgressPlan::Proxy { allow: widen },
+            (Purpose::Tool, EgressPolicy::Open) if !tool_widen.is_empty() || (person_scoped && i.granted) => EgressPlan::Proxy { allow: tool_widen },
+            (Purpose::Preflight, EgressPolicy::Open) if !widen.is_empty() => EgressPlan::Proxy { allow: widen },
             (Purpose::Tool | Purpose::Preflight, _) => EgressPlan::Closed,
             (Purpose::Agent(_), policy) => {
                 let mut allow = model_hosts;
@@ -1135,6 +1186,7 @@ impl EnvelopeEnforcer {
                     EgressPolicy::Open => {
                         allow.extend(i.mcp_hosts.iter().cloned());
                         allow.extend(widen);
+                        allow.extend(person_widen);
                     }
                     EgressPolicy::AllowList { .. } => allow.extend(i.mcp_hosts.iter().cloned()),
                     EgressPolicy::Closed => {}
@@ -1228,6 +1280,7 @@ impl EnvelopeEnforcer {
             && i.grants.local_servers
             && !matches!(egress_plan, EgressPlan::Open)
             && i.envelope.tightened_by.is_empty();
+        let proxied = matches!(egress_plan, EgressPlan::Proxy { .. });
         EnforcementPlan {
             worktree: i.worktree.to_path_buf(),
             worktree_writable,
@@ -1245,6 +1298,9 @@ impl EnvelopeEnforcer {
             ligus_mcp_socket,
             gateway,
             local_servers,
+            linked: if proxied { linked } else { Vec::new() },
+            github_login: proxied && github_login,
+            granted: proxied && person_scoped && i.granted,
         }
     }
 }
@@ -1289,9 +1345,8 @@ pub trait TurnExecutor: Send + Sync {
     }
 }
 
-/// A child with no OS confinement: the plan's environment (no proxy
-/// variables: there is no proxy to go through, only a gateway route when
-/// the turn's model goes through one), its cwd, and a session of its own.
+/// A child with no OS confinement: the plan's environment with the proxy
+/// variables (as a sandboxed turn gets), its cwd, and a session of its own.
 pub fn open_command(program: &OsStr, args: &[OsString], cwd: &Path, plan: &EnforcementPlan, proxy: Option<&EgressProxy>) -> io::Result<std::process::Command> {
     let mut c = ligus_core::process_util::command(program);
     c.args(args).current_dir(cwd).env_clear().envs(unsandboxed_env(plan, proxy));
@@ -1299,18 +1354,14 @@ pub fn open_command(program: &OsStr, args: &[OsString], cwd: &Path, plan: &Enfor
     Ok(c)
 }
 
-/// An unsandboxed child's environment: the plan's (the same allow-list as a
-/// sandboxed turn's), plus only the model gateway's route variables when the
-/// turn's model goes through one. No `HTTPS_PROXY`: it would be advisory.
+/// An unsandboxed child's environment: exactly a sandboxed turn's
+/// ([`plan_env`]): the plan's allow-list, the proxy variables and a model
+/// gateway's route. The proxy carries this device's GitHub login, an access
+/// card's grants and linked hosts, so the turn keeps them. Without OS
+/// confinement `HTTPS_PROXY` is cooperative, not enforcing: a child that
+/// ignores it connects directly.
 pub fn unsandboxed_env(plan: &EnforcementPlan, proxy: Option<&EgressProxy>) -> Vec<(OsString, OsString)> {
-    let mut env = plan.env.clone();
-    if let (Some(p), Some(g)) = (proxy, &plan.gateway) {
-        for (k, v) in crate::model_gateway::cli_env(g.kind, g.api, &p.gateway_url(&g.name)) {
-            env.retain(|(x, _)| x != k.as_str());
-            env.push((k.into(), v.into()));
-        }
-    }
-    env
+    plan_env(plan, proxy)
 }
 
 /// No OS confinement: env allow-list and cwd checks only. Nothing a model
@@ -1543,6 +1594,21 @@ pub struct TurnPolicy {
     /// process and Ligus's command tool; never to stdio MCP servers or a
     /// proposal's pre-flight test.
     pub unsandboxed: Option<OffGuard>,
+    /// Hosts the person linked in the message that started the turn
+    /// (`egress::linked_hosts`; set by the turn engine from the trigger).
+    /// Applied only under an open, untightened envelope.
+    pub linked_hosts: Vec<String>,
+    /// This device's GitHub login applies to the turn's agent and commands
+    /// (`crate::github_login`). The host sets the device's opt-in; the turn
+    /// engine keeps it only when the people behind the turn qualify
+    /// (`ChatService::trigger_may_use_github_login`). Applied only under an
+    /// open, untightened envelope.
+    pub github_login: bool,
+    /// The hosts a person allowed this turn on an access card (agent access
+    /// requests), shared with every egress proxy the turn starts: a grant
+    /// applies to the next connection, a revoke closes the open ones. Set
+    /// by the turn engine; applied only under an open, untightened envelope.
+    pub access: Option<Arc<crate::egress::LiveGrants>>,
 }
 
 impl TurnPolicy {
@@ -1590,6 +1656,9 @@ impl TurnPolicy {
             // command sets it itself.
             shell_allowed: false,
             unsandboxed: None,
+            linked_hosts: Vec::new(),
+            github_login: false,
+            access: None,
         }
     }
 }
@@ -2205,17 +2274,51 @@ pub fn prepare_in(executor: &dyn TurnExecutor, spec: SpawnSpec<'_>, home: &Path,
         grants: &policy.grants,
         extra_home_read: &extra_home_read,
         user_config,
+        linked_hosts: &policy.linked_hosts,
+        github_login: policy.github_login,
+        granted: policy.access.is_some(),
     };
-    let plan = EnvelopeEnforcer::plan(&inputs);
+    let mut plan = EnvelopeEnforcer::plan(&inputs);
     protected_links_refusal(&plan).map_err(refuse)?;
     let kind = executor.kind();
-    // An unsandboxed child doesn't go through the proxy (it could ignore
-    // `HTTPS_PROXY` anyway): the proxy runs only to carry a model gateway's
-    // route, the one way such a turn reaches its model.
+    // This device's GitHub login: a per-turn CA and certificates, the
+    // child's CA bundle and `gh` config, and (macOS) `gh`'s socket.
+    let (github, github_socket) = if plan.github_login {
+        let source: Arc<dyn crate::github_login::TokenSource> = Arc::new(crate::github_login::DeviceLogin { data_dir: host.login_data_dir.clone() });
+        let login = Arc::new(crate::github_login::GithubLogin::new(source)?);
+        #[cfg(target_os = "macos")]
+        let socket = Some(crate::github_login::socket_path()?);
+        #[cfg(not(target_os = "macos"))]
+        let socket: Option<PathBuf> = None;
+        let files = crate::github_login::write_child_files(&tmp, &login, socket.as_deref())?;
+        for (k, v) in crate::github_login::child_env(&files, &login) {
+            plan.env.retain(|(x, _)| x != k.as_str());
+            plan.env.push((k.into(), v.into()));
+        }
+        (Some(login), socket)
+    } else {
+        (None, None)
+    };
+    // An unsandboxed turn starts the same proxy and gets the same proxy
+    // environment as a sandboxed one, so this device's GitHub login, an
+    // access card's grants, linked hosts and a model gateway's route keep
+    // working. Without OS confinement the proxy is cooperative, not
+    // enforcing: the child is pointed at it (`HTTPS_PROXY`), but nothing
+    // stops it from connecting elsewhere directly. An unsandboxed bubblewrap
+    // turn shares the host's network, so it reaches the proxy over loopback
+    // TCP like the other tiers, not through the sandbox's unix socket.
     let proxy = match &plan.egress {
-        EgressPlan::Proxy { allow } if unsandboxed.is_none() || plan.gateway.is_some() => {
+        EgressPlan::Proxy { allow } => {
             let sock = (kind == ExecutorKind::Bwrap && unsandboxed.is_none()).then(|| tmp.join(".ligus-egress.sock"));
-            Some(EgressProxy::start_with(allow.clone(), sock.as_deref(), gateway.into_iter().collect())?)
+            Some(EgressProxy::start_opts(crate::egress::ProxyOptions {
+                allow: allow.clone(),
+                unix_socket: sock,
+                routes: gateway.into_iter().collect(),
+                public_only: plan.linked.clone(),
+                github,
+                github_socket,
+                granted: if plan.granted { policy.access.clone() } else { None },
+            })?)
         }
         _ => None,
     };
@@ -2458,6 +2561,9 @@ pub fn effective_policy_in(
         grants,
         extra_home_read: &[],
         user_config: false,
+        linked_hosts: &[],
+        github_login: false,
+        granted: false,
     });
     let runtime_reasons = runtime_home_read(purpose, home, false);
     let toolchain = toolchain_allow(home, path_var, env, &|p| p.exists());
@@ -2547,3 +2653,5 @@ mod home_tests;
 mod review2_tests;
 #[cfg(all(test, unix))]
 mod local_servers_tests;
+#[cfg(test)]
+mod access_tests;

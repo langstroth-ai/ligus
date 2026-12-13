@@ -1,6 +1,6 @@
 {
-  "tag": "v0.5.0",
-  "name": "Ligus 0.5.0",
+  "tag": "v0.7.0",
+  "name": "Ligus 0.7.0",
   "url": "https://github.com/langstroth-ai/ligus/releases/latest",
-  "notes": "Ligus (short for ligustica) 0.5.0 makes you one person on all your devices: link a new device with a short code, and one link brings all your workspaces. Adding an agent is one step, with its model and where it runs. A turn that can't run says so instead of quietly falling back, and a Set up Ligus checklist shows what's left. Update the box and every device first. See https://docs.langstroth.ai/ligus/reference/whats-new/."
+  "notes": "Ligus (short for ligustica) 0.7.0 makes the workspace key and the phone's connection quantum-safe: what the relay stores and what crosses it stays closed even to someone who records it today and has a quantum computer years from now. Update every device, the box and the phone app; once a device runs 0.7, don't roll it back. See https://docs.langstroth.ai/ligus/reference/whats-new/."
 }

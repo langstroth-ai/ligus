@@ -1,8 +1,8 @@
 # First launch
 
 Ligus is a desktop app for macOS, Windows and Linux. On first launch it
-asks whether this is your first device with Ligus, then sets up your name,
-secures your first workspace and adds an agent.
+shows one screen: your name, the agents it found, a code folder, security
+and your phone. Only your name is needed.
 
 ## Install
 
@@ -34,52 +34,67 @@ from source, are unsigned, so first launch needs a nudge:
 
 ## First run
 
-The first run opens on one question: **Is this your first device with
-Ligus?**
+The first run is one screen. The headline, **Welcome to Ligus.**, says how
+many agents are ready, from what Ligus found on this device.
 
-![Welcome to Ligus: Is this your first device with Ligus? with Yes, start here and I already use Ligus on another device (demo data)](../images/desktop-onboarding-first-light.png#only-light){ width="488" loading=lazy }
-![Welcome to Ligus: Is this your first device with Ligus? with Yes, start here and I already use Ligus on another device (demo data)](../images/desktop-onboarding-first-dark.png#only-dark){ width="488" loading=lazy }
+![Welcome to Ligus. 3 agents ready.: the first run's one screen, with rows for You, Agents (Claude Code, GitHub Copilot CLI and Ollama found), Code folder, Security and Phone, then Start (demo data)](../images/desktop-onboarding-first-light.png#only-light){ width="560" loading=lazy }
+![Welcome to Ligus. 3 agents ready.: the first run's one screen, with rows for You, Agents (Claude Code, GitHub Copilot CLI and Ollama found), Code folder, Security and Phone, then Start (demo data)](../images/desktop-onboarding-first-dark.png#only-dark){ width="560" loading=lazy }
 
-- **I already use Ligus on another device**: this computer becomes one
-  more of your devices, not a new you (starting again would make a second
-  you, with its own name and keys). It asks no name and makes no workspace.
-  On your other device, open **Settings → Profile → My devices → Add a
-  computer**: it shows **Link a device** with a code like `K7Q-4MX`. Type it
-  here and choose **Continue** (or paste the approval address it shows
-  under **Other ways to link**). Both screens show the same code: check it, choose **Codes
-  match**, and confirm on your other device with your passkey. Then choose
-  **Link** when this computer asks **Link this computer as Ana?**. Your
-  workspace and your profile come from your other device. If your relay
-  can't carry the request, choose **Use a request code instead** (see
-  [From a second desktop](../features/linked-devices.md#desktop)). One link
-  brings every workspace your other device can add it to (see
-  [All your workspaces at once](../features/linked-devices.md#all-workspaces)).
-  **Back** returns to the question.
-- **Yes, start here**: three steps, counted off by the dots at the top.
+- **You**: a display name (prefilled from git) and, optionally, a picture.
+  Ligus has already made your account key and this device's key behind the
+  scenes; your safety code is behind the **?** (see below).
+- **Agents**: what Ligus found here: Claude Code, Codex, the coding CLIs
+  installed on this device and Ollama. A CLI that isn't signed in says
+  **Sign in first:** and the command to run. Ligus only reads what's
+  installed and a CLI's own sign-in state, never another tool's credentials
+  or history. **Add an agent** opens the **Add an agent** sheet in place: a
+  name, what answers (the coding CLIs on this device, a model server such
+  as Ollama, an Anthropic or OpenAI-compatible API key, and anything your
+  hosts offer), its model and where it runs. Ligus picks the best one it
+  finds, with a test turn on (see [Add an agent](set-up.md#add-an-agent)).
+  The **"Let agents edit files and run commands"** checkbox sets the
+  permission mode.
+- **Code folder**: **Choose…** picks the folder agents work in. It's bound
+  to your first workspace on this device only.
+- **Security**: **Set up** creates a passkey, then your recovery key (24
+  words, shown once). The passkey confirms changes to who's in a workspace
+  and what agents may do. Security is optional here, but inviting people
+  needs it; you can do it later in **Settings → Passkeys & keys**. Once the
+  words are on screen, **Start** waits until you choose **I wrote them
+  down**.
+- **Phone**: **Set up after Start** finishes the first run and opens
+  **Settings → Set up Ligus**, for a phone, a home box or your other
+  computers.
 
-1. **You**: a display name (prefilled from git) and, optionally, a
-   picture. Ligus has already made your account key and this device's key
-   behind the scenes; your safety code is behind the **?** (see below).
-2. **Secure**: Ligus makes your first workspace, named after you, then one
-   button creates a passkey and your recovery key (24 words, shown once:
-   write them down). The passkey confirms changes to who's in a workspace
-   and what agents may do. The only way past this step before it's done is
-   **Finish later**, which asks first; finish it any time in **Settings →
-   Passkeys & keys**.
-3. **Agent**: the **Add an agent** sheet: a name, what answers (the
-   coding CLIs on this Mac with their sign-in state, a model server such as
-   Ollama, an Anthropic or OpenAI-compatible API key, and anything your
-   hosts offer), its model and where it runs. Ligus picks the best one it
-   finds, with a test turn on. A **"Let agents edit files and run
-   commands"** checkbox sets the permission mode. One button adds the agent
-   (see [Add an agent](set-up.md#add-an-agent)).
+**Start** needs only a name. Ligus makes your first workspace, named after
+you (for example "Ana's workspace"), the first time something needs it:
+**Add an agent**, **Choose…**, Security's **Set up**, or **Start**.
 
 ![The Add an agent sheet: the coding CLIs on this device with their sign-in state, a local model or a gateway on a host, then a name, a model and a test turn (demo data)](../images/desktop-add-agent-light.png#only-light){ width="460" loading=lazy }
 ![The Add an agent sheet: the coding CLIs on this device with their sign-in state, a local model or a gateway on a host, then a name, a model and a test turn (demo data)](../images/desktop-add-agent-dark.png#only-dark){ width="460" loading=lazy }
 
-The project folder, the relay and your team come up when they first mean
-something: pick a folder from the sidebar, and invite people or join a
-team from **＋** in the workspace rail (the
+### Already use Ligus on another device?
+
+Choose **Already use Ligus on another device? Link this one instead.** at
+the bottom of the screen (it's there until your first workspace is made).
+This computer becomes one more of your devices, not a new you (starting
+here would make a second you, with its own name and keys). It asks no name
+and makes no workspace. On your other device, open **Settings → Profile →
+My devices → Add a computer**: it shows **Link a device** with a code like
+`K7Q-4MX`. Type it here and choose **Continue** (or paste the approval
+address it shows under **Other ways to link**). Both screens show the same
+code: check it, choose **Codes match**, and confirm on your other device
+with your passkey. Then choose **Link** when this computer asks **Link this
+computer as Ana?**. Your workspace and your profile come from your other
+device. If your relay can't carry the request, choose **Use a request code
+instead** (see [From a second desktop](../features/linked-devices.md#desktop)).
+One link brings every workspace your other device can add it to (see
+[All your workspaces at once](../features/linked-devices.md#all-workspaces)).
+**Back** returns to the first screen.
+
+The relay and your team come up when they first mean something: click
+the workspace name at the top of the sidebar and choose **Create or join a
+workspace…** to invite people or join a team (the
 [community relay](../../operate/networking/community-relay.md) is
 preselected there). The theme is in **Settings → Appearance**. See
 [Onboarding](../features/onboarding.md) for the details.
@@ -116,8 +131,8 @@ people compare with the code they see for you (see
 - **More devices** join your account from **Settings → Profile → My
   devices** (**Add a phone**, **Add a computer**). They don't sign in
   anywhere. **Add a computer** shows a short code, and the computer types
-  it in the desktop app's first run (**I already use Ligus on another
-  device**), in `lt` (**Add to my devices**) or with `ligus devices request
+  it in the desktop app's first run (**Already use Ligus on another device? Link this one
+  instead.**), in `lt` (**Add to my devices**) or with `ligus devices request
   --code`. Don't invite yourself from another computer: that makes
   a second member. See [Add a computer](../features/linked-devices.md).
 - **Commits** Ligus makes on your behalf are attributed to the commit email

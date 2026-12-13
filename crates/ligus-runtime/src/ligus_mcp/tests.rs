@@ -20,6 +20,10 @@ pub(crate) struct Host {
     pub started: Mutex<Vec<(Uuid, Uuid, Uuid)>>,
     pub forge: Mutex<Option<super::forge_tools::ForgeBinding>>,
     pub staged: Mutex<Vec<(String, Vec<u8>)>>,
+    /// What `detect_mcp` returns (`None`: the host doesn't look).
+    pub detected: Mutex<Option<Vec<crate::mcp_detect::DetectedMcp>>>,
+    /// The setup surface `connect_tool` runs the flow on (`None`: none).
+    pub setup: Mutex<Option<crate::setup::fake::Fake>>,
 }
 
 impl LigusHost for Host {
@@ -35,6 +39,15 @@ impl LigusHost for Host {
     fn stage_attachment(&self, _proposal_id: Uuid, sha256: &str, bytes: &[u8]) -> Result<(), String> {
         self.staged.lock().unwrap().push((sha256.to_string(), bytes.to_vec()));
         Ok(())
+    }
+    fn detect_mcp(&self, _ws: Uuid, _chat: Uuid) -> Option<Vec<crate::mcp_detect::DetectedMcp>> {
+        self.detected.lock().unwrap().clone()
+    }
+    fn connect_tool(&self, _ws: Uuid, inputs: &crate::setup::Inputs, dry_run: bool) -> Option<crate::setup::Outcome> {
+        let mut g = self.setup.lock().unwrap();
+        let ops = g.as_mut()?;
+        let opts = crate::setup::RunOpts { dry_run, ..Default::default() };
+        Some(crate::setup::run(crate::setup::FlowId::Tool, ops, inputs, &crate::setup::Secrets::new(), &opts))
     }
 }
 
@@ -75,7 +88,7 @@ pub(crate) fn world() -> World {
     let trigger = svc.post_user_message(chat.id, wid, "please fix the bug").unwrap();
     // The turn's placeholder answers the request, as a host's turn does.
     let reply = svc.begin_assistant_message(chat.id, wid, "coder", "rt", Some(agent_id), Some(trigger.id)).unwrap();
-    let host = Arc::new(Host { svc: Mutex::new(svc), started: Mutex::new(Vec::new()), forge: Mutex::new(None), staged: Mutex::new(Vec::new()) });
+    let host = Arc::new(Host { svc: Mutex::new(svc), started: Mutex::new(Vec::new()), forge: Mutex::new(None), staged: Mutex::new(Vec::new()), detected: Mutex::new(None), setup: Mutex::new(None) });
     let mcp = LigusMcp::new(host.clone());
     World { host, mcp, wid, chat: chat.id, agent: agent_id, reviewer, reply, _dir: dir }
 }
@@ -90,6 +103,7 @@ pub(crate) fn spec(w: &World, budgets: Budgets) -> TurnSpec {
         worktree: None,
         budgets,
         ttl: Duration::from_secs(600),
+        access: None,
     }
 }
 
@@ -448,6 +462,100 @@ async fn handoff_starts_the_receiver_once() {
     let card = s.flow.handoffs.last().unwrap();
     assert_eq!(card.via, "tool");
     assert_eq!(card.parcel.as_ref().unwrap().key_files, vec!["src/lib.rs"]);
+}
+
+/// A coordinator fans out to two agents: one card each in one group, both
+/// started now, each a pending turn; a worker can't fan out again; when both
+/// have answered the coordinator has one gathering turn, primed with their
+/// replies as data, and none once it has replied.
+#[tokio::test]
+async fn fan_out_starts_workers_and_the_coordinator_gathers_once() {
+    let w = world();
+    let tester = {
+        let mut svc = w.host.svc.lock().unwrap();
+        let mut t = WorkspaceAgent::new("tester", "rt");
+        t.owner_actor_id = svc.author().id.clone();
+        let id = t.id;
+        svc.add_agent(w.chat, w.wid, t).unwrap();
+        id
+    };
+    let turn = w.mcp.begin_turn(spec(&w, Budgets::default()));
+    // Refused before anything is written: one part, a person, itself, twice.
+    for bad in [
+        json!({"tasks": [{"to": "reviewer", "task": "review"}]}),
+        json!({"tasks": [{"to": "reviewer", "task": "a"}, {"to": "Alex", "task": "b"}]}),
+        json!({"tasks": [{"to": "reviewer", "task": "a"}, {"to": "coder", "task": "b"}]}),
+        json!({"tasks": [{"to": "reviewer", "task": "a"}, {"to": "reviewer", "task": "b"}]}),
+        json!({"tasks": [{"to": "reviewer", "task": "a"}, {"to": "tester", "task": "  "}]}),
+    ] {
+        assert!(turn.call("ligus_fan_out", &bad).await.is_error, "{bad}");
+    }
+    assert!(w.host.started.lock().unwrap().is_empty());
+    let r = turn.call("ligus_fan_out", &json!({"tasks": [{"to": "reviewer", "task": "Review the parser change"}, {"to": "@tester", "task": "Write tests for the parser"}]})).await;
+    assert!(!r.is_error, "{}", r.text);
+    assert_eq!(body(&r)["workers"].as_array().unwrap().len(), 2);
+    assert_eq!(*w.host.started.lock().unwrap(), vec![(w.chat, w.reviewer, w.reply), (w.chat, tester, w.reply)]);
+    // One fan-out per turn.
+    assert!(turn.call("ligus_fan_out", &json!({"tasks": [{"to": "reviewer", "task": "x"}, {"to": "tester", "task": "y"}]})).await.is_error);
+
+    let s = w.host.svc.lock().unwrap().load(w.chat).unwrap().unwrap();
+    let groups = ligus_core::flow::fan_out::groups(&s);
+    assert_eq!((groups.len(), groups[0].workers.len(), groups[0].anchor), (1, 2, w.reply));
+    let pending: Vec<Uuid> = crate::pending_turns(&s).iter().map(|p| p.agent_id).collect();
+    assert!(pending.contains(&w.reviewer) && pending.contains(&tester), "{pending:?}");
+    // The worker's history is the person's request and its part, nothing else.
+    let scoped = crate::turn_engine::fan_out_scope(&s, w.reviewer, Some(w.reply)).expect("a worker");
+    assert!(crate::turn_engine::fan_out_scope(&s, w.reviewer, Some(Uuid::new_v4())).is_none(), "another turn keeps its history");
+    // Nobody else can write a fan-out card: not a person, not as another agent.
+    {
+        let mut svc = w.host.svc.lock().unwrap();
+        let mut forged = s.flow.handoffs.last().unwrap().clone();
+        forged.id = Uuid::new_v4();
+        forged.to = w.agent.to_string();
+        let e = svc.record_flow(w.chat, w.wid, FlowRecord::Handoff(forged.clone())).unwrap_err().to_string();
+        assert!(e.contains("coordinating agent"), "a person: {e}");
+        assert!(svc.as_agent(Some(w.reviewer), |svc| svc.record_flow(w.chat, w.wid, FlowRecord::Handoff(forged.clone()))).is_err(), "another agent");
+        assert!(svc.as_agent(None, |svc| svc.record_flow(w.chat, w.wid, FlowRecord::Handoff(forged))).is_err(), "the primary runtime");
+    }
+    assert_eq!(scoped.len(), 1);
+    assert!(scoped[0].content.contains("please fix the bug") && scoped[0].content.contains("one part"), "{}", scoped[0].content);
+
+    // A worker can't start workers.
+    let worker_reply = w.host.svc.lock().unwrap().begin_assistant_message(w.chat, w.wid, "reviewer", "rt", Some(w.reviewer), Some(w.reply)).unwrap();
+    let mut wspec = spec(&w, Budgets::default());
+    (wspec.agent_id, wspec.author, wspec.message_id) = (Some(w.reviewer), "reviewer".into(), worker_reply);
+    let wturn = w.mcp.begin_turn(wspec);
+    let r = wturn.call("ligus_fan_out", &json!({"tasks": [{"to": "tester", "task": "x"}, {"to": "coder", "task": "y"}]})).await;
+    assert!(r.is_error && r.text.contains("can't start workers"), "{}", r.text);
+    drop(wturn);
+
+    // Both answer; then the coordinator gathers, once.
+    {
+        let mut svc = w.host.svc.lock().unwrap();
+        svc.complete_assistant_message(w.chat, w.wid, w.reply, "Splitting this.").unwrap();
+        svc.complete_assistant_message(w.chat, w.wid, worker_reply, "Reviewed: one nit.").unwrap();
+    }
+    let s = w.host.svc.lock().unwrap().load(w.chat).unwrap().unwrap();
+    assert!(ligus_core::flow::fan_out::pending_joins(&s).is_empty(), "tester is still working");
+    let tester_reply = {
+        let mut svc = w.host.svc.lock().unwrap();
+        let r = svc.begin_assistant_message(w.chat, w.wid, "tester", "rt", Some(tester), Some(w.reply)).unwrap();
+        svc.complete_assistant_message(w.chat, w.wid, r, "Added 4 tests.").unwrap();
+        r
+    };
+    let s = w.host.svc.lock().unwrap().load(w.chat).unwrap().unwrap();
+    let join: Vec<_> = crate::pending_turns(&s).into_iter().filter(|p| p.agent_id == w.agent).collect();
+    assert_eq!(join.len(), 1);
+    assert_eq!(join[0].message_id, tester_reply);
+    let worker_msg = s.messages.iter().find(|m| m.id == tester_reply).unwrap();
+    assert_eq!(ligus_core::flow::fan_out::thread_anchor(&s, worker_msg), Some(w.reply));
+    {
+        let mut svc = w.host.svc.lock().unwrap();
+        let r = svc.begin_assistant_message(w.chat, w.wid, "coder", "rt", Some(w.agent), Some(tester_reply)).unwrap();
+        svc.complete_assistant_message(w.chat, w.wid, r, "Both parts are in.").unwrap();
+    }
+    let s = w.host.svc.lock().unwrap().load(w.chat).unwrap().unwrap();
+    assert!(crate::pending_turns(&s).iter().all(|p| p.agent_id != w.agent), "gathered once");
 }
 
 /// The comparable shape of a chat's agent effects: proposals, sets, marks,

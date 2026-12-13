@@ -53,20 +53,18 @@ describe("focus mode and the needs-you badge", () => {
         <App />
       </QueryClientProvider>,
     );
-    expect(await screen.findByPlaceholderText("Search chats")).toBeInTheDocument();
-    expect(screen.getByRole("contentinfo", { name: "Status" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Search chats" })).toBeInTheDocument();
     // The dock and the sidebar's Inbox row count the two questions.
     await waitFor(() => expect(calls.some((c) => c.cmd === "set_needs_you_count" && (c.args as { count: number }).count === 2)).toBe(true));
 
     press(".", "Period");
-    expect(screen.queryByPlaceholderText("Search chats")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Search chats" })).toBeNull();
     expect(screen.queryByRole("contentinfo", { name: "Status" })).toBeNull();
     // One quiet badge and a way out stay.
     expect(screen.getByTestId("focus-controls")).toHaveTextContent("2 need you");
 
     press(".", "Period");
-    expect(screen.getByPlaceholderText("Search chats")).toBeInTheDocument();
-    expect(screen.getByRole("contentinfo", { name: "Status" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Search chats" })).toBeInTheDocument();
     expect(screen.queryByTestId("focus-controls")).toBeNull();
   });
 });

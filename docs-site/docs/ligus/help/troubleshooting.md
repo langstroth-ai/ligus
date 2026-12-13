@@ -46,7 +46,8 @@ at a new, empty dir.
 **Start with the sync state** at the left of the status bar, at the foot of
 the window. It shows **live** (with a lock when end-to-end encrypted),
 **error** (hover for the reason), **offline**, or an amber **limited** state (see
-[The relay refuses writes](#relay-refusals)). Then, on every device:
+[The relay refuses writes](#relay-refusals)). The bar is hidden while sync is live and nothing
+else needs a glance; Settings → Team sync shows the same state. Then, on every device:
 
 1. **Same relay URL and room** (Settings → Team sync). Workspaces created
    with **Add workspace → Create** have random room ids; join them with the
@@ -253,9 +254,12 @@ and [If adding the phone fails](../features/phone-app.md#add-phone-troubleshooti
    the turn is refused. `ligus doctor` says which tier the box has and why;
    see [The Linux agent sandbox](../../operate/ops/linux-sandbox.md).
    A tool call that fails with a network error may have hit the egress
-   allow-list: the chat shows a note. For dependency installs set
-   `LIGUS_SANDBOX_EGRESS_PRESETS=package-registries`; for other hosts use
-   `LIGUS_SANDBOX_EGRESS_ALLOW`.
+   allow-list: the chat shows a note. A link you send in your message is
+   allowed for that turn. To read GitHub set
+   `LIGUS_SANDBOX_EGRESS_PRESETS=github`; for dependency installs
+   `package-registries`; for other hosts use `LIGUS_SANDBOX_EGRESS_ALLOW`.
+   For `gh` and `git push` as the box's GitHub login, set
+   `LIGUS_SANDBOX_GITHUB_LOGIN=1` ([details](../features/code-hosts.md#github-login)).
 7. **Is it syncing at all?** Look for `sync: … retrying` lines in the log.
 8. **Egress restricted?** In Guarded mode or a locked chat, runtimes Ligus
    can't confine (aider, pi, Hermes, Antigravity, Copilot) are refused, with

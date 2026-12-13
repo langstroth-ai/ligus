@@ -42,6 +42,8 @@ const flags = {
   asks: params.get("asks") ?? "",
   // This device's person turned the sandbox off (`&unsandboxed=1`).
   unsandboxed: params.get("unsandboxed") === "1",
+  // An agy agent placed on a Mac, where it can't run.
+  agy: params.get("agy") === "1",
   // A relay without membership checks (People shows its "?" by the title).
   relayOff: params.get("relay") === "off",
 };
@@ -115,7 +117,7 @@ function handle(cmd: string, args: Args): unknown {
     case "task_state":
       return [];
     case "list_agents":
-      return flags.noAgents ? [] : fx.agents;
+      return flags.noAgents ? [] : flags.agy ? [...fx.agents, fx.agyOnAMac] : fx.agents;
     case "set_agent_access":
       return null;
     case "get_agent_usage":
@@ -161,6 +163,15 @@ function handle(cmd: string, args: Args): unknown {
       return fx.skills;
     case "list_mcp_servers":
       return flags.noAgents ? [] : fx.mcpServers;
+    case "detect_mcp_servers":
+      // Found on this device: one to add, one already added, one that
+      // needs a token, one that needs env vars (names only).
+      return [
+        { id: "memory", name: "memory", kind: "command", target: "npx -y @modelcontextprotocol/server-memory", source: "Claude Code", path: "~/.claude.json", alreadyAdded: false, envKeys: [], hasHeaders: false, needsToken: false, problem: null },
+        { id: "fs", name: "fs", kind: "command", target: "npx -y @modelcontextprotocol/server-filesystem ~/notes", source: "Cursor", path: "~/.cursor/mcp.json", alreadyAdded: !flags.noAgents, envKeys: [], hasHeaders: false, needsToken: false, problem: null },
+        { id: "linear", name: "linear", kind: "url", target: "https://mcp.linear.app/mcp", source: ".mcp.json", path: "~/code/app/.mcp.json", alreadyAdded: false, envKeys: [], hasHeaders: true, needsToken: true, problem: null },
+        { id: "weather", name: "weather", kind: "command", target: "uvx weather-mcp", source: "Claude Desktop", path: "~/Library/Application Support/Claude/claude_desktop_config.json", alreadyAdded: false, envKeys: ["WEATHER_API_KEY"], hasHeaders: false, needsToken: false, problem: "needs environment variable WEATHER_API_KEY: add it by hand" },
+      ];
     case "list_vaults":
       return fx.vaults;
     case "list_workflows":
@@ -260,6 +271,17 @@ function handle(cmd: string, args: Args): unknown {
       return null;
     case "get_workspace_cli_user_config":
       return false;
+    case "get_github_login_for_agents":
+      return { enabled: false, source: "gh", detail: "Uses the GitHub CLI's login on this device (gh auth login)." };
+    case "set_github_login_for_agents":
+    case "set_accept_access_grants":
+    case "revoke_access_grant":
+    case "drop_access_grant":
+      return null;
+    case "get_accept_access_grants":
+      return false;
+    case "list_access_grants":
+      return [];
     case "get_chat_lockdown":
       return fx.lockdown(flags.lockdown);
     case "list_guard_signals":
@@ -291,6 +313,10 @@ function handle(cmd: string, args: Args): unknown {
       return fx.board;
     case "flow_home":
       return fx.home;
+    case "flow_ask_reviewers":
+      return 1;
+    case "flow_routed_replies":
+      return [];
     case "get_connection_settings":
       return fx.connection;
     case "get_agent_tool_settings":

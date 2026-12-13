@@ -16,7 +16,8 @@ already share a workspace with.
 
 ## Create / join a team (the ＋ button) {#create-join-a-team-the-button}
 
-The common path is the **workspace rail's ＋ button**, which opens
+The common path is the workspace menu: click the workspace name at the
+top of the sidebar and choose **Create or join a workspace…**, which opens
 the **Add workspace** modal with two tabs:
 
 **Create** — name the workspace and Ligus spins up a private,
@@ -101,7 +102,7 @@ for a desktop. See [Ligus on your phone](phone-app.md#safety-codes-invites-and-d
 
 ## Invite someone you already share a workspace with
 
-In **People** (left rail), pick the person and **Invite to…** a workspace you
+In **People** (the People icon at the bottom of the sidebar), pick the person and **Invite to…** a workspace you
 administer. Ligus:
 
 1. Takes their devices' encryption keys from the signed logs of a workspace
@@ -137,7 +138,8 @@ for how to run one.
 
 ## Leaving a workspace
 
-Right-click a workspace in the rail and choose **Leave workspace**. One line
+Click the workspace name at the top of the sidebar, then the **⋯** on the
+workspace's row (or right-click the row), and choose **Leave workspace**. One line
 says what happens, and it depends on the workspace's
 [rules](workspace-rules.md):
 

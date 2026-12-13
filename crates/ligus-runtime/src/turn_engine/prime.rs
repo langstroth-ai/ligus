@@ -40,6 +40,9 @@ pub const MARK_GUIDANCE: &str = r#"Coordinate through workspace marks rather tha
 /// Both directive guidance blocks.
 pub const DIRECTIVE_GUIDANCE: [&str; 2] = [HANDOFF_GUIDANCE, MARK_GUIDANCE];
 
+/// The most of each worker's reply a coordinator's gathering turn is given.
+pub const JOIN_REPLY_CHARS: usize = 6000;
+
 /// The most marks shown in an agent's context.
 pub const MARKS_IN_CONTEXT: usize = 15;
 /// Other agents' task-state slots put in a turn's context, at most.
@@ -144,6 +147,14 @@ pub fn prime(
             let wait = flow::EdgeWait { edge: "handoff".into(), reference: card.id.to_string(), wait_ms: (now - card.at_ms).max(0), host_id: String::new(), at_ms: now };
             if let Err(e) = svc.record_flow(session.id, session.workspace_id, FlowRecord::EdgeWait(wait)) {
                 tracing::warn!(target: "flow", "couldn't record a hand-off wait: {e}");
+            }
+        }
+    }
+    // A coordinator whose fan-out has finished: its workers' replies.
+    if let Some(me_id) = agent_id {
+        if let Some(j) = flow::fan_out::pending_joins(session).into_iter().find(|j| j.coordinator == me_id) {
+            if let Some(g) = flow::fan_out::groups(session).into_iter().find(|g| g.group == j.group) {
+                blocks.push(flow::fan_out::join_block(&g, JOIN_REPLY_CHARS));
             }
         }
     }

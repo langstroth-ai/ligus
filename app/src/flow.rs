@@ -305,6 +305,12 @@ fn candidates(state: &AppState, svc: &ChatService, session: &ChatSession, view: 
         if !host_live(&a.host_id) || !svc.agent_usable_for(session.workspace_id, session.id, trigger, a.id) {
             continue;
         }
+        // A headless host (`ligus serve`, `ligus worker`) answers mentions,
+        // hand-offs and fan-out joins, never a routing decision: a routed
+        // turn sent there would wait forever.
+        if !takes_routed_work(&a.host_id, &hosts) {
+            continue;
+        }
         // An agent whose host says it has no checkout of this chat's repo
         // is dropped like an offline one (advisory; that host refuses anyway).
         if let Some(repo) = session.repo.as_ref().and_then(|r| r.repo_id) {
@@ -324,6 +330,13 @@ fn candidates(state: &AppState, svc: &ChatService, session: &ChatSession, view: 
     out
 }
 
+/// Whether an agent on `host_id` can answer a routed (un-addressed) turn:
+/// this device or another member's desktop (both follow the logged decision),
+/// not a headless host, which only picks up explicit mentions.
+fn takes_routed_work(host_id: &str, hosts: &[ligus_core::WorkspaceHost]) -> bool {
+    host_id.is_empty() || !hosts.iter().any(|h| h.id == host_id && h.kind == ligus_core::HostKind::Worker)
+}
+
 /// With no participants picked, whether an agent belongs to one of the people
 /// behind `trigger` (everything does in the device-local workspace). The
 /// same on every device: it reads only the log.
@@ -340,7 +353,10 @@ fn own_agent_filter(svc: &ChatService, session: &ChatSession, trigger: Uuid) -> 
 /// pick here, if recent and its last turn here didn't fail.
 fn thread_memory(session: &ChatSession, now_ms: i64) -> Option<String> {
     let last = session.flow.route_decisions.values().max_by_key(|d| d.at_ms)?;
-    if now_ms - last.at_ms > THREAD_MEMORY_MS || last.shadow_choice == flow::PRIMARY {
+    // The primary keeps its thread too: otherwise every follow-up to a chat
+    // the primary is carrying is a fresh draw, and a near-even score hands
+    // half of them to some other agent mid-conversation.
+    if now_ms - last.at_ms > THREAD_MEMORY_MS {
         return None;
     }
     let failed = session
@@ -408,7 +424,17 @@ pub(crate) fn route_target(
         return (base, None);
     }
     if let Some(d) = session.flow.route_decisions.get(&trigger_id) {
-        return (target_of(d, session).or(base), None);
+        // A decision logged before headless hosts were left out may name an
+        // agent on one; nothing would ever answer it, so the primary does.
+        let target = match target_of(d, session) {
+            Some(DispatchTarget::Agent(id)) => {
+                let hosts = svc.list_hosts(session.workspace_id).unwrap_or_default();
+                let on_headless = session.workspace_agents.iter().any(|a| a.id == id && !takes_routed_work(&a.host_id, &hosts));
+                Some(if on_headless { DispatchTarget::Primary } else { DispatchTarget::Agent(id) })
+            }
+            t => t,
+        };
+        return (target.or(base), None);
     }
     let s = settings(state);
     // Automatic assignment is experimental and off by default: off, nothing
@@ -810,7 +836,7 @@ async fn auto_pickup(app: &AppHandle, state: &State<'_, AppState>) {
     };
     let Some(row) = board(&view, flow::now_ms(), true)
         .into_iter()
-        .find(|r| r.item.claimed_by.is_empty() && r.suggested.as_deref().is_some_and(runs_here) && !busy_chats.contains(&r.item.session_id))
+        .find(|r| r.item.claimed_by.is_empty() && r.suggested.as_deref().is_some_and(runs_here) && !busy_chats.contains_key(&r.item.session_id))
     else {
         return;
     };
@@ -1739,6 +1765,7 @@ fn record_handoff(
         via: "mention".into(),
         parcel,
         at_ms: flow::now_ms(),
+        fan_out: None,
     };
     record(state, session.id, session.workspace_id, FlowRecord::Handoff(card));
 }
@@ -1788,6 +1815,7 @@ pub(crate) fn record_stage_handoff(
             via: "stage".into(),
             parcel: None,
             at_ms: flow::now_ms(),
+            fan_out: None,
         };
         record(state, session.id, session.workspace_id, FlowRecord::Handoff(card));
     }
@@ -1797,9 +1825,11 @@ pub(crate) fn record_stage_handoff(
 // Commands
 // ---------------------------------------------------------------------------
 
+// Off the main thread: it takes the service lock, which a write holds
+// while it waits for a passkey (command_thread_tests).
 #[tauri::command]
-pub(crate) fn flow_get_settings(state: State<'_, AppState>) -> FlowSettings {
-    settings(&state)
+pub(crate) async fn flow_get_settings(ligus_app: tauri::AppHandle) -> FlowSettings {
+    crate::off_main(ligus_app, |app| settings(&tauri::Manager::state::<AppState>(app))).await
 }
 
 #[tauri::command]
@@ -2581,6 +2611,39 @@ diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n";
         assert_eq!(thread_memory(&s, now), Some(key));
     }
 
+    #[test]
+    fn thread_memory_keeps_the_primary_too() {
+        let mut s = session_with(&["lab"]);
+        let now = 10 * 3_600_000;
+        let d = ligus_core::flow::RouteDecision {
+            trigger_id: Uuid::new_v4(),
+            task_class: "question".into(),
+            chosen: flow::PRIMARY.into(),
+            preferred: flow::PRIMARY.into(),
+            explore: false,
+            mode: RouteMode::Live,
+            shadow_choice: flow::PRIMARY.into(),
+            reason: flow::route::RouteReason::Sampled,
+            epsilon: 0.17,
+            scores: Default::default(),
+            excluded: vec![],
+            at_ms: now - 60_000,
+        };
+        s.flow.apply(&FlowRecord::RouteDecision(d));
+        assert_eq!(thread_memory(&s, now).as_deref(), Some(flow::PRIMARY));
+    }
+
+    #[test]
+    fn headless_hosts_never_take_routed_work() {
+        let host = |id: &str, kind: &str| -> ligus_core::WorkspaceHost {
+            serde_json::from_value(serde_json::json!({"id": id, "kind": kind, "label": id})).unwrap()
+        };
+        let hosts = vec![host("box", "worker"), host("mac", "device")];
+        assert!(!takes_routed_work("box", &hosts), "a serve or worker only answers mentions");
+        assert!(takes_routed_work("mac", &hosts), "another desktop follows the decision");
+        assert!(takes_routed_work("", &hosts), "unpinned agents run where the message is");
+    }
+
     /// The transcript's hand-off view adds the receiver's answer once it
     /// exists, and otherwise serializes exactly as the recorded card.
     #[test]
@@ -2601,6 +2664,7 @@ diff --git a/old.txt b/old.txt\ndeleted file mode 100644\n";
             via: "mention".into(),
             parcel: None,
             at_ms: 100,
+            fan_out: None,
         };
         flow.apply(&FlowRecord::Handoff(card.clone()));
         let before = serde_json::to_value(&handoff_views(&flow)[0]).unwrap();

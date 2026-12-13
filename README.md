@@ -132,14 +132,14 @@ More: [Install with Homebrew](https://docs.langstroth.ai/ligus/getting-started/h
 
 ## Quick start
 
-**Desktop.** Launch Ligus. The first run asks **Is this your first device
-with Ligus?**
+**Desktop.** Launch Ligus. The first run is one screen: your name, the
+agents it found on this device (add one in place), your code folder, a
+passkey and recovery key, and your phone. Only a name is needed to
+**Start**.
 
-- **Yes, start here** asks your name, makes your workspace, secures it with a
-  passkey and a recovery key, then adds your first agent.
-- **I already use Ligus on another device** links this one to your account
-  instead: type the short code your other device shows under **My devices →
-  Add a computer**, and confirm the matching code there with your passkey.
+Already use Ligus on another device? Choose **Link this one instead** at
+the bottom: type the short code your other device shows under **My devices
+→ Add a computer**, and confirm the matching code there with your passkey.
 
 Then open a chat, `@mention` your agent, and apply what it proposes from the
 Review pane. **Settings → Set up Ligus** shows what is left to set up.

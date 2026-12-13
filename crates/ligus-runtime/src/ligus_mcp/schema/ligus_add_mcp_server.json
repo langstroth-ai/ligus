@@ -1,0 +1,38 @@
+{
+  "description": "Ask the person of this device to connect an MCP server for every agent, with a short reason: one that ligus_detect_mcp_servers found (detected), or a command or an https URL you name (id with command or url). Ligus checks it first and refuses what can't be added (your role, no agent sandbox, Guarded mode, a token in the arguments, a server already there, one that needs environment variables or a token only the person can enter) before anyone sees it. Otherwise your turn pauses until the person answers on a card with Allow or Not now; on Allow, Ligus starts the server, lists its tools and saves it. Status connected (with its tool names; they are offered from the next turn), declined, no_answer, cancelled, or failed with the check that stopped it. Never put a token in the command or URL. One open request per turn; don't ask again for a server the person declined.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "description": "The command and its arguments, e.g. npx -y @modelcontextprotocol/server-memory.",
+        "maxLength": 2000,
+        "type": "string"
+      },
+      "detected": {
+        "description": "The id of a server ligus_detect_mcp_servers listed. Give this alone, without id, command or url.",
+        "maxLength": 40,
+        "type": "string"
+      },
+      "id": {
+        "description": "A short id for a server you name: lowercase letters, digits and -, up to 40.",
+        "maxLength": 40,
+        "type": "string"
+      },
+      "reason": {
+        "description": "Why you need it, in plain text, up to 140 characters. Shown to the person as your words.",
+        "maxLength": 140,
+        "type": "string"
+      },
+      "url": {
+        "description": "An https:// URL (http:// only for localhost).",
+        "maxLength": 2000,
+        "type": "string"
+      }
+    },
+    "required": [
+      "reason"
+    ],
+    "type": "object"
+  },
+  "name": "ligus_add_mcp_server"
+}

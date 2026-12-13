@@ -1,18 +1,17 @@
 # Right Rail
 
 The right side of the window is a single utility pane with a
-vertical icon strip you click to switch contents. Ten panes:
+vertical icon strip you click to switch contents. Nine panes:
 
 | Pane      | What's in it                                                    |
 |-----------|-----------------------------------------------------------------|
 | Agents & tools | Runtimes, workspace agent CRUD, MCP servers                |
 | Context   | Context-budget telemetry + summarize/compact controls           |
-| Review    | Pending proposals (quorum votes + agreement-gated implement) **and** queued work: unanswered agent mentions + host status |
+| Review    | Pending proposals (quorum votes + agreement-gated implement) **and** queued work: unanswered agent mentions + host status. Above them, only when there is some, the [backed-up review line and unassigned work](approvals.md); below, the [workspace notes](working-notes.md) |
 | People    | Members, presence, roles, invites                               |
 | Vaults    | Reference-material sources mounted into the session             |
 | Skills    | Instruction bundles injected into participants' prompts         |
 | Workflows | Agent-written pipelines: read-only definitions (run, pause, delete, ask an agent to change), live runs, gates. See [Agentic workflows](workflows.md) |
-| Flow      | The task board, review queue and hand-off waits, workspace marks, routing, careers, path zones and the home beacon. See [Flow](flow.md) |
 | Memory    | The workspace memory: shared notes agents read and propose changes to, and the proposals waiting for a person. See [Workspace memory and task state](memory.md) |
 | Activity  | Streaming runtime activity for the workspace                    |
 
@@ -26,8 +25,12 @@ vertical icon strip you click to switch contents. Ten panes:
 
 </div>
 
-Switching panes preserves the visible width. Click the `×` in the
-pane header to close the rail entirely. Each pane's header has a small `?`
+Open it with the panel icon at the right of the chat header, or **⌘J**.
+**Review** and **Agents & tools** also open from their icons in the row at
+the bottom of the sidebar; the other panes are on the rail's own icon
+strip, which is always shown. Switching panes preserves the visible width.
+Click the `×` in the pane header (or the panel icon again) to close the
+rail entirely. Each pane's header has a small `?`
 beside its title: hover it for what the pane is for, with **Learn more →**
 to its section in these docs, or click it to open that section.
 
@@ -36,8 +39,7 @@ to its section in these docs, or click it to open that section.
 - <span id="agents-and-tools"></span>**Agents & tools**: workspace agents (add/edit/remove), the active runtime,
   and MCP servers — open it when a run is in flight (it shows each
   agent's planning → working → awaiting-review state) or when an MCP
-  server is misbehaving and you want to disable a tool. The wrench
-  glyph in the chat header also opens this pane. An agent's **⋯** menu
+  server is misbehaving and you want to disable a tool. An agent's **⋯** menu
   has **Change model…** and **Runs on…** (see
   [Changing an agent's model or where it runs](workspace-rules.md#change)).
   An agent whose runtime keeps a model server's address on the workspace
@@ -140,10 +142,12 @@ to its section in these docs, or click it to open that section.
   enrolls a headless agent and generates the one copy-paste command to run on its
   box. See [Headless agents](../../operate/concepts/headless-agents.md).
 
-- <span id="flow"></span>**Flow**: when work is piling up or nobody picked something up. The
-  Board lists unassigned work and who would take it; Queue shows the
-  review gate and where work waits; Marks, Routing, Roster, Zones and Home
-  cover the rest. See [Flow](flow.md).
+<a id="flow"></a>
+
+- **Review**, also when work is piling up or nobody picked something up:
+  the line at the top says how many changes wait and offers **Ask
+  reviewers**, and **Unassigned work** lists failing tests and Please review
+  notes to hand to an agent. See [Review: what waits for you](approvals.md).
 - <span id="activity"></span>**Activity**: recent runtime activity in the
   workspace (agents, sync and errors) and the live chat stream, for when
   something happened and you want to see what and when.

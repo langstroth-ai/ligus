@@ -335,12 +335,92 @@ pub fn handoff(svc: &mut ChatService, ctx: &EffectCtx, to: &str, parcel: Context
         via: ctx.via.as_str().into(),
         parcel: (!parcel.is_empty()).then_some(parcel),
         at_ms: flow::now_ms(),
+        fan_out: None,
     };
     svc.as_agent(ctx.agent_id, |svc| svc.record_flow(ctx.session_id, ctx.workspace_id, FlowRecord::Handoff(card.clone()))).map_err(err)?;
     if agent_id.is_none() {
         let _ = svc.post_system_note(ctx.session_id, ctx.workspace_id, format!("\u{1f91d} {} handed this to {to_name}.", ctx.author));
     }
     Ok(Handoff { card, agent: agent_id })
+}
+
+/// One worker's part of a fan-out, as the coordinator wrote it.
+#[derive(Debug, Clone, Default)]
+pub struct FanOutTask {
+    pub to: String,
+    pub task: String,
+    pub key_files: Vec<String>,
+}
+
+/// `ligus_fan_out`: one hand-off card per worker, sharing a fan-out group and
+/// answering the coordinator's reply ([`flow::fan_out`]). Returns each card
+/// with its worker. Refused for `@ligus` (its gathering turn isn't on the
+/// shared queue yet), for a fan-out worker (no fan-outs inside fan-outs), and
+/// for a person, the coordinator itself, an agent named twice, an empty or
+/// overlong task, fewer than two parts or more than `max`.
+pub fn fan_out(svc: &mut ChatService, ctx: &EffectCtx, tasks: &[FanOutTask], max: usize) -> Result<Vec<(HandoffCard, Uuid)>, String> {
+    use flow::fan_out::{FanOut, MAX_WORKERS, TASK_MAX_CHARS};
+    let Some(me) = ctx.agent_id else {
+        return Err("@ligus can't start workers yet: ask an agent from the roster to coordinate".into());
+    };
+    let Some(anchor) = ctx.message_id else { return Err("a fan-out answers a reply, and this turn has none".into()) };
+    let max = max.clamp(2, MAX_WORKERS);
+    if tasks.len() < 2 {
+        return Err("a fan-out gives parts to at least two agents; use ligus_handoff to pass the work to one".into());
+    }
+    if tasks.len() > max {
+        return Err(format!("at most {max} workers at once"));
+    }
+    let session = svc.load_in(ctx.workspace_id, ctx.session_id).map_err(err)?.ok_or("unknown chat")?;
+    if flow::fan_out::pending_task(&session, me).is_some() {
+        return Err("a worker can't start workers of its own; do your part and reply".into());
+    }
+    let mut picked: Vec<(Uuid, String, String, Vec<String>)> = Vec::new();
+    for t in tasks {
+        let name = t.to.trim().trim_start_matches('@');
+        let Some(agent) = session.workspace_agents.iter().find(|a| a.name.eq_ignore_ascii_case(name)) else {
+            return Err(format!("no agent named {name:?} in this chat (a fan-out gives parts to agents, not people)"));
+        };
+        if agent.id == me {
+            return Err("give the parts to other agents; do your own part in your reply".into());
+        }
+        if picked.iter().any(|(id, ..)| *id == agent.id) {
+            return Err(format!("@{} is given two parts; give each agent one", agent.name));
+        }
+        let task = t.task.trim();
+        if task.is_empty() {
+            return Err(format!("@{}'s task is empty", agent.name));
+        }
+        if task.chars().count() > TASK_MAX_CHARS {
+            return Err(format!("@{}'s task is over {TASK_MAX_CHARS} characters", agent.name));
+        }
+        picked.push((agent.id, agent.name.clone(), task.to_string(), t.key_files.iter().take(12).cloned().collect()));
+    }
+    let (group, workers, now) = (Uuid::new_v4(), picked.len() as u8, flow::now_ms());
+    let mut out = Vec::new();
+    for (agent, name, task, files) in picked {
+        let summary: String = task.lines().next().unwrap_or("").chars().take(120).collect();
+        let card = HandoffCard {
+            id: Uuid::new_v4(),
+            from: ctx.agent_key(),
+            to: flow::agent_key(Some(agent)),
+            from_name: ctx.author.clone(),
+            to_name: name,
+            message_id: Some(anchor),
+            task: summary,
+            task_class: String::new(),
+            branch: format!("ligus/chat/{}", ctx.session_id),
+            files,
+            quality: Default::default(),
+            via: ctx.via.as_str().into(),
+            parcel: None,
+            at_ms: now,
+            fan_out: Some(FanOut { group, workers, task }),
+        };
+        svc.as_agent(ctx.agent_id, |svc| svc.record_flow(ctx.session_id, ctx.workspace_id, FlowRecord::Handoff(card.clone()))).map_err(err)?;
+        out.push((card, agent));
+    }
+    Ok(out)
 }
 
 /// The trigger of a turn: the last human message before `reply`.

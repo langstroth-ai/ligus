@@ -9,6 +9,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ButtonHTMLAttributes, CSSProperties, ReactNode, RefObject } from "react";
 import {
   IconAlertTriangle,
+  IconEllipsis,
   IconStateDone,
   IconStateFailed,
   IconStateNeedsYou,
@@ -319,9 +320,12 @@ export function NavRow({
   onClick,
   children,
   title,
+  trail,
 }: {
   icon?: ReactNode;
   label: string;
+  /// Text after the label in place of a count ("2 need you").
+  trail?: ReactNode;
   count?: number;
   meter?: number;
   attn?: boolean;
@@ -353,6 +357,7 @@ export function NavRow({
       >
         {label}
       </span>
+      {trail}
       {typeof meter === "number" && (
         <span
           className="h-1 w-8 shrink-0 overflow-hidden rounded-full"
@@ -434,7 +439,10 @@ export function ChatRow({
   menu,
   avatars,
   sub,
+  dense = false,
 }: {
+  /// One line: a state dot before the title, the time only while queued.
+  dense?: boolean;
   /// Rendered as data-chat-id so keyboard next/previous chat follows the
   /// sidebar's own order.
   chatId?: string;
@@ -451,6 +459,53 @@ export function ChatRow({
   avatars?: ReactNode;
   sub?: ReactNode;
 }) {
+  if (dense) {
+    const live = state && state !== "idle" ? state : null;
+    return (
+      <div className="group/crow relative" onContextMenu={onContextMenu}>
+        <button
+          onClick={onClick}
+          data-chat-id={chatId}
+          aria-current={active ? "page" : undefined}
+          className="flex h-[30px] w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-[color:var(--ligus-overlay)]"
+          style={active ? { background: SELECT_TINT } : undefined}
+        >
+          <span
+            className={`chat-dot ${live ?? (unread > 0 ? "unread" : "none")}`}
+            data-session-state={live ?? undefined}
+            data-tip={live ? SESSION_STATE_META[live].word : unread > 0 ? "Unread" : undefined}
+            aria-hidden
+          />
+          <span
+            className="min-w-0 flex-1 truncate text-[13px]"
+            style={{ fontWeight: unread > 0 || active ? 600 : 400, color: "var(--ligus-ink)" }}
+          >
+            {title}
+          </span>
+          {live && <span className="sr-only">{SESSION_STATE_META[live].word}</span>}
+          {live === "queued" && when && (
+            <span className="shrink-0 text-[11px] tabular-nums group-hover/crow:opacity-0" style={{ color: "var(--ligus-ink-soft)" }}>
+              {when}
+            </span>
+          )}
+        </button>
+        {onOptions && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onOptions(e.currentTarget);
+            }}
+            className="absolute right-1 top-1/2 grid h-6 w-6 -translate-y-1/2 place-items-center rounded-md opacity-0 transition-opacity hover:bg-[color:var(--ligus-overlay)] group-hover/crow:opacity-100 focus:opacity-100"
+            style={{ color: "var(--ligus-ink-soft)" }}
+            aria-label={`${title} options`}
+          >
+            <IconEllipsis size={14} />
+          </button>
+        )}
+        {menu}
+      </div>
+    );
+  }
   return (
     <div className="group/crow relative" onContextMenu={onContextMenu}>
       <button
