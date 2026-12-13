@@ -18,6 +18,7 @@ use ligus_runtime::{ChatService, McpServerSpec, McpTool};
 use tauri::{AppHandle, Emitter};
 use uuid::Uuid;
 
+use crate::stream_coalesce::{StreamCoalescer, STREAM_FRAME};
 use crate::AppState;
 
 pub(crate) struct DesktopHost<'a> {
@@ -34,14 +35,29 @@ pub(crate) struct DesktopHost<'a> {
     pub checkout: Checkout,
     /// What the engine primed the turn with (the turn's tag reads it).
     pub primed: &'a Mutex<Primed>,
+    /// The turn's `chat://stream` events, deltas joined per frame.
+    pub stream: Arc<StreamCoalescer>,
 }
 
-impl DesktopHost<'_> {
-    fn stream_event(&self, message_id: Uuid, phase: &str, text: String) {
-        let _ = self.app.emit(
-            ChatStreamEvent::EVENT,
-            ChatStreamEvent { session_id: self.session_id.to_string(), message_id: message_id.to_string(), phase: phase.into(), text },
-        );
+/// The coalescer for one turn's `chat://stream` events in `session_id`.
+pub(crate) fn stream_for(app: &AppHandle, session_id: Uuid) -> Arc<StreamCoalescer> {
+    let app = app.clone();
+    StreamCoalescer::new(
+        STREAM_FRAME,
+        Box::new(move |message_id, phase, text| {
+            let ev = ChatStreamEvent { session_id: session_id.to_string(), message_id: message_id.to_string(), phase: phase.into(), text };
+            if let Err(e) = app.emit(ChatStreamEvent::EVENT, ev) {
+                tracing::debug!(target: "dispatch", "chat stream emit failed: {e}");
+            }
+        }),
+    )
+}
+
+impl Drop for DesktopHost<'_> {
+    // Whatever text is still held reaches the window when the turn ends,
+    // however it ends.
+    fn drop(&mut self) {
+        self.stream.flush();
     }
 }
 
@@ -129,12 +145,14 @@ impl TurnHost for DesktopHost<'_> {
     }
 
     fn delta(&self, message_id: Uuid, text: &str) {
-        self.stream_event(message_id, "delta", text.to_string());
+        self.stream.delta(message_id, text);
     }
 
     // Live "background processing": the tool calls the agent makes, their
     // results, and thinking. Ephemeral (never persisted to the log).
     fn activity(&self, message_id: Uuid, act: &StreamActivity) {
+        // Text streamed before this activity reaches the window before it.
+        self.stream.flush();
         crate::flow::observe_activity(message_id, act);
         let base = ChatActivityEvent {
             session_id: self.session_id.to_string(),
@@ -164,7 +182,7 @@ impl TurnHost for DesktopHost<'_> {
             Phase::Completed => "completed",
             Phase::Error => "error",
         };
-        self.stream_event(message_id, p, text.to_string());
+        self.stream.event(message_id, p, text.to_string());
         crate::notices::turn_ended(self.app, self.state, self.session_id, message_id, phase == Phase::Error);
     }
 
