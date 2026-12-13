@@ -10,11 +10,13 @@ on:
     paths:
       - "docs-site/**"
       - "web/src/lib/helpLinks.json"
+      - "crates/ligus-term/src/help_links.rs"
       - ".github/workflows/docs.yml"
   pull_request:
     paths:
       - "docs-site/**"
       - "web/src/lib/helpLinks.json"
+      - "crates/ligus-term/src/help_links.rs"
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -46,3 +48,6 @@ jobs:
         if: ${{ !cancelled() }}
         # The site built above (site_dir: docs-site/site).
         run: python3 docs-site/tools/help_links.py check --site docs-site/site
+      - name: Check lt's copy of the help links is generated from the map
+        if: ${{ !cancelled() }}
+        run: python3 docs-site/tools/help_links.py rust crates/ligus-term/src/help_links.rs --check

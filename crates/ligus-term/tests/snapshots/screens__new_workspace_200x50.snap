@@ -1,0 +1,54 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[AW] Acme Web · owner │ Chats  Workflows  Proposals  Agents  Hosts  Memory  People  Notifications  Settings
+╭ Chats ───────────────────────╮╭ Welcome ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ This chat ───────────────────────────╮
+│  Welcome                now  ││                                                                                                                              ││Nothing going on here.                │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                        ▄▀▀▄▄   ▄▄▀▀▄                                                         ││                                      │
+│                              ││                                                      ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                       ││                                      │
+│                              ││                                                      ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                       ││                                      │
+│                              ││                                                      ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                       ││                                      │
+│                              ││                                                   ▄▀▀▀▄▄▀▀▄▄▀▀▀▄▄▀▀▄▄▀▀▀▄                                                    ││                                      │
+│                              ││                                                  ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                   ││                                      │
+│                              ││                                                  ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                   ││                                      │
+│                              ││                                                   ▀▀▀▀▀▀▄▄▀▀▀▀▀▀▀▄▄▀▀▀▀▀▀                                                    ││                                      │
+│                              ││                                                      ▄▄▀▀▀▀▀▄ ▄▀▀▀▀▀▄▄                                                       ││                                      │
+│                              ││                                                      ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                       ││                                      │
+│                              ││                                                      ▀▀▀▀▀▀▀▀ ▀▀▀▀▀▀▀▀                                                       ││                                      │
+│                              ││                                                        ▀▀▀▀▀   ▀▀▀▀▀                                                         ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                 Acme Web: getting started                                                                    ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                 ✓ Workspace created                                                                          ││                                      │
+│                              ││                                 ✓ Add an agent                                                                               ││                                      │
+│                              ││                                 ○ Invite someone    m then I    needs a relay (LT_RELAY_URL)                                 ││                                      │
+│                              ││                                 ○ Connect a box     m then B    ligus serve or ligus worker                                  ││                                      │
+│                              ││                                 ○ Start a workflow  f then S                                                                 ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                 Or just type: ask about your code, or @mention an agent.                                     ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              ││                                                                                                                              ││                                      │
+│                              │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│                                      │
+│                              │                                                                                                                                │                                      │
+│                              │┏ Message the room ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓│                                      │
+│                              │┃Type a message · @ mentions an agent or a person · esc for keys                                                               ┃│                                      │
+╰──────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────╯
+enter send  alt-enter newline  @ mention  esc leave  ctrl-p commands  f1 help  ✓ Confirmed with your passkey                                                                     this device only · demo

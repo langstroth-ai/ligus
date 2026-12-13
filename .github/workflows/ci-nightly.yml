@@ -61,6 +61,7 @@ jobs:
   windows-full:
     runs-on: windows-latest
     timeout-minutes: 60
+    # lt (ligus-term) is built and shipped for macOS and Linux only.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -74,9 +75,9 @@ jobs:
       # prop_ledger_replay_converges is git-process heavy and runs past the
       # ten-minute limit on Windows; Linux runs it at 4096 cases above.
       - name: Tests (nextest, full)
-        run: cargo nextest run --locked --workspace --profile ci -E "not test(=repos::tests::prop_ledger_replay_converges)"
+        run: cargo nextest run --locked --workspace --exclude ligus-term --profile ci -E "not test(=repos::tests::prop_ledger_replay_converges)"
       - name: Doctests
-        run: cargo test --locked --workspace --doc
+        run: cargo test --locked --workspace --exclude ligus-term --doc
 
   release-build:
     strategy:

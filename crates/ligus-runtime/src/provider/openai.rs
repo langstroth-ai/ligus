@@ -922,6 +922,7 @@ impl OpenAiClient {
         }
 
         let mut buffer = String::new();
+        let mut utf8 = super::utf8_stream::Utf8StreamDecoder::new();
         let mut stream = resp.bytes_stream();
         loop {
             let chunk = match tokio::time::timeout(self.idle_timeout, stream.next()).await {
@@ -929,7 +930,7 @@ impl OpenAiClient {
                 Ok(None) => break,
                 Err(_) => return Err(self.idle_error()),
             };
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            buffer.push_str(&utf8.push(&chunk));
             while let Some(idx) = buffer.find('\n') {
                 let line = buffer[..idx].trim_end_matches('\r').to_string();
                 buffer.drain(..=idx);
@@ -949,9 +950,11 @@ impl OpenAiClient {
                     "tool-call arguments are looping; cutting the round short"
                 );
                 buffer.clear();
+                let _ = utf8.finish();
                 break;
             }
         }
+        buffer.push_str(&utf8.finish());
         // A final line without a trailing newline.
         let rest = buffer.trim().to_string();
         if !rest.is_empty() {

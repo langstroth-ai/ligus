@@ -210,6 +210,10 @@ struct MessagesRequest<'a> {
 pub struct AnthropicClient {
     http: reqwest::Client,
     endpoint: String,
+    idle_timeout: std::time::Duration,
+    /// Budget for one non-streaming request (headers and the whole body):
+    /// nothing arrives until the model has written its whole reply.
+    request_timeout: std::time::Duration,
     /// An operator-listed model gateway: its credential replaces the key.
     gateway: Option<(std::sync::Arc<crate::model_gateway::Gateway>, Option<crate::model_gateway::Attribution>)>,
 }
@@ -219,14 +223,65 @@ impl Default for AnthropicClient {
         Self {
             http: ligus_forge::new_http_client(),
             endpoint: DEFAULT_ENDPOINT.to_string(),
+            idle_timeout: super::turn_idle_timeout(),
+            request_timeout: non_streaming_timeout(super::turn_idle_timeout()),
             gateway: None,
         }
+    }
+}
+
+/// The non-streaming request budget: 15 minutes, or the idle timeout when
+/// that is raised above it.
+fn non_streaming_timeout(idle: std::time::Duration) -> std::time::Duration {
+    idle.max(std::time::Duration::from_secs(15 * 60))
+}
+
+/// `requested` output tokens, capped where the model allows fewer: the
+/// Claude 3.0 models (`claude-3-opus-…`, `claude-3-sonnet-…`,
+/// `claude-3-haiku-…`) take at most 4096; 3.5, 3.7 and later take more.
+pub fn output_token_cap(model: &str, requested: u32) -> u32 {
+    let m = model.trim().to_ascii_lowercase();
+    let claude_3_0 = m.starts_with("claude-3-") && !m.starts_with("claude-3-5") && !m.starts_with("claude-3-7");
+    if claude_3_0 {
+        requested.min(4096)
+    } else {
+        requested
     }
 }
 
 impl AnthropicClient {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Whether requests go through a model gateway (its credential, no key).
+    pub fn via_gateway(&self) -> bool {
+        self.gateway.is_some()
+    }
+
+    /// The configured Messages API endpoint URL.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Override the per-request / per-chunk idle timeout.
+    pub fn with_idle_timeout(mut self, idle: std::time::Duration) -> Self {
+        self.idle_timeout = idle;
+        self.request_timeout = non_streaming_timeout(idle);
+        self
+    }
+
+    fn idle_error(&self) -> ProviderError {
+        self.timeout_error(self.idle_timeout)
+    }
+
+    fn timeout_error(&self, after: std::time::Duration) -> ProviderError {
+        let host = super::openai::endpoint_host(&self.endpoint);
+        ProviderError::Idle {
+            provider: "anthropic",
+            host,
+            secs: after.as_secs(),
+        }
     }
 
     /// Send through model gateway `gw` (its TLS client `http`, its
@@ -268,7 +323,7 @@ impl AnthropicClient {
             .collect();
         let body = MessagesRequest {
             model,
-            max_tokens,
+            max_tokens: output_token_cap(model, max_tokens),
             stream: true,
             system,
             messages,
@@ -280,7 +335,9 @@ impl AnthropicClient {
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")
             .json(&body);
-        let resp = self.authorize(req, api_key).send().await?;
+        let resp = tokio::time::timeout(self.idle_timeout, self.authorize(req, api_key).send())
+            .await
+            .map_err(|_| self.idle_error())??;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -290,11 +347,16 @@ impl AnthropicClient {
 
         let mut assembled = String::new();
         let mut buffer = String::new();
+        let mut utf8 = super::utf8_stream::Utf8StreamDecoder::new();
         let mut spend = StreamSpend::default();
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
+        loop {
+            let chunk = match tokio::time::timeout(self.idle_timeout, stream.next()).await {
+                Ok(Some(chunk)) => chunk?,
+                Ok(None) => break,
+                Err(_) => return Err(self.idle_error()),
+            };
+            buffer.push_str(&utf8.push(&chunk));
             // SSE events are newline-delimited; process complete lines and keep
             // any trailing partial line in the buffer.
             while let Some(idx) = buffer.find('\n') {
@@ -307,6 +369,15 @@ impl AnthropicClient {
                     assembled.push_str(&text);
                     on_delta(text);
                 }
+            }
+        }
+        buffer.push_str(&utf8.finish());
+        let tail = buffer.trim();
+        if !tail.is_empty() {
+            spend.line(model, tail)?;
+            if let Some(text) = extract_text_delta(tail) {
+                assembled.push_str(&text);
+                on_delta(text);
             }
         }
         Ok(assembled)
@@ -364,7 +435,7 @@ impl AnthropicClient {
     ) -> Result<AnthropicResponse, ProviderError> {
         let body = MessagesToolRequest {
             model,
-            max_tokens,
+            max_tokens: output_token_cap(model, max_tokens),
             system,
             messages,
             tools,
@@ -375,13 +446,19 @@ impl AnthropicClient {
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")
             .json(&body);
-        let resp = self.authorize(req, api_key).send().await?;
-        if !resp.status().is_success() {
-            let status = resp.status().as_u16();
-            let body = resp.text().await.unwrap_or_default();
-            return Err(ProviderError::Api { provider: "anthropic", status, body });
-        }
-        let value: Value = resp.json().await.map_err(ProviderError::Http)?;
+        // Non-streaming: no byte arrives until the whole reply is written, so
+        // the budget covers the request and its body together.
+        let timeout = self.request_timeout;
+        let fetch = async {
+            let resp = self.authorize(req, api_key).send().await?;
+            if !resp.status().is_success() {
+                let status = resp.status().as_u16();
+                let body = resp.text().await.unwrap_or_default();
+                return Err(ProviderError::Api { provider: "anthropic", status, body });
+            }
+            resp.json::<Value>().await.map_err(ProviderError::Http)
+        };
+        let value = tokio::time::timeout(timeout, fetch).await.map_err(|_| self.timeout_error(timeout))??;
         if let Some(u) = value.get("usage") {
             crate::spend::charge(model, usage_of(u))?;
         }
@@ -452,6 +529,26 @@ pub fn extract_text_delta(line: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claude_3_0_models_get_at_most_4096_output_tokens() {
+        for m in ["claude-3-opus-20240229", "claude-3-sonnet-20240229", "claude-3-haiku-20240307", "Claude-3-Haiku-20240307"] {
+            assert_eq!(output_token_cap(m, 8192), 4096, "{m}");
+            assert_eq!(output_token_cap(m, 1024), 1024, "{m}");
+        }
+        for m in ["claude-3-5-sonnet-20241022", "claude-3-5-haiku-20241022", "claude-3-7-sonnet-20250219", "claude-sonnet-4-5", "claude-opus-4-1", "gpt-4o"] {
+            assert_eq!(output_token_cap(m, 8192), 8192, "{m}");
+        }
+    }
+
+    #[test]
+    fn non_streaming_requests_get_a_longer_budget_than_the_idle_timeout() {
+        use std::time::Duration;
+        assert_eq!(non_streaming_timeout(Duration::from_secs(300)), Duration::from_secs(900));
+        assert_eq!(non_streaming_timeout(Duration::from_secs(3600)), Duration::from_secs(3600));
+        let c = AnthropicClient::new().with_idle_timeout(Duration::from_secs(5));
+        assert_eq!(c.request_timeout, Duration::from_secs(900));
+    }
 
     /// An Anthropic turn charges the usage the stream reports
     /// (`message_start` input, `message_delta` output) to the turn's spend

@@ -1,0 +1,24 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ 1 Chats 2 3 4 5 6 7 8(1) 9           Northwind API
+╭ Fix flaky checkout test · 1/3 ───────────────────────────╮
+│▸ coder asks you: “Use Postgres or SQLite for the test    │
+│                  fixtures?”                              │
+│    1 Postgres   2 SQLite   r reply   n not now   (tab to │
+│    coder decides what to do next. No new permission.     │
+│                                                          │
+│  coder asks you to run something                         │
+│    Allow once lets coder run this once on build-box:     │
+│    │ cargo test -p checkout --features fake-clock        │
+│    in /srv/northwind                                     │
+│    coder describes it as: Run the checkout tests         │
+│    Next, after the question above                        │
+│ ┏ Mention ━━━━━━━━━━━━━━━━━━━━━━━━━┓ 0/1 · p to review   │
+╰─┃@coder           Agent            ┃─────────────────────╯
+  ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+┏ Message the room ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃@co                                                       ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+enter send  alt-enter newline  …  ctrl-p commands  f1 help

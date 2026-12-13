@@ -64,6 +64,7 @@ first time it is created; after that, Settings is the source of truth.
 | `LIGUS_AGENT_MAX_LINE_BYTES` | `8388608` | desktop and CLI | longest stdout line an agent CLI or ACP adapter may write; a longer one ends the turn |
 | `LIGUS_AGENT_MAX_OUTPUT_BYTES` | `268435456` | desktop and CLI | most stdout one agent turn may produce |
 | `LIGUS_TURN_IDLE_TIMEOUT_SECS` | `300` | desktop and CLI | how long a streaming model may produce nothing before the turn fails |
+| `LIGUS_CODEX_IDLE_TIMEOUT_SECS` | `1800` | desktop and CLI | how long the Codex CLI may print nothing before the turn fails (it is silent while a long command runs; paused time doesn't count) |
 | `LIGUS_TURN_TIMEOUT_SECS` | `3600` | desktop and CLI | total backstop for one turn (the desktop adds 300 s) |
 | `LIGUS_PATCH_LEAVING_CALLS` | `12` | desktop and CLI | tool calls in a row without measurable progress before the agent must check in; `0` turns the rule off |
 | `LIGUS_PREFLIGHT_TEST` | unset | desktop | the test command a proposal-set pre-flight runs. Device-local on purpose: the repository's git config is never read. It runs in the agent sandbox, offline unless `LIGUS_SANDBOX_EGRESS_ALLOW` names hosts or the `package-registries` preset is on |
@@ -75,6 +76,8 @@ first time it is created; after that, Settings is the source of truth.
 | `LIGUS_CLI_HOME` | per-turn | desktop, CLI | `shared` lets CLI agents write their real config dirs again. By default each turn gets a throwaway home ([details](../../ligus/addons/acp.md#cli-home)) |
 | `LIGUS_ACP_INIT_TIMEOUT_SECS` | `60` | desktop, CLI | how long an ACP agent may take to answer `initialize` before the turn falls back to the headless adapter |
 | `LIGUS_ACP_ASK_TIMEOUT_SECS` | `600` | desktop, CLI | how long an ACP permission request waits for a person before it's denied |
+| `LIGUS_MCP_INIT_TIMEOUT_SECS` | `180` | desktop, CLI | how long a stdio MCP server may take to start and answer `initialize` (a first `npx -y` run downloads the package first) |
+| `LIGUS_MCP_CALL_TIMEOUT_SECS` | `600` | desktop, CLI | how long one stdio MCP request (`tools/list`, a tool call) may take before it fails and the server is stopped |
 | `LIGUS_MCP_MAX_TOOL_CALLS` | `64` | desktop, CLI | per-turn budget of [Ligus tool](../../ligus/addons/ligus-mcp.md#budgets) calls |
 | `LIGUS_MCP_MAX_PROPOSALS` | `8` | desktop, CLI | proposals per turn |
 | `LIGUS_MCP_MAX_HANDOFFS` | `2` | desktop, CLI | hand-offs per turn |

@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Proposals ━━━━━━━━━━━━━━━━━━━┓╭ Inject the clock into checkout tests ────────╮
+┃I┏ Commands · 67 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ │
+┃E┃›                                                                         ┃ │
+┃B┃──────────────────────────────────────────────────────────────────────────┃─╯
+┃S┃▶ Approve “Inject the clock into checkout tests”       A         Proposals┃─╮
+┃W┃  Reject “Inject the clock into checkout tests”        R         Proposals┃ │
+┃ ┃  Apply on a host “Inject the clock into checkout te…  O         Proposals┃ │
+┃ ┃  Withdraw the apply request “Inject the clock into …  W         Proposals┃ │
+┃ ┃  Archive a settled proposal for everyone, or restor…  e         Proposals┃ │
+┃ ┃  Hide for me (this device only), or show again “Inj…  H         Proposals┃ │
+┃ ┃  Archived and hidden proposals                        v         Proposals┃…│
+┃ ┃  Quit                                                 ctrl-c q   Anywhere┃ │
+┃ ┃  Show or hide this help                               ? f1       Anywhere┃ │
+┃ ┃  Switch the theme                                                Anywhere┃ │
+┃ ┃  Switch light or dark                                            Anywhere┃ │
+┃ ┃  Show the keys you can press here                     space      Anywhere┃ │
+┃ ┃  This session's notices and errors, in full           !          Anywhere┃ │
+┃ ┃  Switch workspace                                     w ctrl-w   Anywhere┃0│
+┃ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛ │
+┃                              ┃│+        // 30 seconds matches the payment pr…│
+┃                              ┃│+        self.clock.now() - self.started_at >…│
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────╯
+type to filter  ↑↓ select  enter run  esc close  peer to peer · 1 running · demo

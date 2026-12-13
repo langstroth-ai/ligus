@@ -26,6 +26,7 @@ pub mod ollama;
 pub mod openai;
 pub mod subprocess;
 pub mod thinking;
+pub mod utf8_stream;
 
 pub use anthropic::{AnthropicClient, ChatTurn, ProviderError};
 pub use dispatch::{default_endpoint, stream, ResolvedRuntime, StreamActivity};
@@ -46,11 +47,17 @@ pub const IDLE_TIMEOUT_ENV: &str = "LIGUS_TURN_IDLE_TIMEOUT_SECS";
 /// and the HTTP providers so one knob (`LIGUS_TURN_IDLE_TIMEOUT_SECS`, default
 /// 300) governs both. (#100)
 pub fn turn_idle_timeout() -> Duration {
+    env_secs(IDLE_TIMEOUT_ENV, 300)
+}
+
+/// A whole-second timeout from env var `name` (a positive integer), else
+/// `default` seconds. Zero, junk or unset fall back to the default.
+pub fn env_secs(name: &str, default: u64) -> Duration {
     Duration::from_secs(
-        ligus_core::names::var(IDLE_TIMEOUT_ENV)
+        ligus_core::names::var(name)
             .ok()
-            .and_then(|v| v.parse().ok())
+            .and_then(|v| v.trim().parse().ok())
             .filter(|&s| s > 0)
-            .unwrap_or(300),
+            .unwrap_or(default),
     )
 }
