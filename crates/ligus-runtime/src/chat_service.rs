@@ -1493,6 +1493,16 @@ impl ChatService {
     pub fn clear_stale_streaming(&mut self) -> Result<usize> {
         let mut cleared = 0usize;
         for session_id in self.store.list_session_ids()? {
+            cleared += self.clear_stale_streaming_in(session_id)?;
+        }
+        Ok(cleared)
+    }
+
+    /// [`Self::clear_stale_streaming`] for one chat only: a chat's reset
+    /// never touches this device's live turns in other chats.
+    pub fn clear_stale_streaming_in(&mut self, session_id: Uuid) -> Result<usize> {
+        let mut cleared = 0usize;
+        {
             // Isolate per-session failures. `load` projects the workspace config
             // log on every call, so a single un-projectable session (e.g. leftover
             // events from a since-rotated device/founder identity) would otherwise
@@ -1501,10 +1511,10 @@ impl ChatService {
             // a session we can't load and keep going.
             let session = match self.load(session_id) {
                 Ok(Some(s)) => s,
-                Ok(None) => continue,
+                Ok(None) => return Ok(0),
                 Err(e) => {
                     eprintln!("clear stale streaming: skipping session {session_id}: {e}");
-                    continue;
+                    return Ok(0);
                 }
             };
             let workspace_id = session.workspace_id;
@@ -6794,6 +6804,21 @@ mod tests {
             let m = s.messages.iter().find(|m| m.id == mid).unwrap();
             assert!(!m.is_streaming, "ghost cleared in every session");
         }
+    }
+
+    #[test]
+    fn clear_stale_streaming_in_leaves_other_chats_alone() {
+        // A chat's reset sweeps that chat only: a live turn in another chat
+        // keeps streaming.
+        let (mut svc, _) = service();
+        let a = svc.create_chat("A", Uuid::nil(), "anthropic").unwrap();
+        let b = svc.create_chat("B", Uuid::nil(), "anthropic").unwrap();
+        let ga = svc.begin_assistant_message(a.id, a.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        let gb = svc.begin_assistant_message(b.id, b.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        assert_eq!(svc.clear_stale_streaming_in(a.id).unwrap(), 1);
+        let streaming = |svc: &ChatService, sid: Uuid, mid: Uuid| svc.load(sid).unwrap().unwrap().messages.iter().any(|m| m.id == mid && m.is_streaming);
+        assert!(!streaming(&svc, a.id, ga), "the reset chat's ghost is swept");
+        assert!(streaming(&svc, b.id, gb), "another chat's live turn keeps streaming");
     }
 
     #[test]

@@ -67,23 +67,67 @@ const EXCERPT_CHARS: usize = 400;
 pub(crate) struct SessionBusyGuard {
     app: AppHandle,
     session_id: Uuid,
+    /// The slot's owner token: a guard frees only its own slot, never one a
+    /// later turn took after `reset_chat_dispatch` cleared this one.
+    token: u64,
+}
+
+/// Each slot's owner token.
+static NEXT_SLOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Take `session_id`'s slot in `slots`: its token, or `None` when it is held.
+fn claim_slot(slots: &mut std::collections::HashMap<Uuid, u64>, session_id: Uuid) -> Option<u64> {
+    if slots.contains_key(&session_id) {
+        return None;
+    }
+    let token = NEXT_SLOT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    slots.insert(session_id, token);
+    Some(token)
+}
+
+/// Free `session_id`'s slot if `token` still owns it.
+fn release_slot(slots: &mut std::collections::HashMap<Uuid, u64>, session_id: Uuid, token: u64) {
+    if slots.get(&session_id) == Some(&token) {
+        slots.remove(&session_id);
+    }
 }
 
 impl SessionBusyGuard {
     pub(crate) fn acquire(app: &AppHandle, session_id: Uuid) -> Result<Self, String> {
         let state = app.state::<AppState>();
         let mut inflight = state.responding.lock().unwrap();
-        if !inflight.insert(session_id) {
+        let Some(token) = claim_slot(&mut inflight, session_id) else {
             return Err("another response or workflow is already running in this chat".into());
-        }
-        Ok(Self { app: app.clone(), session_id })
+        };
+        Ok(Self { app: app.clone(), session_id, token })
     }
 }
 
 impl Drop for SessionBusyGuard {
     fn drop(&mut self) {
         let state = self.app.state::<AppState>();
-        state.responding.lock().unwrap().remove(&self.session_id);
+        release_slot(&mut state.responding.lock().unwrap(), self.session_id, self.token);
+    }
+}
+
+#[cfg(test)]
+mod busy_slot_tests {
+    use super::*;
+
+    /// After a reset frees a wedged turn's slot and a second turn takes it,
+    /// the first turn's guard dropping late leaves the second's slot held.
+    #[test]
+    fn a_guard_frees_only_its_own_slot() {
+        let mut slots = std::collections::HashMap::new();
+        let chat = Uuid::new_v4();
+        let first = claim_slot(&mut slots, chat).expect("free");
+        assert!(claim_slot(&mut slots, chat).is_none(), "held");
+        slots.remove(&chat); // reset_chat_dispatch
+        let second = claim_slot(&mut slots, chat).expect("free again");
+        release_slot(&mut slots, chat, first);
+        assert_eq!(slots.get(&chat), Some(&second), "the first guard's drop leaves the second's slot");
+        release_slot(&mut slots, chat, second);
+        assert!(slots.is_empty());
     }
 }
 

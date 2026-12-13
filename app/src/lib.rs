@@ -186,7 +186,7 @@ struct AppState {
     settings: Arc<Mutex<LiveSettings>>,
     /// Sessions with an in-flight owner response — guards `maybe_respond`
     /// against double-dispatching the same incoming message.
-    responding: Mutex<std::collections::HashSet<Uuid>>,
+    responding: Mutex<std::collections::HashMap<Uuid, u64>>,
     /// Message ids we've already raised a local "you were mentioned"
     /// notification for, so syncs don't re-notify. Bounded to the most recent
     /// `NOTIFIED_CAP` ids so a long-running session doesn't leak memory.
@@ -10486,7 +10486,7 @@ pub(crate) fn reset_chat_dispatch_sync(state: State<AppState>, session_id: Strin
     // 3. Complete any dangling streaming placeholder so the UI drops the perpetual
     //    "generating" bubble (idempotent; only touches our own-device streams).
     if let Ok(mut svc) = state.service.lock() {
-        let _ = svc.clear_stale_streaming();
+        let _ = svc.clear_stale_streaming_in(sid);
     }
     Ok(())
 }
@@ -13955,7 +13955,7 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
         managed_mcp: Mutex::new(managed_mcp),
         db_path,
         settings,
-        responding: Mutex::new(std::collections::HashSet::new()),
+        responding: Mutex::new(std::collections::HashMap::new()),
         notified: Mutex::new(BoundedIdSet::default()),
         run_wakers: Mutex::new(HashMap::new()),
         gate_runs: Mutex::new(HashMap::new()),
