@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Messages · 3 this session · esc closes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃•  now  Cancelled                                                             ┃
+┃✗  now  apply: the checkout at ~/src/northwind has uncommitted changes in     ┃
+┃        src/checkout.rs; commit or stash them and ask again                   ┃
+┃✓  now  Runtime changed                                                       ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+↑↓ scroll  …  esc close  • Cancelled             peer to peer · 1 running · demo

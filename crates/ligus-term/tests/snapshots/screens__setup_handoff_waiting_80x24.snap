@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[N┏ Set up ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┏ ┃› ⧗ Waiting for your desktop or phone (code K7Q4 M9X2): Add repository “a…┃─╮
+┃ ┃                                                                          ┃ │
+┃ ┃  ✓ You          Ana · picture                                            ┃ │
+┃ ┃  ✓ Passkey      2 passkeys · recovery key                                ┃ │
+┃ ┃  ✓ This device  Ana's MacBook                                            ┃ │
+┃ ┃  • My devices   this Mac, build-1, old-laptop · 1 ap…  ligus devices list┃ │
+┃ ┃  ✓ Phone        Ana's iPhone · push on                                   ┃ │
+┃ ┃  ✓ Box          box-1 · 0.4.1 (0.5.0 out)  ligus-local upgrade on the box┃ │
+┃ ┃  ✓ Agents       @coder on box-1 · @reviewer on your devices              ┃ │
+┃ ┃  ✓ Workspace    Team · rules 3 · Upgrade available  on your desktop      ┃ │
+┃ ┃  • Clean up     1 member who asked to leave · 1 device never finished…  x┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃  Add an agent       ✓ 4 agents                                           ┃ │
+┃ ┃  Connect a tool       no tools connected                                 ┃ │
+┃ ┃  Add a code folder    no repositories yet                                ┃ │
+┃ ┃  Add a box            run it on the box                                  ┃ │
+┃ ┃  Add a phone          no phone paired                                    ┃ │
+┃ ┃  Invite a person      no invites yet                                     ┃─╯
+┃ ┃  Set up a relay     ✓ https://relay.langstroth.ai                        ┃
+┃ ┃  Add a computer       not linked to your devices                         ┃─╮
+┃ ┃                                                                          ┃ │
+┗━┃enter wait · c cancel (nothing is written) · esc close                    ┃─╯
+i ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛er

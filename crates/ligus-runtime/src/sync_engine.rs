@@ -730,6 +730,20 @@ impl SyncEngine {
         self.behind
     }
 
+    /// Whether a row stored since the last push scan is one this device still
+    /// has to push (read-only: nothing is collected or marked). Rows a pull
+    /// just stored are already known to be on the relay, so a store that grew
+    /// only by pulled rows answers `false`. Before the first scan (or after a
+    /// failed push reset it) the answer is `true`: the next round scans
+    /// everything anyway.
+    pub fn has_unpushed(&self, store: &EventStore) -> Result<bool, SyncError> {
+        if self.scanned_row == 0 {
+            return Ok(true);
+        }
+        let keys = store.event_keys_after_row(self.scanned_row)?;
+        Ok(keys.iter().any(|(ws, id)| self.in_scope(*ws) && !self.seen.contains(id)))
+    }
+
     /// Envelopes to request per page (tests use a small value).
     pub fn with_page_limit(mut self, limit: u32) -> Self {
         self.page_limit = limit.max(1);
@@ -2872,6 +2886,40 @@ mod tests {
         let mut c2 = SyncEngine::unscoped(RelayClient::new(&base), &workspace).with_key(key);
         assert_eq!(c2.pull_round(&mut store_c).await.unwrap(), 0);
         assert_eq!(c2.cursor(), 41);
+    }
+
+    /// Rows a pull stored don't count as local writes to push; a row this
+    /// device wrote does, until a round pushes it.
+    #[tokio::test]
+    async fn has_unpushed_ignores_pulled_rows_and_sees_local_writes() {
+        let (base, _gets) = spawn_paged_relay(1000).await;
+        let workspace = Uuid::new_v4().to_string();
+        let key = ligus_core::derive_workspace_key("unpushed check");
+
+        let mut store_a = EventStore::open_in_memory().unwrap();
+        seed_long_chat(&mut store_a, 4);
+        let mut a = SyncEngine::unscoped(RelayClient::new(&base), &workspace).with_key(key);
+        a.push_new(&store_a).await.unwrap();
+
+        let mut store_b = EventStore::open_in_memory().unwrap();
+        seed_chat(&mut store_b);
+        let mut b = SyncEngine::unscoped(RelayClient::new(&base), &workspace).with_key(key);
+        assert!(b.has_unpushed(&store_b).unwrap(), "nothing scanned yet");
+        let mine = b.take_unpushed(&store_b).unwrap();
+        b.push_envelopes(&mine).await.unwrap();
+        assert!(!b.has_unpushed(&store_b).unwrap(), "pushed");
+
+        let before = store_b.max_row_id().unwrap();
+        assert!(b.pull_round(&mut store_b).await.unwrap() > 0);
+        assert!(store_b.max_row_id().unwrap() > before, "the pull stored rows");
+        assert!(!b.has_unpushed(&store_b).unwrap(), "pulled rows are already on the relay");
+
+        seed_chat(&mut store_b);
+        assert!(b.has_unpushed(&store_b).unwrap(), "a local write waits to be pushed");
+        let mine = b.take_unpushed(&store_b).unwrap();
+        assert_eq!(mine.len(), 1, "only the local write is collected");
+        b.push_envelopes(&mine).await.unwrap();
+        assert!(!b.has_unpushed(&store_b).unwrap());
     }
 
     /// The client's own page size is honored too (smaller than the relay cap).

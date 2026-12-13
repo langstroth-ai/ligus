@@ -13,11 +13,11 @@
 use anyhow::{anyhow, Result};
 use ligus_core::{ModelProviderKind, WorkspaceRole};
 use ligus_runtime::tool_loop;
-use ligus_runtime::{dispatch, AnthropicClient, ChatTurn, ResolvedRuntime};
+use ligus_runtime::turn_engine::MAX_TOKENS;
+use ligus_runtime::{dispatch, ChatTurn, ResolvedRuntime};
 
 use crate::mcp_config;
 
-const MAX_TOKENS: u32 = 1024;
 const MAX_TOOL_ITERS: usize = 6;
 
 /// The configured minimum author role for a turn of this tier
@@ -144,13 +144,12 @@ async fn try_tool_loop(
     egress: &ligus_core::sandbox::EgressPolicy,
 ) -> Result<Option<String>> {
     use ligus_runtime::turn_engine::mcp;
-    // The tool-loop adapter is Anthropic-only (as in the app), and needs a key.
-    if rt.provider != ModelProviderKind::Anthropic {
+    // The tool-loop adapter is Anthropic-only (as in the app), and needs a key
+    // or an operator model gateway.
+    if rt.provider != ModelProviderKind::Anthropic || (rt.api_key.is_none() && rt.gateway.is_none()) {
         return Ok(None);
     }
-    let Some(api_key) = rt.api_key.clone() else {
-        return Ok(None);
-    };
+    let api_key = rt.api_key.clone().unwrap_or_default();
     // No config / no enabled servers → fall back to streaming. Servers
     // outside the envelope's egress policy are never offered, and without
     // the shell no tool that runs shell commands is.
@@ -160,8 +159,9 @@ async fn try_tool_loop(
     let Some((defs, executor)) = mcp::tool_set(specs, None, shell, None, |_| {}).await else {
         return Ok(None);
     };
+    let client = dispatch::anthropic_client_for(rt).await.map_err(|e| anyhow!("tool loop: {e}"))?;
     let model = mcp::AnthropicMessages {
-        client: AnthropicClient::new(),
+        client,
         api_key,
         model: rt.model.clone(),
         system: Some(system.to_string()),

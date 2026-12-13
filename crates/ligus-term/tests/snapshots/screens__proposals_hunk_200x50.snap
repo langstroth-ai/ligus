@@ -1,0 +1,54 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA] [DS]• Northwind API · owner │ Chats  Workflows  Proposals  Agents  Hosts  Memory  People  Notifications 1  Settings
+╭ Proposals ───────────────────────────────────────╮╭ Inject the clock into checkout tests ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│Inject the clock into checkout …  open 1/2 · 37m  ││open  by @coder · 2 files changed · 1/2 approvals                                                                                                 │
+│Export orders to CSV           approved 2/2 · 1d  ││✓ Ada approved · admin                                                                                                                            │
+│Bump the order schema version   applied 2/2 · 2d  │╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+│Sign-off: inject a fake clock      open 0/1 · 4m  │┏ Diff · 2 files · hunk 2/3 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+│Workflow: Dependency audit befo…  open 0/1 · 20m  │┃@@ -40,9 +42,13 @@ impl Checkout {                                                                                                                ┃
+│                                                  │┃     pub fn is_expired(&self) -> bool {                                                                                                           ┃
+│                                                  │┃-        self.started.elapsed().as_secs() > 30                                                                                                    ┃
+│                                                  │┃-    }                                                                                                                                            ┃
+│                                                  │┃+        // 30 seconds matches the payment provider's session timeout.                                                                            ┃
+│                                                  │┃+        self.clock.now() - self.started_at >= Self::SESSION_TIMEOUT_MS                                                                           ┃
+│                                                  │┃+    }                                                                                                                                            ┃
+│                                                  │┃+                                                                                                                                                 ┃
+│                                                  │┃+    pub const SESSION_TIMEOUT_MS: Millis = 30_000;                                                                                               ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃     pub fn summary(&self) -> String {                                                                                                            ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃▌tests/checkout.rs +8 −0                                                                                                                          ┃
+│                                                  │┃@@ -0,0 +1,8 @@                                                                                                                                   ┃
+│                                                  │┃+use northwind::Checkout;                                                                                                                         ┃
+│                                                  │┃+                                                                                                                                                 ┃
+│                                                  │┃+#[test]                                                                                                                                          ┃
+│                                                  │┃+fn expires_after_thirty_seconds() {                                                                                                              ┃
+│                                                  │┃+    let c = Checkout::at_fake_time(30_000);                                                                                                      ┃
+│                                                  │┃+    assert!(c.is_expired());                                                                                                                     ┃
+│                                                  │┃+}                                                                                                                                                ┃
+│                                                  │┃+                                                                                                                                                 ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+│                                                  │┃                                                                                                                                                  ┃
+╰──────────────────────────────────────────────────╯┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+] next hunk  [ prev hunk  A approve  . actions  : commands  ? help                                                                                                       peer to peer · 1 running · demo

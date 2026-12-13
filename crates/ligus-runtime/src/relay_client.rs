@@ -377,6 +377,16 @@ pub struct RelayClient {
     request_timeout: std::time::Duration,
 }
 
+/// Relay requests this process has built through [`RelayClient::authed`]
+/// (every `RelayClient` route), counted so idle sync load can be measured.
+static RELAY_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many relay requests this process has sent through a `RelayClient` so
+/// far (all clients, retries and stream opens included).
+pub fn relay_requests_sent() -> u64 {
+    RELAY_REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl RelayClient {
     pub fn new(base: impl Into<String>) -> Self {
         // The default reqwest client keeps idle keep-alive connections in its pool
@@ -454,6 +464,7 @@ impl RelayClient {
     /// live only in the OS secret store of the device doing git work and are
     /// used only between that device and the forge.
     pub(crate) fn authed(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        RELAY_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // A langstroth-auth token goes only to the relay its session is bound to
         // (E-5); any other relay gets the static token, if one is configured.
         let fresh = self.auth_cell.as_ref().and_then(|c| c.get_for(&self.base)).filter(|t| !t.is_empty());
@@ -795,6 +806,19 @@ impl RelayClient {
         &self,
         workspace: &str,
     ) -> Result<crate::sse::SseStream, crate::sse::SseConnectError> {
+        self.open_event_stream_with_idle(workspace, crate::sse::STREAM_IDLE_TIMEOUT).await
+    }
+
+    /// [`open_event_stream`](Self::open_event_stream), ending the stream once
+    /// nothing at all (not even a keep-alive comment) has arrived for `idle`.
+    /// A connection lost upstream without a reset (a network change, a NAT
+    /// rebinding) then reconnects within `idle` rather than after the
+    /// operating system's TCP keepalive gives up.
+    pub(crate) async fn open_event_stream_with_idle(
+        &self,
+        workspace: &str,
+        idle: std::time::Duration,
+    ) -> Result<crate::sse::SseStream, crate::sse::SseConnectError> {
         use crate::sse::{SseConnectError, SseDecoder, SseStream};
         let url = format!("{}/v1/workspaces/{}/events", self.base, workspace);
         let resp = self
@@ -825,11 +849,17 @@ impl RelayClient {
             use futures_util::StreamExt;
             let mut decoder = SseDecoder::new();
             let mut body = resp.bytes_stream();
-            while let Some(chunk) = body.next().await {
-                let chunk = match chunk {
-                    Ok(c) => c,
-                    // A read error ends the stream; the caller reconnects.
-                    Err(_) => break,
+            loop {
+                // Every frame, keep-alive comments included, proves the
+                // connection alive; silence past `idle` ends the stream.
+                let chunk = match tokio::time::timeout(idle, body.next()).await {
+                    Ok(Some(Ok(c))) => c,
+                    // The body ended, or a read error: the caller reconnects.
+                    Ok(None) | Ok(Some(Err(_))) => break,
+                    Err(_) => {
+                        tracing::debug!(target: "sync", "push stream silent for {}s; closing it", idle.as_secs());
+                        break;
+                    }
                 };
                 for data in decoder.feed(&chunk) {
                     // Any `data:` frame is a "pull now" nudge; a missing/garbled
@@ -1126,6 +1156,41 @@ mod tests {
     use super::*;
     use ligus_core::{ChatMessage, MessageRole, SessionEvent, SessionEventEnvelope};
     use uuid::Uuid;
+
+    /// A push stream whose connection goes silent (lost upstream with no
+    /// reset) ends after the idle timeout, so the caller reconnects; one that
+    /// only sends keep-alives stays open.
+    #[tokio::test]
+    async fn a_silent_push_stream_ends_after_the_idle_timeout() {
+        use std::time::Duration;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let _read = sock.read(&mut buf).await;
+            sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n: connected\n\n")
+                .await
+                .unwrap();
+            // Keep-alives for a while, one nudge, then silence with the
+            // socket still open.
+            for _ in 0..6 {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                sock.write_all(b": keep-alive\n\n").await.unwrap();
+            }
+            sock.write_all(b"data: {\"seq\":7}\n\n").await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(sock);
+        });
+        let c = RelayClient::new(format!("http://{addr}"));
+        let mut s = c.open_event_stream_with_idle("room", Duration::from_millis(400)).await.expect("opens");
+        let started = std::time::Instant::now();
+        assert_eq!(s.recv().await, Some(7), "keep-alives kept the stream open past the idle timeout");
+        assert!(started.elapsed() >= Duration::from_millis(500));
+        let ended = tokio::time::timeout(Duration::from_secs(5), s.recv()).await.expect("the silent stream ended");
+        assert_eq!(ended, None);
+    }
 
     #[test]
     fn normalizes_name_prefixed_tokens() {

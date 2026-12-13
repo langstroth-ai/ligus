@@ -43,6 +43,7 @@ on:
       - "web/**"
       - "addons/**"
       - "assets/branding/**"
+      - "docs-site/docs/schemas/ligus-theme.v1.json"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".config/nextest.toml"
@@ -92,7 +93,7 @@ jobs:
             { echo code=true; echo cli=true; } >> "$GITHUB_OUTPUT"; exit 0
           fi
           files=$(git diff --name-only "$BASE" HEAD)
-          if grep -qE '^(crates/|app/|web/|addons/|assets/branding/|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|scripts/check-no-test-presence\.sh$|\.github/workflows/ci\.yml$)' <<<"$files"; then
+          if grep -qE '^(crates/|app/|web/|addons/|assets/branding/|docs-site/docs/schemas/ligus-theme\.v1\.json$|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|scripts/check-no-test-presence\.sh$|\.github/workflows/ci\.yml$)' <<<"$files"; then
             echo code=true >> "$GITHUB_OUTPUT"
           else
             echo code=false >> "$GITHUB_OUTPUT"
@@ -131,6 +132,7 @@ jobs:
         run: |
           node ../assets/branding/tokens/generate.mjs --check
           node ../assets/branding/tokens/validate.mjs
+          ../crates/ligus-term/scripts/sync-theme-tokens.sh --check
       - name: Web tests (vitest)
         run: bun run test
       - name: Web typecheck + build
@@ -192,6 +194,8 @@ jobs:
           command -v bwrap || echo "no bwrap"; echo "expecting the landlock tier"
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.os }}
@@ -235,6 +239,22 @@ jobs:
         if: runner.os == 'Linux'
         run: cargo test --locked --workspace --benches --no-run
 
+      # lt (ligus-term) keeps the gates it had as its own repository:
+      # formatting, clippy with warnings denied (which also builds
+      # examples/screenshots.rs), and a dependency-age check scoped to its
+      # own graph. --no-deps keeps the lints to lt's code.
+      - name: lt lint
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt -p ligus-term --check
+          cargo clippy -p ligus-term --all-targets --locked --no-deps -- -D warnings
+          deps=$(python3 crates/ligus-term/scripts/check-dep-age.py --list)
+          grep -q '^ratatui ' <<<"$deps"
+          if grep -q '^tauri ' <<<"$deps"; then
+            echo "::error::check-dep-age.py lists packages outside lt's graph"
+            exit 1
+          fi
+
       # Debug build of the desktop shell and the CLI. Reuses the test build's
       # dependency artifacts, so it costs a link, not a rebuild.
       - name: Build binaries
@@ -245,6 +265,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
+    # lt (ligus-term) is built and shipped for macOS and Linux only, so the
+    # Windows job leaves it out.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -263,20 +285,20 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           PROPTEST_CASES: "256"
-        run: cargo nextest run --locked --workspace --profile ci -E "not test(=repos::tests::prop_ledger_replay_converges)"
+        run: cargo nextest run --locked --workspace --exclude ligus-term --profile ci -E "not test(=repos::tests::prop_ledger_replay_converges)"
 
       # PRs and merge-queue runs; the push after the merge runs the full suite.
       - name: Tests (nextest, PR subset)
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           PROPTEST_CASES: "16"
-        run: cargo nextest run --locked --workspace --profile ci -E "not binary(/_props$/)"
+        run: cargo nextest run --locked --workspace --exclude ligus-term --profile ci -E "not binary(/_props$/)"
 
       - name: Doctests
-        run: cargo test --locked --workspace --doc
+        run: cargo test --locked --workspace --exclude ligus-term --doc
 
       - name: Build binaries
-        run: cargo build --locked --workspace --bins
+        run: cargo build --locked --workspace --exclude ligus-term --bins
 
   # Every target release-cli.yml ships (scripts/test-release-workflow.rb
   # checks the two matrices match), built the way the release builds it.
