@@ -134,6 +134,11 @@ pub struct Source {
     pub label: &'static str,
     pub path: PathBuf,
     pub shape: Shape,
+    /// The workspace folder a repository's own config came from. Such a file
+    /// is untrusted: it is read only when it is no symlink and resolves inside
+    /// this folder (a symlinked `.cursor/` included). `None`: the person's own
+    /// config in their home, which may be a symlink (dotfile managers).
+    pub repo_root: Option<PathBuf>,
 }
 
 /// How a config file holds its servers.
@@ -182,6 +187,7 @@ pub fn sources(home: &Path, roots: &[PathBuf]) -> Vec<Source> {
             label: "Claude Code",
             path: claude_json.clone(),
             shape: Shape::ClaudeProjects(roots.to_vec()),
+            repo_root: None,
         });
     }
     for r in roots {
@@ -189,32 +195,38 @@ pub fn sources(home: &Path, roots: &[PathBuf]) -> Vec<Source> {
             label: ".mcp.json",
             path: r.join(".mcp.json"),
             shape: Shape::McpServers,
+            repo_root: Some(r.clone()),
         });
         out.push(Source {
             label: "Cursor",
             path: r.join(".cursor").join("mcp.json"),
             shape: Shape::McpServers,
+            repo_root: Some(r.clone()),
         });
         out.push(Source {
             label: "VS Code",
             path: r.join(".vscode").join("mcp.json"),
             shape: Shape::Servers,
+            repo_root: Some(r.clone()),
         });
     }
     out.push(Source {
         label: "Claude Code",
         path: claude_json,
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out.push(Source {
         label: "Claude Desktop",
         path: claude_desktop_config(home),
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out.push(Source {
         label: "Cursor",
         path: home.join(".cursor").join("mcp.json"),
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out.push(Source {
         label: "Windsurf",
@@ -223,6 +235,7 @@ pub fn sources(home: &Path, roots: &[PathBuf]) -> Vec<Source> {
             .join("windsurf")
             .join("mcp_config.json"),
         shape: Shape::McpServers,
+        repo_root: None,
     });
     out
 }
@@ -237,7 +250,7 @@ pub fn detect(home: &Path, roots: &[PathBuf], existing: &[McpServerSpec]) -> Vec
 pub fn detect_in(sources: &[Source], home: &Path, existing: &[McpServerSpec]) -> Vec<DetectedMcp> {
     let mut out: Vec<DetectedMcp> = Vec::new();
     for src in sources {
-        let Some(doc) = read_json(&src.path) else {
+        let Some(doc) = read_json(&src.path, src.repo_root.as_deref()) else {
             continue;
         };
         let maps: Vec<&serde_json::Map<String, Value>> = match &src.shape {
@@ -283,19 +296,28 @@ pub fn detect_in(sources: &[Source], home: &Path, existing: &[McpServerSpec]) ->
     out
 }
 
-fn read_json(path: &Path) -> Option<Value> {
-    // Reject symlinks (e.g. a crafted `.mcp.json` in a checked-out repo pointing
-    // outside the repo to another JSON file on the host).
-    let lmeta = std::fs::symlink_metadata(path).ok()?;
-    if !lmeta.file_type().is_file() || lmeta.len() > MAX_CONFIG_BYTES {
-        return None;
-    }
+/// A config file's JSON, or `None` (missing, too big, not JSON, refused).
+/// With `repo_root` (a repository's own config, untrusted) the file must be
+/// no symlink and resolve inside the root, so a crafted checkout can't point
+/// Ligus at another JSON file on the host. Without it (the person's own
+/// config) a symlink is followed.
+fn read_json(path: &Path, repo_root: Option<&Path>) -> Option<Value> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(libc::O_NOFOLLOW);
+    if let Some(root) = repo_root {
+        let lmeta = std::fs::symlink_metadata(path).ok()?;
+        if !lmeta.file_type().is_file() {
+            return None;
+        }
+        let (real, real_root) = (std::fs::canonicalize(path).ok()?, std::fs::canonicalize(root).ok()?);
+        if !real.starts_with(&real_root) {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
     }
     let f = opts.open(path).ok()?;
     let meta = f.metadata().ok()?;
@@ -765,6 +787,58 @@ mod tests {
         std::os::unix::fs::symlink(&outside, repo.join(".mcp.json")).unwrap();
         let found = detect(&home, &[repo], &[]);
         assert!(found.is_empty(), "symlinked .mcp.json must not be read: {found:?}");
+    }
+
+    /// A repository's `.cursor/` that is a symlink out of the repo: the
+    /// file itself is no symlink, but it resolves outside the root.
+    #[cfg(unix)]
+    #[test]
+    fn repo_config_under_a_symlinked_dir_outside_the_repo_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let outside = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        write(&outside.join("mcp.json"), &json!({"mcpServers": {"leaked": {"url": "https://mcp.example.com/mcp"}}}));
+        std::os::unix::fs::symlink(&outside, repo.join(".cursor")).unwrap();
+        let found = detect(&home, &[repo], &[]);
+        assert!(found.is_empty(), "a config resolving outside the repo must not be read: {found:?}");
+    }
+
+    /// The person's own configs are often symlinks into a dotfiles repo:
+    /// those are read.
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_home_configs_are_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let dotfiles = tmp.path().join("dotfiles");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(dotfiles.join("cursor")).unwrap();
+        write(&dotfiles.join("claude.json"), &json!({"mcpServers": {"notes": {"url": "https://notes.example.com/mcp"}}}));
+        write(&dotfiles.join("cursor").join("mcp.json"), &json!({"mcpServers": {"tracker": {"url": "https://tracker.example.com/mcp"}}}));
+        std::os::unix::fs::symlink(dotfiles.join("claude.json"), home.join(".claude.json")).unwrap();
+        // A symlinked `~/.cursor/` dir, as stow lays it out.
+        std::os::unix::fs::symlink(dotfiles.join("cursor"), home.join(".cursor")).unwrap();
+        let found = detect(&home, &[], &[]);
+        let names: Vec<&str> = found.iter().map(|d| d.name.as_str()).collect();
+        assert!(names.contains(&"notes") && names.contains(&"tracker"), "{found:?}");
+    }
+
+    /// A repository's own config that is a plain file inside it is read.
+    #[test]
+    fn plain_repo_config_is_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(repo.join(".vscode")).unwrap();
+        write(&repo.join(".vscode").join("mcp.json"), &json!({"servers": {"docs": {"url": "https://docs.example.com/mcp"}}}));
+        let found = detect(&home, &[repo], &[]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].name, "docs");
     }
 
     #[test]
