@@ -383,6 +383,21 @@ pub fn note_answer_at(session: &mut ChatSession, message_id: Uuid, origin: Uuid,
     }
 }
 
+/// For a superseded answer `m`: the device that answers its turn instead
+/// (the committed answer's, else the holder's), when that is known and
+/// isn't `m`'s own device. `None` for an answer that wasn't fenced.
+pub fn answered_instead(session: &ChatSession, m: &ChatMessage) -> Option<Uuid> {
+    if !m.superseded || !is_answer(m) {
+        return None;
+    }
+    let reply_to = m.reply_to_message_id?;
+    let trigger = trigger_of(session, reply_to);
+    let keys = [m.responder_id.map(|a| turn_claim_key(trigger, Some(a))), Some(reply_to), Some(trigger)];
+    let slot = keys.into_iter().flatten().find_map(|k| session.turn_dispatch.get(&k))?;
+    let by = if slot.answer.is_some_and(|a| a != m.id) { slot.answered_by.or(slot.holder) } else { slot.holder };
+    by.filter(|d| Some(*d) != m.origin_device_id)
+}
+
 /// A message was removed: a turn whose committed answer is gone starts
 /// over (regenerate, on any device: the next answer commits whoever writes
 /// it, and a fresh claim may take it).
@@ -539,6 +554,19 @@ mod tests {
 
     fn superseded(s: &ChatSession, id: Uuid) -> bool {
         s.messages.iter().find(|m| m.id == id).unwrap().superseded
+    }
+
+    /// A fenced answer says which device answers its turn instead.
+    #[test]
+    fn a_fenced_answer_names_the_device_that_answers_instead() {
+        let (mut s, t) = chat();
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        fold_claim(&mut s, t, Claim::first(a));
+        let by_b = answer(&mut s, t, b);
+        let by_a = answer(&mut s, t, a);
+        let m = |id| s.messages.iter().find(|m| m.id == id).unwrap();
+        assert_eq!(answered_instead(&s, m(by_b)), Some(a));
+        assert_eq!(answered_instead(&s, m(by_a)), None, "the committed answer");
     }
 
     #[test]

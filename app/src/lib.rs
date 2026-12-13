@@ -2876,13 +2876,23 @@ fn archive_fields(dto: &mut ProposalDto, p: &ActionProposal, s: &ChatSession, hi
 }
 
 fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
-    // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
+    // A duplicate answer the dispatcher fenced (`superseded`) isn't shown,
+    // except to the device that wrote it: there it was this device's own
+    // turn, which another device's claim won, so it reads "Answered on
+    // <device>" in its place instead of vanishing.
     // Drawn where each was posted: a reply where it finished, a reply
     // still streaming as the live row at the end (8.1, D7).
-    let rows: Vec<&ChatMessage> = s.transcript().into_iter().filter(|m| !m.superseded).collect();
+    let rows: Vec<(&ChatMessage, Option<ChatMessage>)> = s
+        .transcript()
+        .into_iter()
+        .filter_map(|m| match m.superseded {
+            false => Some((m, None)),
+            true => answered_on_note(s, m, viewer).map(|note| (m, Some(note))),
+        })
+        .collect();
     // Each shown no earlier than the row above it, so the times read in the
     // order the rows are drawn.
-    let shown = s.shown_at(&rows);
+    let shown = s.shown_at(&rows.iter().map(|(m, _)| *m).collect::<Vec<_>>());
     ChatSessionDto {
         id: s.id.to_string(),
         title: s.title.clone(),
@@ -2890,13 +2900,38 @@ fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
         messages: rows
             .into_iter()
             .zip(shown)
-            .map(|(m, at)| {
-                let mut dto = message_dto_in(s, m, viewer, me);
+            .map(|((m, note), at)| {
+                let mut dto = message_dto_in(s, note.as_ref().unwrap_or(m), viewer, me);
                 dto.created_at = rfc3339(at);
                 dto
             })
             .collect(),
     }
+}
+
+/// The note shown in place of `m`, this device's own reply that the
+/// dispatcher fenced because another device answers its turn: "Answered on
+/// <device>", as a system row under `m`'s id. `None` for anyone else's
+/// fenced duplicate (hidden, as before).
+fn answered_on_note(s: &ChatSession, m: &ChatMessage, viewer: Viewer) -> Option<ChatMessage> {
+    if viewer.device.is_none() || m.origin_device_id != viewer.device {
+        return None;
+    }
+    let device = ligus_core::dispatch::answered_instead(s, m)?;
+    let id = device.to_string();
+    let label = s
+        .workspace_hosts
+        .iter()
+        .find(|h| h.id == id)
+        .map(|h| shown(&h.label))
+        .or_else(|| s.device_labels.get(&device).and_then(|by| by.values().next()).map(|l| shown(l)))
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or_else(|| "another device".to_string());
+    let mut note = ChatMessage::new(MessageRole::System, "Ligus", format!("Answered on {label}"));
+    note.id = m.id;
+    note.created_at = m.created_at;
+    note.reply_to_message_id = m.reply_to_message_id;
+    Some(note)
 }
 
 fn agent_dto(a: &WorkspaceAgent) -> WorkspaceAgentDto {
@@ -10616,30 +10651,116 @@ pub(crate) fn dispatch_here(
     eligible: bool,
     waited: std::time::Duration,
 ) -> Result<ligus_core::dispatch::Step, String> {
-    dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, eligible, waited, false)
+    Ok(match dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, eligible, waited, false)? {
+        ligus_runtime::Contested::Step(step) => step,
+        // Uncontested: never waits to settle.
+        ligus_runtime::Contested::Unconfirmed => ligus_core::dispatch::Step::Run,
+    })
+}
+
+/// What [`dispatch_here_settled`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// The dispatcher's step: `Run` once this device's claim settled.
+    Step(ligus_core::dispatch::Step),
+    /// This device holds the claim, but no relay round trip confirmed that
+    /// no other host claimed it first (the relay was unreachable for
+    /// `dispatch::SETTLE_TIMEOUT`). Not run: the person is asked ("Run
+    /// anyway"), and only their second word runs it.
+    Unconfirmed,
+    /// Stop was pressed while it waited: not run, the wait dropped.
+    Stopped,
 }
 
 /// [`dispatch_here`] for a turn another host may claim at the same time
 /// ("Run here this time" while the agent's host may hold an unsynced
 /// claim): the claim runs only once it has settled over the relay, so the
 /// fold's first claim is the one that runs. Waits for that here (at most
-/// `dispatch::SETTLE_TIMEOUT`). A local-only workspace has nobody to race
-/// and runs at once.
+/// `dispatch::SETTLE_TIMEOUT`), and says [`Settled::Unconfirmed`] when it
+/// didn't settle. `stop` is checked on every look: a Stop drops the wait. A
+/// local-only workspace has nobody to race and runs at once.
 pub(crate) async fn dispatch_here_settled(
     state: &AppState,
     session_id: Uuid,
     workspace_id: Uuid,
     trigger_id: Uuid,
     agent: Option<Uuid>,
-) -> Result<ligus_core::dispatch::Step, String> {
+    stop: &ligus_runtime::turn_engine::StopSignal,
+) -> Result<Settled, String> {
     let contested = !state.is_local_only_ws(workspace_id);
-    loop {
+    let look = || {
         let step = dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, true, std::time::Duration::ZERO, contested)?;
-        let settling = state.service.lock().unwrap().settling(trigger_id, agent);
-        match step {
-            ligus_core::dispatch::Step::Wait(d) if settling => tokio::time::sleep(d).await,
-            other => return Ok(other),
+        Ok((step, state.service.lock().unwrap().settling(trigger_id, agent)))
+    };
+    settle_loop(stop, look, || state.service.lock().unwrap().abandon_settling(trigger_id, agent)).await
+}
+
+/// [`dispatch_here_settled`]'s loop: `look` dispatches once and says whether
+/// the claim is still settling; `abandon` drops the wait on Stop. Stop is
+/// checked before every look and wakes the wait between looks.
+async fn settle_loop(
+    stop: &ligus_runtime::turn_engine::StopSignal,
+    mut look: impl FnMut() -> Result<(ligus_runtime::Contested, bool), String>,
+    abandon: impl FnOnce(),
+) -> Result<Settled, String> {
+    loop {
+        if stop.is_stopped() {
+            abandon();
+            return Ok(Settled::Stopped);
         }
+        match look()? {
+            (ligus_runtime::Contested::Step(ligus_core::dispatch::Step::Wait(d)), true) => {
+                tokio::select! {
+                    biased;
+                    _ = stop.stopped() => {}
+                    _ = tokio::time::sleep(d) => {}
+                }
+            }
+            (ligus_runtime::Contested::Step(other), _) => return Ok(Settled::Step(other)),
+            (ligus_runtime::Contested::Unconfirmed, _) => return Ok(Settled::Unconfirmed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod settle_loop_tests {
+    use super::*;
+    use ligus_core::dispatch::Step;
+    use ligus_runtime::Contested;
+
+    /// Stop pressed while a "Run here this time" waits for its claim to
+    /// settle: the wait ends at once, dropped, and nothing runs.
+    #[tokio::test]
+    async fn stop_during_the_settle_wait_abandons_it() {
+        let stop = ligus_runtime::turn_engine::StopSignal::new();
+        let (looks, abandoned) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+        let s2 = stop.clone();
+        let look = || {
+            looks.set(looks.get() + 1);
+            // Stop lands while it waits (a long poll, so only Stop wakes it).
+            s2.stop();
+            Ok((Contested::Step(Step::Wait(std::time::Duration::from_secs(3600))), true))
+        };
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), settle_loop(&stop, look, || abandoned.set(true))).await.expect("Stop wakes the wait");
+        assert_eq!(r.unwrap(), Settled::Stopped);
+        assert_eq!(looks.get(), 1);
+        assert!(abandoned.get());
+    }
+
+    /// A claim that didn't settle is Unconfirmed (never a silent run); one
+    /// that settled runs; a wait that isn't settling (another device holds
+    /// it) is returned as is.
+    #[tokio::test]
+    async fn an_unsettled_claim_is_unconfirmed() {
+        let stop = ligus_runtime::turn_engine::StopSignal::new();
+        let mut steps = vec![(Contested::Unconfirmed, false), (Contested::Step(Step::Wait(std::time::Duration::from_millis(1))), true)];
+        let r = settle_loop(&stop, || Ok(steps.pop().unwrap()), || panic!("not stopped")).await.unwrap();
+        assert_eq!(r, Settled::Unconfirmed);
+        let r = settle_loop(&stop, || Ok((Contested::Step(Step::Run), false)), || ()).await.unwrap();
+        assert_eq!(r, Settled::Step(Step::Run));
+        let held = Step::Wait(std::time::Duration::from_secs(5));
+        let r = settle_loop(&stop, || Ok((Contested::Step(held), false)), || ()).await.unwrap();
+        assert_eq!(r, Settled::Step(held));
     }
 }
 
@@ -10653,7 +10774,7 @@ fn dispatch_here_with(
     eligible: bool,
     waited: std::time::Duration,
     contested: bool,
-) -> Result<ligus_core::dispatch::Step, String> {
+) -> Result<ligus_runtime::Contested, String> {
     let has_repo = {
         let svc = state.service.lock().unwrap();
         svc.load_in(workspace_id, session_id).ok().flatten().is_some_and(|s| s.repo.as_ref().and_then(|r| r.repo_id).is_some())
@@ -10678,7 +10799,7 @@ fn dispatch_here_with(
     };
     let live = |d: Uuid| online.contains(&d);
     let ctx = ligus_runtime::DispatchCtx { eligible, coverage, waited, holder_live: &live, contested };
-    svc.dispatch_turn(session_id, workspace_id, trigger_id, agent, ctx).map_err(map_err)
+    svc.dispatch_contested(session_id, workspace_id, trigger_id, agent, ctx).map_err(map_err)
 }
 
 /// Agent access controls on the desktop, before this device claims or runs
@@ -10881,8 +11002,12 @@ async fn send_message(
     session_id: String,
     body: String,
     run_here: Option<bool>,
+    run_here_agent: Option<String>,
 ) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
+    // "Run here this time" names the agent whose host lacks the repo: only
+    // that agent's turn runs here, never every agent the message mentions.
+    let run_here_agent = run_here_agent.as_deref().map(Uuid::parse_str).transpose().map_err(map_err)?;
     let local_actor_id = state.local_actor_id();
     // The cascade's stop signal: the chat's Stop button fires it (with each
     // turn's own), breaking the cascade loop below.
@@ -10937,7 +11062,8 @@ async fn send_message(
     // no-revisit rule is read from the transcript (`cascade_target`), so a
     // sync-triggered turn applies it too.
     let mut first_reply: Option<String> = None;
-    for target in targets {
+    let several = targets.len() > 1;
+    for (nth, target) in targets.into_iter().enumerate() {
         let mut next_target = Some(target);
         // Turn loop: a reply that mentions another (distinct) agent cascades a
         // follow-up turn, bounded by MAX_CASCADE_DEPTH and a visited set.
@@ -10993,7 +11119,7 @@ async fn send_message(
             // the host backs off when it sees it. Refused (and left to the host)
             // unless this device has the repo, can run the agent's runtime, and
             // the agent is this person's.
-            if depth == 0 && run_here == Some(true) && binding == HostBinding::Elsewhere {
+            if depth == 0 && run_here == Some(true) && binding == HostBinding::Elsewhere && run_here_names(run_here_agent, nth, responder.agent_id) {
                 let delegated = run_here_once(&state, &session, agent.as_ref(), &local_actor_id).and_then(|()| match responder.agent_id {
                     // Rules 4: a signed one-turn delegation (G14).
                     Some(aid) => state.service.lock().unwrap().delegate_turn(sid, workspace_id, trigger_id, aid).map(|_| ()).map_err(map_err),
@@ -11060,7 +11186,18 @@ async fn send_message(
             // Run here this time: the host may hold a claim that hasn't
             // synced yet, so this claim runs once it has settled.
             let step = if depth == 0 && run_here_delegated {
-                dispatch_here_settled(&state, sid, workspace_id, trigger_here, receiver).await?
+                match dispatch_here_settled(&state, sid, workspace_id, trigger_here, receiver, &stop).await? {
+                    Settled::Step(step) => step,
+                    Settled::Stopped => break,
+                    // No relay round trip confirmed the host hasn't claimed
+                    // it: not run. The message's row asks "Run anyway".
+                    Settled::Unconfirmed => {
+                        let agent = responder.agent_id;
+                        crate::dispatch_outcome::note_unconfirmed(sid, trigger_here, crate::dispatch_outcome::Unconfirmed { agent, receiver, use_claude_code: false });
+                        let _ = app.emit("workspace://synced", 0);
+                        break;
+                    }
+                }
             } else {
                 dispatch_here(&state, sid, workspace_id, trigger_here, receiver, true, std::time::Duration::ZERO)?
             };
@@ -11099,6 +11236,15 @@ async fn send_message(
                     // completes with it, or as a note when it never began one.
                     Err(e) if depth > 0 => {
                         tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
+                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, responder.agent_id, &e);
+                        break;
+                    }
+                    // One of several agents the message mentions failed: the
+                    // rest still run. The failure shows on that agent's own
+                    // reply (the engine completes it with the error), or as
+                    // a plain note when it never began one.
+                    Err(e) if several => {
+                        tracing::warn!(target: "dispatch", responder = %responder.author, "a mentioned agent's turn failed: {e}");
                         note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, responder.agent_id, &e);
                         break;
                     }
@@ -11220,6 +11366,58 @@ fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger
             tracing::warn!(target: "dispatch", "couldn't note the failed hop: {e}");
             false
         }
+    }
+}
+
+/// Whether "Run here this time" applies to the `nth` agent the message
+/// mentions (`agent`): the one the request names, or, when it names none
+/// (an older caller), the first.
+fn run_here_names(named: Option<Uuid>, nth: usize, agent: Option<Uuid>) -> bool {
+    match named {
+        Some(id) => agent == Some(id),
+        None => nth == 0,
+    }
+}
+
+#[cfg(test)]
+mod mentioned_agents_tests {
+    use super::*;
+
+    /// "Run here this time" applies to the agent it names, not to every
+    /// agent the message mentions; with no name (an older caller), the
+    /// first.
+    #[test]
+    fn run_here_applies_only_to_the_named_agent() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(run_here_names(Some(b), 1, Some(b)));
+        assert!(!run_here_names(Some(b), 0, Some(a)), "another mentioned agent stays with its host");
+        assert!(!run_here_names(Some(b), 0, None));
+        assert!(run_here_names(None, 0, Some(a)));
+        assert!(!run_here_names(None, 1, Some(b)));
+    }
+
+    /// One of several mentioned agents failed: the failure is noted for
+    /// that agent (a plain reason, never the error's detail), even though
+    /// another agent already replied to the same message; when its own
+    /// reply carries the failure, no note.
+    #[test]
+    fn a_failed_mentioned_agent_is_noted_on_its_own() {
+        let mut svc = ChatService::new(
+            ligus_runtime::EventStore::open_in_memory().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::ActorIdentity::new("u1", "Mara", ligus_core::ActorKind::Human),
+        );
+        let ws = Uuid::new_v4();
+        let sid = svc.create_chat("c", ws, "rt").unwrap().id;
+        let (coder, reviewer) = (Uuid::new_v4(), Uuid::new_v4());
+        let ask = svc.post_user_message(sid, ws, "@coder @reviewer go").unwrap().id;
+        svc.begin_assistant_message(sid, ws, "coder", "rt", Some(coder), Some(ask)).unwrap();
+        assert!(note_failed_hop(&mut svc, ws, sid, ask, "reviewer", Some(reviewer), "boom: /home/mara/secret.txt"), "coder's reply isn't reviewer's");
+        let s = svc.load_in(ws, sid).unwrap().unwrap();
+        assert!(s.messages.iter().any(|m| m.body == "reviewer couldn't answer this time."));
+        assert!(!s.messages.iter().any(|m| m.body.contains("secret.txt")), "the error's detail stays off the synced chat");
+        assert!(!note_failed_hop(&mut svc, ws, sid, ask, "coder", Some(coder), "boom"), "its own reply carries it");
     }
 }
 
@@ -11358,6 +11556,40 @@ mod regenerate_target_tests {
         let (ask_id, done_id) = (ask.id, done.id);
         s.messages = vec![ask, done, live];
         assert_eq!(regenerate_target(&s), Some((done_id, Some(ask_id))));
+    }
+
+    /// This device's own reply, fenced because another device's claim won
+    /// the turn, reads "Answered on <device>" in its place; anyone else's
+    /// fenced duplicate stays hidden.
+    #[test]
+    fn a_fenced_reply_of_this_device_reads_answered_on() {
+        let (here, there) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let ask = ChatMessage::new(MessageRole::User, "Alex", "hi");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        s.workspace_hosts.push(ligus_core::WorkspaceHost::new(there.to_string(), ligus_core::HostKind::Worker, "build-1"));
+        ligus_core::dispatch::fold_claim(&mut s, ask_id, ligus_core::dispatch::Claim::first(there));
+        let reply = |origin: Uuid, body: &str| {
+            let mut m = ChatMessage::new(MessageRole::Assistant, "Ligus", body);
+            m.reply_to_message_id = Some(ask_id);
+            m.origin_device_id = Some(origin);
+            m
+        };
+        let (theirs, ours) = (reply(there, "from build-1"), reply(here, "from here"));
+        let (theirs_id, ours_id) = (theirs.id, ours.id);
+        s.messages.push(theirs);
+        ligus_core::dispatch::note_answer(&mut s, theirs_id, there);
+        s.messages.push(ours);
+        ligus_core::dispatch::note_answer(&mut s, ours_id, here);
+        let viewer = Viewer { device: Some(here), account: None };
+        let dto = session_dto(&s, viewer, "alex");
+        let rows: Vec<(&str, &str)> = dto.messages.iter().map(|m| (m.id.as_str(), m.body.as_str())).collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2], (ours_id.to_string().as_str(), "Answered on build-1"));
+        // On another device the fenced reply is just hidden.
+        let elsewhere = session_dto(&s, Viewer { device: Some(Uuid::new_v4()), account: None }, "alex");
+        assert_eq!(elsewhere.messages.len(), 2);
     }
 
     /// A reply drawn below a message whose clock ran ahead is shown no
@@ -14734,6 +14966,16 @@ async fn sync_pull_once(
                     let stopped = state.service.lock().unwrap().honour_stop_requests(&state.turn_stops);
                     if stopped > 0 {
                         tracing::info!(target: "sync", "stopped {stopped} turn(s) on a synced stop request");
+                    }
+                }
+                // A turn running here that another device's claim won (found
+                // out only now): its reply is fenced and would never show, so
+                // stop it. The transcript shows "Answered on ..." in its place.
+                {
+                    let state = app.state::<AppState>();
+                    let fenced = state.service.lock().unwrap().stop_superseded_turns(&state.turn_stops);
+                    if !fenced.is_empty() {
+                        tracing::info!(target: "sync", "stopped {} turn(s) another device answers", fenced.len());
                     }
                 }
                 // Wake every live workflow driver so a stage suspended on a
