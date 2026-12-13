@@ -2108,12 +2108,17 @@ fn an_unsandboxed_turn_keeps_the_egress_proxy_and_its_settings() {
     let env = env_of(&p);
     let url = env.get("HTTPS_PROXY").expect("HTTPS_PROXY set");
     assert!(url.contains("127.0.0.1"), "{url}");
+    // Windows env names are case-insensitive: `https_proxy` and
+    // `HTTPS_PROXY` are one variable there, so compare names folded.
+    let fold = |k: &str| if cfg!(windows) { k.to_ascii_uppercase() } else { k.to_string() };
+    let names: std::collections::BTreeSet<String> = env.keys().map(|k| fold(k)).collect();
     for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"] {
-        assert!(env.contains_key(k), "{k} missing: {env:?}");
+        assert!(names.contains(&fold(k)), "{k} missing: {env:?}");
     }
     // The same proxy variables a sandboxed turn's plan gets (plan_env).
-    let sandboxed_keys: std::collections::BTreeSet<String> = plan_env(plan, p.guard.proxy.as_ref()).into_iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-    let keys: std::collections::BTreeSet<String> = env.keys().cloned().collect();
+    let sandboxed_keys: std::collections::BTreeSet<String> =
+        plan_env(plan, p.guard.proxy.as_ref()).into_iter().map(|(k, _)| fold(&k.to_string_lossy())).collect();
+    let keys = names;
     assert_eq!(keys, sandboxed_keys);
 }
 
