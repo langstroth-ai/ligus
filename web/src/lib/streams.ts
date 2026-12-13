@@ -12,6 +12,65 @@ export function applyStreamDelta(
   return next;
 }
 
+/// Append a batch of deltas (messageId → text, in arrival order per message).
+export function applyStreamDeltas(prev: Map<string, string>, batch: Map<string, string>): Map<string, string> {
+  if (batch.size === 0) return prev;
+  const next = new Map(prev);
+  for (const [id, text] of batch) next.set(id, (prev.get(id) ?? "") + text);
+  return next;
+}
+
+/// Coalesces stream deltas so the transcript updates at most once per frame,
+/// however fast tokens arrive. `push` queues text; the queued batch is handed to
+/// `apply` on the next animation frame, or at once by `flush` (before a
+/// terminal event, so the last tokens are in place when the turn retires).
+/// `clear` drops anything queued (a session switch, a stop).
+export interface DeltaBatcher {
+  push(messageId: string, text: string): void;
+  flush(): void;
+  clear(): void;
+}
+
+export function createDeltaBatcher(
+  apply: (batch: Map<string, string>) => void,
+  opts: { raf?: (cb: () => void) => number; cancelRaf?: (handle: number) => void } = {},
+): DeltaBatcher {
+  const raf =
+    opts.raf ??
+    (typeof requestAnimationFrame === "function"
+      ? (cb: () => void) => requestAnimationFrame(cb)
+      : (cb: () => void) => setTimeout(cb, 16) as unknown as number);
+  const cancelRaf =
+    opts.cancelRaf ??
+    (typeof cancelAnimationFrame === "function"
+      ? (h: number) => cancelAnimationFrame(h)
+      : (h: number) => clearTimeout(h as unknown as ReturnType<typeof setTimeout>));
+  let pending = new Map<string, string>();
+  let handle: number | null = null;
+  const run = () => {
+    handle = null;
+    if (pending.size === 0) return;
+    const batch = pending;
+    pending = new Map();
+    apply(batch);
+  };
+  return {
+    push(messageId, text) {
+      pending.set(messageId, (pending.get(messageId) ?? "") + text);
+      if (handle === null) handle = raf(run);
+    },
+    flush() {
+      if (handle !== null) cancelRaf(handle);
+      run();
+    },
+    clear() {
+      if (handle !== null) cancelRaf(handle);
+      handle = null;
+      pending = new Map();
+    },
+  };
+}
+
 export function retireStream(prev: Map<string, string>, messageId: string): Map<string, string> {
   const next = new Map(prev);
   next.delete(messageId);

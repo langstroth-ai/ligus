@@ -10,10 +10,33 @@ export function openChat(sessionId: string, messageId?: string) {
   window.dispatchEvent(new CustomEvent<OpenChatDetail>(OPEN_CHAT_EVENT, { detail: { sessionId, messageId } }));
 }
 
+/// A long transcript renders only the turns near its view. Its list registers
+/// here so a jump to a turn scrolled out of the window can bring it in first.
+type TranscriptRevealer = (messageId: string) => boolean;
+const revealers = new Set<TranscriptRevealer>();
+
+export function registerTranscriptRevealer(fn: TranscriptRevealer): () => void {
+  revealers.add(fn);
+  return () => {
+    revealers.delete(fn);
+  };
+}
+
+/// The rendered element of a transcript turn, bringing it into the window
+/// first when the open transcript has it but hasn't rendered it. Null when no
+/// open transcript has the turn.
+export function transcriptTurn(messageId: string): HTMLElement | null {
+  const sel = `.tt[data-message-id="${CSS.escape(messageId)}"]`;
+  const el = document.querySelector<HTMLElement>(sel);
+  if (el) return el;
+  for (const reveal of revealers) if (reveal(messageId)) break;
+  return document.querySelector<HTMLElement>(sel);
+}
+
 /// Scroll a transcript turn into view and flash it, once it has rendered.
 /// Retries for a short while because switching chats renders asynchronously.
 export function flashMessage(messageId: string, tries = 20) {
-  const el = document.querySelector<HTMLElement>(`.tt[data-message-id="${CSS.escape(messageId)}"]`);
+  const el = transcriptTurn(messageId);
   if (!el) {
     if (tries > 0) window.setTimeout(() => flashMessage(messageId, tries - 1), 60);
     return;

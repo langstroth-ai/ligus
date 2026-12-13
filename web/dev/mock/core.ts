@@ -17,10 +17,24 @@
 //   in the open chat, and their Inbox rows)
 //   &approvals=box|computer|contested|several|mismatch (code-match approval
 //   requests in the Inbox; dev/mock/approvals.ts)
+//   &long=2000 (the open chat has that many messages: the windowed transcript)
+//   &stream=1 (a reply streams into the open chat, token by token)
+//
+// Render counts and transcript commit times are on `window.__ligusPerf`
+// (`counts()`, `durations()`, `reset()`), from lib/perfProbe.
 import * as fx from "./fixtures";
 import { setupMock } from "./setup";
 import { approvalsMock } from "./approvals";
 import { linkMock } from "./link";
+import { emit } from "./event";
+import { enablePerfProbe, probeCounts, probeDurations, resetPerfProbe } from "@/lib/perfProbe";
+
+enablePerfProbe();
+(window as unknown as { __ligusPerf?: unknown }).__ligusPerf = {
+  counts: probeCounts,
+  durations: probeDurations,
+  reset: resetPerfProbe,
+};
 
 const params = new URLSearchParams(window.location.search);
 const scenario = params.get("scenario") ?? "default";
@@ -49,6 +63,36 @@ const flags = {
 };
 
 type Args = Record<string, unknown> | undefined;
+
+// `&long=N`: the fixture chat's messages repeated to N, with distinct ids.
+const longCount = Number(params.get("long") ?? 0);
+function longChat<S extends { messages: { id: string }[] }>(session: S): S {
+  if (!longCount || session.messages.length === 0) return session;
+  const base = session.messages.filter((m) => !(m as { threadOf?: string | null }).threadOf);
+  const messages = Array.from({ length: longCount }, (_, i) => {
+    const m = base[i % base.length] as S["messages"][number] & { fanOut?: unknown };
+    return { ...m, id: `${m.id}-${i}`, fanOut: null };
+  });
+  return { ...session, messages };
+}
+
+// `&stream=1`: one reply streams into the open chat, a token every 20 ms.
+if (params.get("stream") === "1") {
+  const words = "Here is a long streamed reply with **markdown**, a list and a code block.\n\n".repeat(3).split(" ");
+  const code = "```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n";
+  const tokens = Array.from({ length: 30 }, () => [...words.map((w) => `${w} `), "\n\n- one\n- two\n\n", code]).flat();
+  let i = 0;
+  window.setTimeout(() => {
+    const id = window.setInterval(() => {
+      if (i >= tokens.length) {
+        window.clearInterval(id);
+        void emit("chat://stream", { sessionId: "chat-1", messageId: "mock-stream", phase: "completed", text: "" });
+        return;
+      }
+      void emit("chat://stream", { sessionId: "chat-1", messageId: "mock-stream", phase: "delta", text: tokens[i++] });
+    }, 20);
+  }, 1500);
+}
 
 // Archive and hide-for-me (proposal archiving): what the session changed.
 const archiveState: Record<string, boolean> = {};
@@ -86,7 +130,7 @@ function handle(cmd: string, args: Args): unknown {
     case "list_channels":
       return flags.empty ? [] : fx.channels;
     case "get_chat":
-      return flags.empty ? null : { ...fx.chatSession(sid), runtimeId: chatRuntime(sid) };
+      return flags.empty ? null : { ...longChat(fx.chatSession(sid)), runtimeId: chatRuntime(sid) };
     case "get_context_telemetry":
       return flags.empty ? null : fx.telemetry(sid);
     case "sync_status":

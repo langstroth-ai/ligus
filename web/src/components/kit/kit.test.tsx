@@ -21,6 +21,8 @@ import {
   presenceColor,
   spellFingerprint,
   visibleRange,
+  renderedIndexes,
+  type VirtualListHandle,
 } from "./index";
 
 afterEach(() => vi.useRealTimers());
@@ -294,5 +296,33 @@ describe("VirtualList", () => {
     expect(screen.getByText("row 0")).toBeInTheDocument();
     expect(screen.queryByText("row 500")).not.toBeInTheDocument();
     expect(log.querySelectorAll("[data-index]").length).toBeLessThan(40);
+  });
+
+  it("keeps the rows holding a selection or focus as well as the window", () => {
+    expect(renderedIndexes([10, 12], { selection: null, focus: null }, 100)).toEqual([10, 11, 12]);
+    expect(renderedIndexes([10, 12], { selection: [3, 5], focus: 40 }, 100)).toEqual([3, 4, 5, 10, 11, 12, 40]);
+    expect(renderedIndexes([0, 1], { selection: [1, 500], focus: 900 }, 4)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("renders a list shorter than windowFrom whole, in normal flow", () => {
+    const items = Array.from({ length: 30 }, (_, i) => `row ${i}`);
+    const { container } = render(
+      <VirtualList items={items} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={400} windowFrom={50} />,
+    );
+    const rows = container.querySelectorAll<HTMLElement>("[data-vrow]");
+    expect(rows).toHaveLength(30);
+    expect(rows[0].style.position).toBe("");
+  });
+
+  it("scrolls a row outside the window into it on request", () => {
+    const items = Array.from({ length: 1000 }, (_, i) => `row ${i}`);
+    const handle = { current: null as VirtualListHandle | null };
+    render(<VirtualList ref={handle} items={items} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={40} />);
+    expect(screen.queryByText("row 700")).not.toBeInTheDocument();
+    act(() => {
+      expect(handle.current?.scrollToKey("row 700")).toBe(true);
+    });
+    expect(screen.getByText("row 700")).toBeInTheDocument();
+    expect(handle.current?.scrollToKey("nope")).toBe(false);
   });
 });

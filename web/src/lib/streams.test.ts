@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applyStreamDelta, retireStream, handleTerminal, turnSince } from "./streams";
+import { applyStreamDelta, applyStreamDeltas, createDeltaBatcher, retireStream, handleTerminal, turnSince } from "./streams";
 
 describe("stream accumulation", () => {
   it("accumulates interleaved deltas per message id independently", () => {
@@ -124,5 +124,57 @@ describe("turnSince", () => {
   it("without replyToId, any new reply counts (older DTOs)", () => {
     const t = turnSince([msg("u1", "user", "q"), msg("r1", "assistant", "v1.1.0")], sent("q"));
     expect(t.replyDelivered).toBe(true);
+  });
+});
+
+describe("createDeltaBatcher", () => {
+  function fakeRaf() {
+    const queue = new Map<number, () => void>();
+    let next = 1;
+    return {
+      raf: (cb: () => void) => {
+        queue.set(next, cb);
+        return next++;
+      },
+      cancelRaf: (h: number) => void queue.delete(h),
+      frame: () => {
+        const cbs = [...queue.values()];
+        queue.clear();
+        for (const cb of cbs) cb();
+      },
+      size: () => queue.size,
+    };
+  }
+
+  it("applies every delta of a frame in one update, in order", () => {
+    const f = fakeRaf();
+    const applied: Map<string, string>[] = [];
+    const b = createDeltaBatcher((batch) => applied.push(batch), f);
+    b.push("a", "Hel");
+    b.push("b", "Bon");
+    b.push("a", "lo");
+    expect(applied).toHaveLength(0);
+    expect(f.size()).toBe(1);
+    f.frame();
+    expect(applied).toHaveLength(1);
+    expect(Object.fromEntries(applied[0])).toEqual({ a: "Hello", b: "Bon" });
+    let streams = new Map<string, string>([["a", "> "]]);
+    streams = applyStreamDeltas(streams, applied[0]);
+    expect(streams.get("a")).toBe("> Hello");
+  });
+
+  it("flush applies at once and clear drops what was queued", () => {
+    const f = fakeRaf();
+    const applied: Map<string, string>[] = [];
+    const b = createDeltaBatcher((batch) => applied.push(batch), f);
+    b.push("a", "x");
+    b.flush();
+    expect(applied).toHaveLength(1);
+    expect(f.size()).toBe(0);
+    b.push("a", "late");
+    b.clear();
+    f.frame();
+    b.flush();
+    expect(applied).toHaveLength(1);
   });
 });

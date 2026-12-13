@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clearChatLockdown, getChatLockdown, type LockdownSignalDto } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
 import { IconAlertTriangle } from "@/lib/icons";
+import { transcriptTurn } from "@/lib/nav";
 import { Banner, LinkButton } from "@/components/ui";
 
 /// Human wording for a lockdown signal. Exported for tests.
@@ -29,7 +30,7 @@ export function revealLockdownCause(detail: string, messageId?: string): boolean
   let scope: ParentNode = document;
   let turn: HTMLElement | null = null;
   if (messageId) {
-    turn = document.querySelector<HTMLElement>(`.tt[data-message-id="${CSS.escape(messageId)}"]`);
+    turn = transcriptTurn(messageId);
     if (!turn) return false;
     scope = turn;
   }

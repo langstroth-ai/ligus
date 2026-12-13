@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { HandoffCard } from "@/lib/flow";
 import { IconChevronRight } from "@/lib/icons";
+import { transcriptTurn } from "@/lib/nav";
 
 /// Jump to the receiving agent's reply to the hand-off and flash it: by id
 /// when the card names the reply (it does once the receiver answered), else
@@ -9,7 +10,7 @@ import { IconChevronRight } from "@/lib/icons";
 export function revealHandoffReply(card: HandoffCard): boolean {
   let target: HTMLElement | undefined;
   if (card.replyMessageId) {
-    target = document.querySelector<HTMLElement>(`.tt[data-message-id="${CSS.escape(card.replyMessageId)}"]`) ?? undefined;
+    target = transcriptTurn(card.replyMessageId) ?? undefined;
   } else {
     const turns = Array.from(document.querySelectorAll<HTMLElement>(".tt[data-message-id]"));
     const from = card.messageId ? turns.findIndex((t) => t.dataset.messageId === card.messageId) : -1;
