@@ -8,7 +8,9 @@ CLI invocation; aider's stdout/stderr come back as the tool result.
 from __future__ import annotations
 
 import json
+import math
 import os
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -114,24 +116,89 @@ def _aider_binary() -> str:
     return os.environ.get("AIDER_BINARY", "aider")
 
 
-def _run_aider(args: list[str], cwd: str | None = None) -> dict[str, Any]:
-    """Run aider with the given args; return MCP content blocks."""
+DEFAULT_TIMEOUT_SECONDS = 600.0
+TIMEOUT_ENV = "AIDER_MCP_TIMEOUT_SECONDS"
+
+
+def _timeout_seconds() -> float:
+    """aider's wall-clock limit: AIDER_MCP_TIMEOUT_SECONDS if it is a
+    positive finite number, otherwise the 600 s default."""
+    raw = os.environ.get(TIMEOUT_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_TIMEOUT_SECONDS
     try:
-        result = subprocess.run(
+        value = float(raw)
+    except ValueError:
+        sys.stderr.write(
+            f"aider-mcp: ignoring {TIMEOUT_ENV}={raw!r} (not a number); "
+            f"using {DEFAULT_TIMEOUT_SECONDS:g} s\n"
+        )
+        return DEFAULT_TIMEOUT_SECONDS
+    if not math.isfinite(value) or value <= 0:
+        sys.stderr.write(
+            f"aider-mcp: ignoring {TIMEOUT_ENV}={raw!r} (must be positive); "
+            f"using {DEFAULT_TIMEOUT_SECONDS:g} s\n"
+        )
+        return DEFAULT_TIMEOUT_SECONDS
+    return value
+
+
+def _workspace_dir() -> str:
+    """The directory aider runs in and that tool paths are confined to."""
+    return os.getcwd()
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Kill aider and anything it started (git, linters, test commands)."""
+    if os.name == "posix":
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+            return
+        except ProcessLookupError:
+            return
+        except PermissionError as exc:
+            sys.stderr.write(f"aider-mcp: killpg failed ({exc}); killing aider only\n")
+    proc.kill()
+
+
+def _run_aider(args: list[str], cwd: str | None = None) -> dict[str, Any]:
+    """Run aider with the given args; return MCP content blocks.
+
+    aider gets no stdin (the MCP stream is ours, and a prompt it waits on
+    would hang the call) and is killed, with its process group, after
+    _timeout_seconds()."""
+    timeout = _timeout_seconds()
+    try:
+        proc = subprocess.Popen(
             [_aider_binary(), *args],
             cwd=cwd,
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            check=False,
+            start_new_session=(os.name == "posix"),
         )
     except FileNotFoundError as exc:
         return _text_block(
             f"aider not on PATH ({exc}). Install with `pip install aider-chat`."
         )
 
-    body = result.stdout.strip() or result.stderr.strip()
-    if result.returncode != 0:
-        return _text_block(f"aider exited {result.returncode}\n\n{body}")
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            sys.stderr.write("aider-mcp: aider's output pipes stayed open after kill\n")
+        return _text_block(
+            f"aider timed out after {timeout:g} s and was stopped. "
+            f"Set {TIMEOUT_ENV} to allow longer runs."
+        )
+
+    body = (stdout or "").strip() or (stderr or "").strip()
+    if proc.returncode != 0:
+        return _text_block(f"aider exited {proc.returncode}\n\n{body}")
     return _text_block(body or "(aider produced no output)")
 
 
@@ -162,8 +229,9 @@ def _call_aider_edit(args: dict[str, Any]) -> dict[str, Any]:
 
     if not isinstance(raw_files, list) or not raw_files:
         return _text_block("invalid files: must provide at least one workspace-relative path")
+    cwd = _workspace_dir()
     try:
-        files = [_validate_workspace_path(p) for p in raw_files]
+        files = [_validate_workspace_path(p, cwd) for p in raw_files]
     except ValueError as exc:
         return _text_block(str(exc))
 
@@ -178,12 +246,13 @@ def _call_aider_edit(args: dict[str, Any]) -> dict[str, Any]:
         cli.append("--no-auto-commits")
     cli.append("--")
     cli.extend(files)
-    return _run_aider(cli)
+    return _run_aider(cli, cwd=cwd)
 
 
 def _call_aider_review(args: dict[str, Any]) -> dict[str, Any]:
+    cwd = _workspace_dir()
     try:
-        file = _validate_workspace_path(args.get("file"))
+        file = _validate_workspace_path(args.get("file"), cwd)
     except ValueError as exc:
         return _text_block(str(exc))
     focus = args.get("focus") or "general"
@@ -203,7 +272,8 @@ def _call_aider_review(args: dict[str, Any]) -> dict[str, Any]:
             prompt,
             "--",
             file,
-        ]
+        ],
+        cwd=cwd,
     )
 
 
@@ -212,11 +282,11 @@ def _call_aider_commit(args: dict[str, Any]) -> dict[str, Any]:
     cli = ["--commit"]
     if hint:
         cli.extend(["--message", hint])
-    return _run_aider(cli)
+    return _run_aider(cli, cwd=_workspace_dir())
 
 
 def _call_aider_undo(_args: dict[str, Any]) -> dict[str, Any]:
-    return _run_aider(["--undo"])
+    return _run_aider(["--undo"], cwd=_workspace_dir())
 
 
 DISPATCH = {
