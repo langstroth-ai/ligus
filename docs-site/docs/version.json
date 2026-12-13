@@ -1,6 +1,6 @@
 {
-  "tag": "v0.7.0",
-  "name": "Ligus 0.7.0",
+  "tag": "v0.8.1",
+  "name": "Ligus 0.8.1",
   "url": "https://github.com/langstroth-ai/ligus/releases/latest",
-  "notes": "Ligus (short for ligustica) 0.7.0 makes the workspace key and the phone's connection quantum-safe: what the relay stores and what crosses it stays closed even to someone who records it today and has a quantum computer years from now. Update every device, the box and the phone app; once a device runs 0.7, don't roll it back. See https://docs.langstroth.ai/ligus/reference/whats-new/."
+  "notes": "Ligus (short for ligustica) 0.8.1 fixes chats that stayed on \"Still working…\" when automatic assignment handed a message to an agent placed on a box, teaches agents where Ligus's settings are, and clears \"is thinking\" as soon as a reply from another device arrives. See https://docs.langstroth.ai/ligus/reference/whats-new/."
 }
