@@ -125,3 +125,19 @@ async fn stdio_times_out_on_hung_server() {
     assert!(matches!(&err, McpError::Transport(m) if m.contains("timed out")), "expected timeout error, got {err:?}");
     assert!(t0.elapsed() < std::time::Duration::from_secs(5), "took {:?}", t0.elapsed());
 }
+
+#[tokio::test]
+async fn stdio_reconnects_when_the_server_exited_between_calls() {
+    let registry = McpRegistry::new(vec![fixture_with_args(&["--stateful", "--exit-after-call"])]);
+    if refused_without_sandbox(&registry).await {
+        return;
+    }
+    let first = registry.call_tool("fixture", "echo", &json!({ "msg": "a" })).await.expect("first call");
+    // Let the server finish exiting: the next request then provably never
+    // reaches it, so it goes to a fresh server instead of failing.
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    let second = registry.call_tool("fixture", "echo", &json!({ "msg": "b" })).await.expect("second call reconnects");
+    assert!(first.contains("count=1: a"), "{first}");
+    assert!(second.contains("count=1: b"), "a fresh server answers: {second}");
+    assert_ne!(first.split_whitespace().next(), second.split_whitespace().next(), "{first} vs {second}");
+}

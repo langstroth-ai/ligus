@@ -75,6 +75,8 @@ first time it is created; after that, Settings is the source of truth.
 | `LIGUS_CLI_HOME` | per-turn | desktop, CLI | `shared` lets CLI agents write their real config dirs again. By default each turn gets a throwaway home ([details](../../ligus/addons/acp.md#cli-home)) |
 | `LIGUS_ACP_INIT_TIMEOUT_SECS` | `60` | desktop, CLI | how long an ACP agent may take to answer `initialize` before the turn falls back to the headless adapter |
 | `LIGUS_ACP_ASK_TIMEOUT_SECS` | `600` | desktop, CLI | how long an ACP permission request waits for a person before it's denied |
+| `LIGUS_MCP_INIT_TIMEOUT_SECS` | `180` | desktop, CLI | how long a stdio MCP server may take to start and answer `initialize` (a first `npx -y` run downloads the package first) |
+| `LIGUS_MCP_CALL_TIMEOUT_SECS` | `600` | desktop, CLI | how long one stdio MCP request (`tools/list`, a tool call) may take before it fails and the server is stopped |
 | `LIGUS_MCP_MAX_TOOL_CALLS` | `64` | desktop, CLI | per-turn budget of [Ligus tool](../../ligus/addons/ligus-mcp.md#budgets) calls |
 | `LIGUS_MCP_MAX_PROPOSALS` | `8` | desktop, CLI | proposals per turn |
 | `LIGUS_MCP_MAX_HANDOFFS` | `2` | desktop, CLI | hand-offs per turn |

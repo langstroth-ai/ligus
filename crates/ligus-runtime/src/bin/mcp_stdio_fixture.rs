@@ -13,6 +13,11 @@ fn main() {
     let stateful = args.iter().any(|a| a == "--stateful");
     let fail_init = args.iter().any(|a| a == "--fail-init");
     let hang = args.iter().any(|a| a == "--hang");
+    // `--crash-on-call FILE`: on `tools/call`, append a line to FILE (one per
+    // execution), say why on stderr and exit without answering.
+    let crash_on_call = args.iter().position(|a| a == "--crash-on-call").and_then(|i| args.get(i + 1)).cloned();
+    // `--exit-after-call`: answer the first `tools/call`, then exit.
+    let exit_after_call = args.iter().any(|a| a == "--exit-after-call");
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -61,6 +66,16 @@ fn main() {
                 }]
             }),
             "tools/call" => {
+                if let Some(path) = &crash_on_call {
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .expect("open counter file");
+                    writeln!(f, "call").expect("append to counter file");
+                    eprintln!("fixture: crashing on tools/call");
+                    std::process::exit(3);
+                }
                 calls += 1;
                 let msg_arg = msg
                     .pointer("/params/arguments/msg")
@@ -82,5 +97,8 @@ fn main() {
             break;
         }
         let _ = out.flush();
+        if exit_after_call && method == "tools/call" {
+            break;
+        }
     }
 }
