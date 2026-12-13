@@ -1,3 +1,5 @@
+import { PRIMARY_HANDLE, PRIMARY_NAME, namesPrimary } from "@/lib/agent";
+
 // Live-stream accumulation for chat bubbles: messageId → text so far.
 // A Map rather than a single slot because workflow fan-out runs several
 // assistant turns concurrently and their deltas interleave.
@@ -48,4 +50,19 @@ export function handleTerminal(
   nextRetired.add(messageId);
   const nextStreams = retireStream(streams, messageId);
   return { streams: nextStreams, retired: nextRetired, duplicate: false, cleared: nextStreams.size === 0 };
+}
+
+/** The name and @handle a live reply shows: its own author, the default
+ *  agent's stored as "Ligus" (handle "ligus"). */
+export function liveIdentity(author: string): { name: string; handle: string } {
+  return namesPrimary(author) ? { name: PRIMARY_NAME, handle: PRIMARY_HANDLE } : { name: author, handle: author };
+}
+
+/** Whether the optimistic echo of `body` has landed: the newest user message
+ *  is it, wherever it sits (a reply placeholder may already follow it). */
+export function echoLanded(messages: readonly { role: string; body: string }[], body: string): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].role === "user") return messages[i].body === body;
+  }
+  return false;
 }

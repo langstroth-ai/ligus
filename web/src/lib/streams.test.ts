@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applyStreamDelta, retireStream, handleTerminal } from "./streams";
+import { applyStreamDelta, echoLanded, handleTerminal, liveIdentity, retireStream } from "./streams";
 
 describe("stream accumulation", () => {
   it("accumulates interleaved deltas per message id independently", () => {
@@ -69,5 +69,20 @@ describe("terminal handling (the 'thinking' lifecycle contract — P2-10/P2-11)"
     handleTerminal(streams, retired, "a");
     expect(streams.has("a")).toBe(true);
     expect(retired.size).toBe(0);
+  });
+});
+
+describe("live reply identity and the sent-message echo", () => {
+  it("names the default agent's live reply Ligus, never the person it answers for", () => {
+    expect(liveIdentity("Ligus")).toEqual({ name: "Ligus", handle: "ligus" });
+    expect(liveIdentity("lab")).toEqual({ name: "lab", handle: "lab" });
+  });
+
+  it("retires the echo once the newest user message is it, even with a reply placeholder after it", () => {
+    const sent = "@ligus set up the search MCP";
+    expect(echoLanded([{ role: "user", body: sent }, { role: "assistant", body: "" }], sent)).toBe(true);
+    expect(echoLanded([{ role: "user", body: sent }], sent)).toBe(true);
+    expect(echoLanded([{ role: "user", body: "earlier" }, { role: "assistant", body: "ok" }], sent)).toBe(false);
+    expect(echoLanded([], sent)).toBe(false);
   });
 });

@@ -107,7 +107,7 @@ import { threadedIds } from "@/lib/threads";
 import { addressed, readSendTo, routeMentionFor, writeSendTo } from "@/lib/sendTo";
 import { agentMentionCandidates, detectMention, filterMentions, mentionSelectable, type MentionCandidate } from "@/lib/mentions";
 import { editorStore } from "@/state/editorStore";
-import { applyStreamDelta, handleTerminal } from "@/lib/streams";
+import { applyStreamDelta, echoLanded, handleTerminal, liveIdentity } from "@/lib/streams";
 import { pinToBottom, pinAfterScroll, jumpHint } from "@/lib/autoscroll";
 import { detectSlash } from "@/lib/slash";
 import { parseSetupCommand, setupSlashItems } from "@/lib/setup";
@@ -1128,12 +1128,12 @@ export function ChatView({
   // the sent message double-render (persisted copy + optimistic bubble) for the
   // whole turn, and never de-dupe at all when the turn stalled (agent stuck on
   // "thinking"). The just-sent message is the newest, so match on the tail.
+  // The newest user message, not the tail: the reply's placeholder usually
+  // lands in the same refetch, and the echo then stayed for the whole turn
+  // (shown twice while an agent's question paused it).
   useEffect(() => {
     if (!optimisticUser) return;
-    const last = messages[messages.length - 1];
-    if (last && last.role === "user" && last.body === optimisticUser) {
-      setOptimisticUser(null);
-    }
+    if (echoLanded(messages, optimisticUser)) setOptimisticUser(null);
   }, [messages, optimisticUser]);
   // Attribution is PER MESSAGE: each turn is stamped with the runtime that
   // produced it (m.runtimeId), so we resolve provenance from the message, not
@@ -1203,8 +1203,12 @@ export function ChatView({
     const hit = m && m !== "primary" && m !== PRIMARY_HANDLE ? mentionCands.find((c) => c.handle.toLowerCase() === m) : undefined;
     return hit && hit.handle !== "all" ? { name: hit.handle, handle: hit.handle } : { name: PRIMARY_NAME, handle: PRIMARY_HANDLE };
   }
-  const liveResponder = busy ? [...messages].reverse().find((m) => m.isStreaming && m.role !== "user")?.responderName : undefined;
-  const inFlight = liveResponder ? { name: liveResponder, handle: liveResponder } : busy ? sentTo : null;
+  // The live reply's own author ("Ligus" for the default agent, else the
+  // roster agent's name). Not its `responderName`: for a default-agent turn
+  // that is the PERSON whose @ligus answered (for the device badge), and
+  // naming the bubble after it showed "@zazulam" on Ligus's reply.
+  const liveReply = busy ? [...messages].reverse().find((m) => m.isStreaming && m.role !== "user") : undefined;
+  const inFlight = liveReply ? liveIdentity(liveReply.author) : busy ? sentTo : null;
   const streamAuthor = inFlight?.name ?? (routeHandle !== "primary" ? routeHandle : PRIMARY_NAME);
   const streamHandle = inFlight?.handle ?? (routeHandle !== "primary" ? routeHandle : PRIMARY_HANDLE);
   // An open question from this chat's agent: it is waiting on a person, not
