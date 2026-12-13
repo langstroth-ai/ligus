@@ -9,20 +9,64 @@
 //! - A nudge for a relay sequence this device already fetched needs no pull.
 //! - With nothing else happening, one safety-net pull runs per
 //!   [`safety_pull_every`]; the stream itself stays open.
+//! - A failed round is tried again after a pause that grows with each
+//!   failure in a row ([`PushDebounce`]), whether or not writes wait.
+//! - A Settings change is judged against the values the loop entered with
+//!   ([`ConfigWatch`]), so one made while the loop was connecting is seen.
+//! - Publishing this device's key-agreement key is retried on its own timer
+//!   ([`KEY_AGREEMENT_RETRY`]) until it lands; busy rounds don't delay it.
 
 use std::time::{Duration, Instant};
 
 /// How often the live loop looks for local writes. A `max(row_id)` read; no
 /// network unless something is due.
-pub(crate) const LOCAL_WRITES_TICK: Duration = Duration::from_millis(100);
+pub(crate) const LOCAL_WRITES_TICK: Duration = Duration::from_millis(250);
 /// Writes this close together share one push round.
 pub(crate) const PUSH_QUIET: Duration = Duration::from_millis(300);
 /// A write never waits longer than this for its push, however busy the
 /// stream of writes is.
 pub(crate) const PUSH_MAX_DELAY: Duration = Duration::from_secs(1);
 /// After a failed round, the local-writes tick waits this long before it
-/// tries again (a nudge or the safety net may still run one sooner).
+/// tries again (a nudge or the safety net may still run one sooner). Each
+/// further failure in a row doubles the wait, up to [`MAX_RETRY_AFTER_FAILURE`].
 pub(crate) const RETRY_AFTER_FAILURE: Duration = Duration::from_secs(3);
+/// The longest wait between retries of a failing round.
+pub(crate) const MAX_RETRY_AFTER_FAILURE: Duration = Duration::from_secs(30);
+/// How often publishing this device's key-agreement key is tried again while
+/// it hasn't landed (the device isn't confirmed yet, say).
+pub(crate) const KEY_AGREEMENT_RETRY: Duration = Duration::from_secs(20);
+
+/// Whether this device's key-agreement key still has to be published for
+/// `room` (`published`: the room it was last published for).
+pub(crate) fn key_agreement_pending(published: Option<&str>, room: &str) -> bool {
+    published != Some(room)
+}
+
+/// The local sync settings the loop entered with, read before it connects:
+/// a change made while it connects or runs its first pull is still a change.
+#[derive(Debug, Clone)]
+pub(crate) struct ConfigWatch<S, K> {
+    sig: S,
+    keys: K,
+}
+
+impl<S: PartialEq, K: PartialEq> ConfigWatch<S, K> {
+    /// `sig`: the relay URL, room, workspace key and access token; `keys`:
+    /// the epoch keys an invite delivered.
+    pub(crate) fn entered_with(sig: S, keys: K) -> Self {
+        Self { sig, keys }
+    }
+
+    /// Whether the settings read now differ from those the loop entered with.
+    pub(crate) fn changed(&self, sig_now: &S, keys_now: &K) -> bool {
+        &self.sig != sig_now || &self.keys != keys_now
+    }
+}
+
+/// The wait after `failures` rounds in a row failed (at least one).
+fn retry_pause(failures: u32) -> Duration {
+    RETRY_AFTER_FAILURE.saturating_mul(1u32 << failures.saturating_sub(1).min(4)).min(MAX_RETRY_AFTER_FAILURE)
+}
 
 /// The idle safety-net pull while the stream is open. A stream that has
 /// delivered a nudge is known to carry them, so the net only catches a lost
@@ -52,6 +96,8 @@ pub(crate) struct PushDebounce {
     last_write: Option<Instant>,
     /// When the last round failed, while no round has succeeded since.
     failed_at: Option<Instant>,
+    /// Rounds failed in a row.
+    failures: u32,
 }
 
 impl PushDebounce {
@@ -64,8 +110,11 @@ impl PushDebounce {
     /// Whether the local-writes tick at `now` should run a round. `behind`:
     /// the relay holds more pages, so a catch-up continues round by round.
     pub(crate) fn round_due(&self, now: Instant, behind: bool) -> bool {
-        if self.failed_at.is_some_and(|t| now.duration_since(t) < RETRY_AFTER_FAILURE) {
-            return false;
+        if let Some(t) = self.failed_at {
+            // A failed round is tried again once the pause is over, even with
+            // nothing to push: what the failed pull would have fetched is
+            // still waiting on the relay.
+            return now.duration_since(t) >= retry_pause(self.failures);
         }
         if behind {
             return true;
@@ -87,7 +136,13 @@ impl PushDebounce {
 
     /// The round finished; `ok` = it succeeded.
     pub(crate) fn round_finished(&mut self, ok: bool, now: Instant) {
-        self.failed_at = if ok { None } else { Some(now) };
+        if ok {
+            self.failed_at = None;
+            self.failures = 0;
+        } else {
+            self.failed_at = Some(now);
+            self.failures = self.failures.saturating_add(1);
+        }
     }
 }
 
@@ -198,6 +253,67 @@ mod tests {
         d.round_finished(true, t + ms(3500));
         d.note_write(t + ms(3600));
         assert!(d.round_due(t + ms(3600) + PUSH_QUIET, false), "a success clears the wait");
+    }
+
+    #[test]
+    fn a_failed_round_is_retried_with_nothing_to_push() {
+        // A nudge's pull fails and nothing waits to be pushed: the content
+        // it announced is still fetched after the pause.
+        let mut d = PushDebounce::default();
+        let t = Instant::now();
+        d.round_started();
+        d.round_finished(false, t);
+        assert!(!d.round_due(t + ms(2900), false));
+        assert!(d.round_due(t + RETRY_AFTER_FAILURE, false));
+    }
+
+    #[test]
+    fn failures_in_a_row_wait_longer_up_to_a_cap() {
+        let mut d = PushDebounce::default();
+        let mut t = Instant::now();
+        let mut waits = Vec::new();
+        for _ in 0..7 {
+            d.round_started();
+            d.round_finished(false, t);
+            let wait = (1..=120).map(|s| Duration::from_secs(s)).find(|w| d.round_due(t + *w, false)).expect("retried");
+            waits.push(wait.as_secs());
+            t += wait;
+        }
+        assert_eq!(waits, vec![3, 6, 12, 24, 30, 30, 30]);
+        d.round_started();
+        d.round_finished(true, t);
+        assert!(!d.round_due(t + Duration::from_secs(60), false), "a success with nothing to push stops the retries");
+        d.round_finished(false, t);
+        assert!(d.round_due(t + RETRY_AFTER_FAILURE, false), "a new failure starts from the shortest wait");
+    }
+
+    #[test]
+    fn a_settings_change_while_connecting_is_seen() {
+        type Sig = (Option<String>, String, Option<[u8; 32]>, Option<String>);
+        let entered: Sig = (Some("https://relay.example".into()), "room".into(), Some([1; 32]), Some("token".into()));
+        let watch = ConfigWatch::entered_with(entered.clone(), vec![1u8]);
+        assert!(!watch.changed(&entered, &vec![1u8]));
+        // The relay URL was cleared ("work local-only") while the stream
+        // opened and the first pull ran: the next check sees it.
+        let local_only: Sig = (None, "room".into(), Some([1; 32]), Some("token".into()));
+        assert!(watch.changed(&local_only, &vec![1u8]));
+        let new_key: Sig = (Some("https://relay.example".into()), "room".into(), Some([2; 32]), Some("token".into()));
+        assert!(watch.changed(&new_key, &vec![1u8]));
+        assert!(watch.changed(&entered, &vec![1u8, 2]), "a delivered epoch key is a change too");
+    }
+
+    #[test]
+    fn the_key_agreement_key_is_retried_until_published_for_this_room() {
+        assert!(key_agreement_pending(None, "room"));
+        assert!(key_agreement_pending(Some("old-room"), "room"));
+        assert!(!key_agreement_pending(Some("room"), "room"));
+        assert!(KEY_AGREEMENT_RETRY < safety_pull_every(true), "busy rooms don't hold it back to the safety net");
+    }
+
+    #[test]
+    fn the_local_writes_tick_stays_cheap() {
+        assert!(LOCAL_WRITES_TICK >= Duration::from_millis(250));
+        assert!(LOCAL_WRITES_TICK < PUSH_QUIET * 2);
     }
 
     #[test]

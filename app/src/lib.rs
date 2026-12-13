@@ -14852,7 +14852,7 @@ fn delivered_keys(settings: &Arc<Mutex<LiveSettings>>, room: &str) -> Vec<ligus_
 /// (B1), so the next rotation seals to it. Tried again on each call until it
 /// lands.
 fn publish_key_agreement_once(app: &AppHandle, room: &str, ka_published: &mut Option<String>) {
-    if ka_published.as_deref() == Some(room) {
+    if !sync_loop_policy::key_agreement_pending(ka_published.as_deref(), room) {
         return;
     }
     let st = app.state::<AppState>();
@@ -14888,7 +14888,10 @@ enum LiveExit {
 }
 
 async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_path: PathBuf) {
-    use sync_loop_policy::{nudge_is_news, safety_pull_every, PushDebounce, SyncLoopStats, LOCAL_WRITES_TICK};
+    use sync_loop_policy::{
+        key_agreement_pending, nudge_is_news, safety_pull_every, ConfigWatch, PushDebounce, SyncLoopStats, KEY_AGREEMENT_RETRY,
+        LOCAL_WRITES_TICK,
+    };
     // Cheap, network-free check for a local config change while SSE is live, so a
     // Settings edit takes effect promptly.
     const CONFIG_WATCH: std::time::Duration = std::time::Duration::from_secs(3);
@@ -14938,7 +14941,8 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
     let mut stats = SyncLoopStats::default();
     let mut stats_requests_at = ligus_runtime::relay_requests_sent();
     loop {
-        let (relay_url, room, passphrase_key, access_token) = read_local_sync_sig(&settings);
+        let entered_sig = read_local_sync_sig(&settings);
+        let (relay_url, room, passphrase_key, access_token) = entered_sig.clone();
         match relay_url {
             Some(url) if !url.is_empty() => {
                 // The workspace keyring (B1): built from the folded config
@@ -14953,6 +14957,9 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                     passphrase_key,
                     conn.as_ref().map(|c| c.ek.clone()).unwrap_or_default(),
                 );
+                // What a later Settings change is judged against: the values
+                // read here, before the stream opens and the first pull runs.
+                let watch = ConfigWatch::entered_with(entered_sig, sig.3.clone());
                 let changed = engine.as_ref().map(|(_, s)| s != &sig).unwrap_or(true);
                 if changed {
                     let src = key_source_for(&app.state::<AppState>(), conn.as_ref());
@@ -15066,9 +15073,6 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                 // hands back only on a drop (reconnect with backoff) or a local
                 // config change.
                 if let (Some(l), Some((eng, _))) = (live.as_mut(), engine.as_mut()) {
-                    // Snapshot the local config so a Settings edit while the stream
-                    // is live forces a rebuild without a network poll.
-                    let local_sig = read_local_sync_sig(&settings);
                     let mut cfg = tokio::time::interval(CONFIG_WATCH);
                     cfg.tick().await;
                     let mut stats_tick = tokio::time::interval(STATS_EVERY);
@@ -15076,6 +15080,10 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                     let mut local = tokio::time::interval(LOCAL_WRITES_TICK);
                     local.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                     let mut debounce = PushDebounce::default();
+                    // Not reset by rounds, so a busy room doesn't hold the
+                    // key-agreement key back.
+                    let mut ka_retry = tokio::time::interval(KEY_AGREEMENT_RETRY);
+                    ka_retry.tick().await;
                     let safety = tokio::time::sleep(safety_pull_every(l.carries_nudges));
                     tokio::pin!(safety);
                     // One push+pull round; every trigger resets the idle
@@ -15087,12 +15095,9 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                             pushed_through = store.max_row_id().unwrap_or(pushed_through);
                             let ok = sync_pull_once(&app, eng, &mut store, &mut last_sync_err).await;
                             let now = std::time::Instant::now();
+                            // A failed round is tried again after the pause,
+                            // with or without writes waiting.
                             debounce.round_finished(ok, now);
-                            // A round that didn't run or failed leaves its
-                            // writes waiting: try them again after the pause.
-                            if !ok && eng.has_unpushed(&store).unwrap_or(true) {
-                                debounce.note_write(now);
-                            }
                             safety.as_mut().reset(tokio::time::Instant::now() + safety_pull_every(l.carries_nudges));
                         }};
                     }
@@ -15142,12 +15147,16 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                             // Idle safety net: a pull on the open stream (no
                             // reconnect), catching a nudge the stream lost.
                             _ = &mut safety => {
-                                publish_key_agreement_once(&app, &room, &mut ka_published);
                                 round!(rounds_safety);
+                            }
+                            // The key-agreement key until it lands (the device
+                            // may be confirmed only after the loop started).
+                            _ = ka_retry.tick(), if key_agreement_pending(ka_published.as_deref(), &room) => {
+                                publish_key_agreement_once(&app, &room, &mut ka_published);
                             }
                             // Cheap local-config watch: rebuild on a change.
                             _ = cfg.tick() => {
-                                if read_local_sync_sig(&settings) != local_sig || delivered_keys(&settings, &room) != sig.3 {
+                                if watch.changed(&read_local_sync_sig(&settings), &delivered_keys(&settings, &room)) {
                                     break LiveExit::ConfigChanged;
                                 }
                             }
