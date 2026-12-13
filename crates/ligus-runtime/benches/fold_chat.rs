@@ -91,6 +91,21 @@ fn bench(c: &mut Criterion) {
                 total
             })
         });
+        // The same, shared: the cached fold without a copy.
+        g.bench_function(BenchmarkId::new("store_append_shared", n), |b| {
+            b.iter_custom(|iters| {
+                let mut total = Duration::ZERO;
+                for _ in 0..iters {
+                    let e = wr.draft(&w, "owner", SessionEvent::MessageChunkReceived { message_id: id, chunk: "x".into() });
+                    store.ingest(&e).unwrap();
+                    let t = Instant::now();
+                    let s = store.load_session_shared(w.wid, chat, None, None, WorkspaceAuthz::Timeline(&timeline)).unwrap();
+                    total += t.elapsed();
+                    assert!(s.is_some());
+                }
+                total
+            })
+        });
     }
     g.finish();
 }
