@@ -39,6 +39,10 @@ impl<'a> DesktopOps<'a> {
         let ws = app.state::<AppState>().active_workspace_id();
         DesktopOps { app, ws }
     }
+    /// For workspace `ws` (an agent's chat), whichever the window shows.
+    pub fn in_workspace(app: &'a AppHandle, ws: Uuid) -> Self {
+        DesktopOps { app, ws }
+    }
     fn state(&self) -> State<'a, AppState> {
         self.app.state::<AppState>()
     }
@@ -502,6 +506,41 @@ pub(crate) fn setup_cancel(flow: String) -> Result<(), String> {
         c.store(true, Ordering::SeqCst);
     }
     Ok(())
+}
+
+/// The folders of workspace `ws` on this device, for MCP detection: its
+/// bound folder, its repositories' checkouts here, and `extra` (a chat's own
+/// checkout).
+pub(crate) fn workspace_roots(state: &AppState, ws: Uuid, extra: Option<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    let mut roots: Vec<std::path::PathBuf> = extra.into_iter().collect();
+    let bound = crate::workspace_dir_for(&state.settings.lock().unwrap().workspace_dirs, &ws.to_string());
+    let repos = service::repos(&state.service.lock().unwrap(), ws);
+    for p in std::iter::once(bound).chain(repos.into_iter().filter_map(|r| r.bound_here)) {
+        let p = std::path::PathBuf::from(p.trim());
+        if !p.as_os_str().is_empty() && p.is_dir() && !roots.contains(&p) {
+            roots.push(p);
+        }
+    }
+    roots
+}
+
+/// The MCP servers other tools set up on this device, for workspace `ws`
+/// (names only: never an env or header value).
+pub(crate) fn detect_mcp(state: &AppState, ws: Uuid, extra: Option<std::path::PathBuf>) -> Vec<ligus_runtime::mcp_detect::DetectedMcp> {
+    let Some(home) = ligus_runtime::mcp_detect::home_dir() else { return Vec::new() };
+    let roots = workspace_roots(state, ws, extra);
+    ligus_runtime::mcp_detect::detect(&home, &roots, &state.combined_mcp_servers())
+}
+
+/// Settings → Tools & MCP and the Tools pane: "Found on this device".
+#[tauri::command]
+pub(crate) async fn detect_mcp_servers(ligus_app: AppHandle) -> Result<Vec<ligus_proto::DetectedMcpDto>, String> {
+    Ok(crate::off_main(ligus_app, |app| {
+        let state = app.state::<AppState>();
+        let ws = state.active_workspace_id();
+        detect_mcp(&state, ws, None).iter().map(|d| d.to_dto()).collect()
+    })
+    .await)
 }
 
 #[cfg(test)]

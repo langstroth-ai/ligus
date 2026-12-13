@@ -17402,6 +17402,7 @@ pub fn run() {
             setup_ui::setup_form,
             setup_ui::setup_run,
             setup_ui::setup_cancel,
+            setup_ui::detect_mcp_servers,
             chat_models::list_runtime_models,
             chat_models::get_chat_model,
             chat_models::set_chat_model,

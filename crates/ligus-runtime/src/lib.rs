@@ -77,6 +77,7 @@ pub mod lockdown_view;
 pub mod ligus_auth;
 pub mod ligus_mcp;
 pub mod mcp;
+pub mod mcp_detect;
 pub mod mcp_oauth;
 pub mod mentions;
 pub mod model_catalog;
