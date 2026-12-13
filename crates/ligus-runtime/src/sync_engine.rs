@@ -1201,10 +1201,9 @@ impl SyncEngine {
         // The page's writes (events, witnesses, signals) in one transaction,
         // each event's own still a savepoint inside it. Committed whatever
         // the loop returns: an event that fails part way leaves the ones
-        // before it stored, as it did when each committed on its own.
-        let page = store.begin_page()?;
-        let judged = self.judge_page(store, envs, held_from, &rosters, head.as_deref());
-        let ended = store.end_page(page);
+        // before it stored, as it did when each committed on its own. A
+        // panic in the loop rolls the page back before it unwinds on.
+        let (judged, ended) = store.with_page(|store| self.judge_page(store, envs, held_from, &rosters, head.as_deref()))?;
         let judged = judged?;
         ended?;
         Ok(judged)

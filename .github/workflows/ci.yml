@@ -229,6 +229,12 @@ jobs:
       - name: Doctests
         run: cargo test --locked --workspace --doc
 
+      # The benches still build (in the test profile, reusing the test
+      # build's artifacts); nothing else compiles them.
+      - name: Benches compile
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace --benches --no-run
+
       # Debug build of the desktop shell and the CLI. Reuses the test build's
       # dependency artifacts, so it costs a link, not a rebuild.
       - name: Build binaries

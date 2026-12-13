@@ -494,6 +494,18 @@ pub(crate) fn write_tx(conn: &Connection) -> rusqlite::Result<WriteTx<'_>> {
     Ok(WriteTx { conn, nested, done: false })
 }
 
+/// The rows of a workspace's trust roster (bind `?2` to its config log's
+/// session id): that log whole, and every event of a
+/// [`crate::envelope_verifier::TRUST_KINDS`] kind. Both trust queries read
+/// it, so the roster cache's signature covers exactly what the roster folds.
+fn trust_rows_where() -> &'static str {
+    static WHERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WHERE.get_or_init(|| {
+        let kinds: Vec<String> = crate::envelope_verifier::TRUST_KINDS.iter().map(|k| format!("'{k}'")).collect();
+        format!("(session_id = ?2 OR kind IN ({}))", kinds.join(","))
+    })
+}
+
 /// A page of ingests in one transaction ([`EventStore::begin_page`]).
 #[must_use = "end it with EventStore::end_page"]
 pub(crate) struct PageTx {
@@ -1172,23 +1184,52 @@ impl EventStore {
         }
     }
 
+    /// Run `f` inside a page ([`EventStore::begin_page`]) and end it
+    /// ([`EventStore::end_page`]) whatever `f` returns: `f`'s result and the
+    /// page's. A panic in `f` rolls the page back before it unwinds on, so
+    /// the connection never stays inside the page holding the file's write
+    /// lock (the store may outlive the panic, behind a recovered lock).
+    pub(crate) fn with_page<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Result<(R, Result<()>)> {
+        let page = self.begin_page()?;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *self))) {
+            Ok(out) => {
+                let ended = self.end_page(page);
+                Ok((out, ended))
+            }
+            Err(panic) => {
+                self.abandon_page(page.nested);
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
     /// Commit a [`EventStore::begin_page`] (release, nested). One that fails
     /// is rolled back, and the caches forget what it wrote.
     pub(crate) fn end_page(&self, page: PageTx) -> Result<()> {
-        if page.nested {
-            if let Err(e) = self.conn.execute_batch("RELEASE ligus_page") {
-                if let Err(undo) = self.conn.execute_batch("ROLLBACK TO ligus_page; RELEASE ligus_page") {
-                    tracing::warn!(target: "event_store", error = %undo, "could not roll back a page of ingests");
-                }
-                return Err(e.into());
-            }
-            return Ok(());
-        }
-        if let Err(e) = self.conn.execute_batch("COMMIT") {
-            self.abandon_write();
+        let commit = if page.nested { "RELEASE ligus_page" } else { "COMMIT" };
+        if let Err(e) = self.conn.execute_batch(commit) {
+            self.abandon_page(page.nested);
             return Err(e.into());
         }
         Ok(())
+    }
+
+    /// Roll back a page that did not commit: its savepoint (nested), or the
+    /// whole transaction. The caches forget what it wrote either way.
+    fn abandon_page(&self, nested: bool) {
+        if !nested {
+            self.abandon_write();
+            return;
+        }
+        if !self.conn.is_autocommit() {
+            if let Err(undo) = self.conn.execute_batch("ROLLBACK TO ligus_page; RELEASE ligus_page") {
+                tracing::warn!(target: "event_store", error = %undo, "could not roll back a page of ingests");
+            }
+        }
+        self.projections.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.configs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.heads.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.rosters.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     /// Whether this connection is outside any transaction (tests).
@@ -1385,14 +1426,12 @@ impl EventStore {
     /// it would hold the trust events that count from the rest.
     pub fn trust_envelopes(&self, workspace_id: Uuid) -> Result<Vec<SessionEventEnvelope>> {
         let mut out = self.query_envelopes(
-            "SELECT envelope_json FROM (SELECT row_id, workspace_id, session_id, kind, envelope_json FROM events \
-             UNION ALL SELECT row_id + 9000000000000, workspace_id, session_id, kind, envelope_json FROM equivocations) \
-             WHERE workspace_id = ?1 \
-             AND (session_id = ?2 OR kind IN ('accountKeyRegistered','accountKeyRotated','deviceCertificateAdded','deviceRevoked',\
-             'memberAdded','memberRemoved','sessionSnapshot','memberRoleChanged','dearthModeChanged','joinApproved',\
-             'agentKeyCertified','agentUpserted','agentRosterUpdated','agentRemoved',\
-             'workspaceRulesSet','passkeyRegistered','passkeyRemoved')) \
-             ORDER BY row_id ASC",
+            &format!(
+                "SELECT envelope_json FROM (SELECT row_id, workspace_id, session_id, kind, envelope_json FROM events \
+                 UNION ALL SELECT row_id + 9000000000000, workspace_id, session_id, kind, envelope_json FROM equivocations) \
+                 WHERE workspace_id = ?1 AND {} ORDER BY row_id ASC",
+                trust_rows_where()
+            ),
             [workspace_id.to_string(), ligus_core::workspace_config_session_id(workspace_id).to_string()],
         )?;
         out.extend(self.witnesses_of(workspace_id, ligus_core::workspace_config_session_id(workspace_id))?);
@@ -1405,11 +1444,7 @@ impl EventStore {
         let ws = workspace.to_string();
         let cfg = ligus_core::workspace_config_session_id(workspace).to_string();
         let (n, max): (i64, i64) = self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(MAX(row_id), 0) FROM events WHERE workspace_id = ?1 \
-             AND (session_id = ?2 OR kind IN ('accountKeyRegistered','accountKeyRotated','deviceCertificateAdded','deviceRevoked',\
-             'memberAdded','memberRemoved','sessionSnapshot','memberRoleChanged','dearthModeChanged','joinApproved',\
-             'agentKeyCertified','agentUpserted','agentRosterUpdated','agentRemoved',\
-             'workspaceRulesSet','passkeyRegistered','passkeyRemoved'))",
+            &format!("SELECT COUNT(*), COALESCE(MAX(row_id), 0) FROM events WHERE workspace_id = ?1 AND {}", trust_rows_where()),
             rusqlite::params![ws, cfg],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;

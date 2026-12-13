@@ -87,7 +87,13 @@ fn check(store: &EventStore, w: &mut SignedWorld, chat: Uuid, step: &str) {
     let pin = store.workspace_pin(ws).unwrap();
     let fresh = roster_with_batch(store.trust_envelopes(ws).unwrap(), &[&probe], pin.as_ref()).canonical();
     for pass in ["built", "reused"] {
-        let got = rosters_for_batch(store, &[&probe]).unwrap().remove(&ws).expect("a roster for the workspace").canonical();
+        let roster = rosters_for_batch(store, &[&probe]).unwrap().remove(&ws).expect("a roster for the workspace");
+        // Asked of first, as a judge asks: the key index's lazy caches,
+        // shared with the cached roster, fill, and the roster still equals
+        // a fresh fold.
+        crate::envelope_verifier::verdict_for(&roster, &probe);
+        roster.warm_key_index();
+        let got = roster.canonical();
         assert_eq!(got, fresh, "{step} ({pass})");
         assert_eq!(store.trust_roster(ws, pin.as_ref()).unwrap().canonical(), fresh, "{step} ({pass}, trust_roster)");
     }
@@ -178,4 +184,87 @@ fn a_roster_built_inside_a_write_is_not_kept() {
     store.end_write(false).unwrap();
     store.trust_roster(w.wid, None).unwrap();
     assert_eq!(store.rosters.lock().unwrap_or_else(|e| e.into_inner()).len(), 1);
+}
+
+/// A panic inside a page rolls it back before unwinding: the connection
+/// leaves the transaction (and the file's write lock) and the page's writes
+/// are gone; a later page commits as usual.
+#[test]
+fn a_panic_inside_a_page_rolls_it_back() {
+    let mut w = SignedWorld::genesis(&["owner"], None);
+    let chat = w.chat("owner", "c");
+    let mut store = EventStore::open_in_memory().unwrap();
+    sync(&mut store, &w);
+    let a = say(&mut w, chat, "a");
+    let a = event(&w, Some(chat), a);
+
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store
+            .with_page(|store| {
+                assert!(store.ingest_sealed(&a, None).unwrap());
+                panic!("judge failed");
+            })
+            .map(|_: ((), _)| ())
+    }));
+    assert!(panicked.is_err());
+    assert!(store.in_autocommit(), "out of the page's transaction");
+    assert!(!store.has_event(a.event_id).unwrap(), "the page rolled back");
+
+    // Nested in a write this connection holds: only the page's savepoint.
+    let b = say(&mut w, chat, "b");
+    let b = event(&w, Some(chat), b);
+    store.begin_write().unwrap();
+    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        store
+            .with_page(|store| {
+                assert!(store.ingest_sealed(&a, None).unwrap());
+                panic!("judge failed");
+            })
+            .map(|_: ((), _)| ())
+    }));
+    assert!(panicked.is_err());
+    assert!(!store.in_autocommit(), "the outer write is still open");
+    assert!(!store.has_event(a.event_id).unwrap(), "the page's savepoint rolled back");
+    assert!(store.ingest_sealed(&b, None).unwrap());
+    store.end_write(true).unwrap();
+    assert!(store.has_event(b.event_id).unwrap());
+
+    let (stored, ended) = store.with_page(|store| store.ingest_sealed(&a, None).unwrap()).unwrap();
+    assert!(stored);
+    ended.unwrap();
+    assert!(store.in_autocommit());
+    assert!(store.has_event(a.event_id).unwrap());
+}
+
+/// Every trust kind names a real event kind (one this build decodes, not
+/// the catch-all), and the trust rows the store reads are exactly the
+/// config log and the events [`crate::envelope_verifier::is_trust_kind`]
+/// picks: one list feeds both.
+#[test]
+fn the_trust_rows_are_the_config_log_and_the_trust_kinds() {
+    for k in crate::envelope_verifier::TRUST_KINDS {
+        let decoded = serde_json::from_value::<SessionEvent>(serde_json::json!({ "kind": k }));
+        if let Ok(e) = decoded {
+            assert_eq!(e.kind_str(), *k, "{k} decodes as itself");
+        }
+        // (An error means a known kind missing its fields: fine.)
+        assert!(super::trust_rows_where().contains(&format!("'{k}'")), "{k} is in the stored trust rows");
+    }
+    let mut w = SignedWorld::genesis(&["owner", "con"], None);
+    let chat = w.chat("owner", "c");
+    w.admit("owner", "con", WorkspaceRole::Contributor);
+    say(&mut w, chat, "hello");
+    let mut store = EventStore::open_in_memory().unwrap();
+    sync(&mut store, &w);
+    let cfg = ligus_core::workspace_config_session_id(w.wid);
+    let got: std::collections::BTreeSet<Uuid> = store.trust_envelopes(w.wid).unwrap().iter().map(|e| e.event_id).collect();
+    let want: std::collections::BTreeSet<Uuid> = w
+        .cfg
+        .iter()
+        .chain(w.chats.values().flatten())
+        .filter(|e| e.session_id == cfg || crate::envelope_verifier::is_trust_kind(&e.payload))
+        .map(|e| e.event_id)
+        .collect();
+    assert_eq!(got, want);
+    assert!(w.chats[&chat].iter().any(|e| !crate::envelope_verifier::is_trust_kind(&e.payload)), "a chat-only event is left out");
 }

@@ -205,8 +205,17 @@ pub struct WorkspaceRoster {
 
 #[cfg(test)]
 impl WorkspaceRoster {
+    /// Ask the key index about every account, filling its lazy caches as
+    /// a judge's questions do.
+    pub(crate) fn warm_key_index(&self) {
+        if let Some(index) = &self.key_index {
+            index.registered_keys();
+        }
+    }
+
     /// Every field, hash collections sorted: two rosters folded from the
-    /// same rows print the same.
+    /// same rows print the same (the key index without its lazily filled
+    /// caches, which a roster's clones share).
     pub(crate) fn canonical(&self) -> String {
         use std::collections::{BTreeMap, BTreeSet};
         type Certified = BTreeMap<Uuid, (Vec<u8>, BTreeSet<Uuid>)>;
@@ -224,7 +233,7 @@ impl WorkspaceRoster {
                 set(&self.dearth_workspaces),
                 set(&self.disputed),
                 certified(&self.chained),
-                &self.key_index,
+                self.key_index.as_ref().map(|k| k.canonical()),
                 set(&self.removed_accounts),
                 self.agent_keys.iter().collect::<BTreeMap<_, _>>(),
                 set(&self.unadmitted),
@@ -746,29 +755,34 @@ pub fn build_rosters(
     by_ws.into_iter().map(|(ws, envs)| (ws, build_roster_pinned(&envs, pins.get(&ws)))).collect()
 }
 
-/// Kinds that feed the trust roster (the same set `EventStore::trust_envelopes`
-/// returns).
+/// The `kind` of every event that feeds the trust roster: the one list
+/// [`is_trust_kind`] and the store's trust queries
+/// (`EventStore::trust_envelopes`, and the signature its roster cache is
+/// keyed on) all read, so a kind added here reaches all three.
+pub(crate) const TRUST_KINDS: &[&str] = &[
+    "accountKeyRegistered",
+    "accountKeyRotated",
+    "deviceCertificateAdded",
+    "deviceRevoked",
+    "memberAdded",
+    "memberRemoved",
+    "sessionSnapshot",
+    "memberRoleChanged",
+    "dearthModeChanged",
+    "joinApproved",
+    "agentKeyCertified",
+    "agentUpserted",
+    "agentRosterUpdated",
+    "agentRemoved",
+    "workspaceRulesSet",
+    "passkeyRegistered",
+    "passkeyRemoved",
+];
+
+/// Kinds that feed the trust roster ([`TRUST_KINDS`], the same set
+/// `EventStore::trust_envelopes` returns).
 pub fn is_trust_kind(e: &SessionEvent) -> bool {
-    matches!(
-        e,
-        SessionEvent::AccountKeyRegistered { .. }
-            | SessionEvent::AccountKeyRotated { .. }
-            | SessionEvent::DeviceCertificateAdded { .. }
-            | SessionEvent::DeviceRevoked { .. }
-            | SessionEvent::MemberAdded { .. }
-            | SessionEvent::MemberRemoved { .. }
-            | SessionEvent::SessionSnapshot { .. }
-            | SessionEvent::MemberRoleChanged { .. }
-            | SessionEvent::DearthModeChanged { .. }
-            | SessionEvent::JoinApproved { .. }
-            | SessionEvent::AgentKeyCertified { .. }
-            | SessionEvent::AgentUpserted { .. }
-            | SessionEvent::AgentRosterUpdated { .. }
-            | SessionEvent::AgentRemoved { .. }
-            | SessionEvent::WorkspaceRulesSet { .. }
-            | SessionEvent::PasskeyRegistered { .. }
-            | SessionEvent::PasskeyRemoved { .. }
-    )
+    TRUST_KINDS.contains(&e.kind_str())
 }
 
 /// The roster for judging an incoming batch of one workspace (P0.4): the
