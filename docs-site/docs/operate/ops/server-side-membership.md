@@ -160,7 +160,7 @@ the signed roster are refused by every client, whatever the relay accepts.
 ## Where it lives
 
 All of it is in the open-source relay (`members.go` in the relay
-repository): the roster store (memory, snapshot or Postgres), the claim and
+repository): the roster store (memory, snapshot, SQLite or Postgres), the claim and
 roster routes, and a built-in guard on the relay's generic write and read
 guard seams. Rosters persist in the relay's store like the rest of its state.
 

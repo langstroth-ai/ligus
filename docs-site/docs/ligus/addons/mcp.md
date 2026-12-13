@@ -167,12 +167,34 @@ To make sure a tool is offered:
 The cap doesn't apply to CLI agents such as Claude Code, which bring their
 own tools.
 
+## Stdio servers during a turn {#stdio-sessions}
+
+A turn starts each enabled stdio server once, the first time it needs it,
+and keeps that process for the rest of the turn: listing its tools and every
+call go to the same server, so a server that keeps state between calls (an
+open browser page, a database session) keeps it. When the turn ends, or you
+stop it, Ligus ends the server and everything it started (see
+[Ending what a turn started](../concepts/security.md#ending-processes)).
+
+| Limit | Default | Setting (on the device that runs the turn) |
+|---|---|---|
+| Starting and answering `initialize` | 180 s, room for a first `npx -y` download | `LIGUS_MCP_INIT_TIMEOUT_SECS` |
+| One request (`tools/list`, a tool call) | 600 s | `LIGUS_MCP_CALL_TIMEOUT_SECS` |
+
 ## When a tool call fails
 
 If an MCP server answers a call with an error, Ligus passes on the server's
-own message (for example `unknown tool`) instead of waiting for a result
-that never comes. A stdio server is stopped when its call is abandoned, for
-example on a timeout.
+own message (for example `unknown tool`) and keeps the server running. A
+request that runs past its limit fails and the server is stopped; the next
+request starts a fresh one. When a server exits or breaks its connection,
+the error carries the last 2 KiB of what it wrote to stderr, which usually
+says why.
+
+**A tool call is never sent twice.** If a server dies after a call may have
+reached it, the call fails rather than being repeated on a new server,
+because the tool may already have done its work. Only a call that provably
+never reached the server, and listing calls (`tools/list` and the like),
+are tried again on a fresh server.
 
 ## Health & status
 
@@ -187,6 +209,13 @@ the sidebar) to inspect
 per-server status.
 
 ## Recommended ecosystem
+
+- **aider as a tool.** `addons/aider-mcp` in the Ligus repository is a
+  stdio server that lets an agent hand code edits to
+  [aider](https://github.com/paul-gauthier/aider). Each aider run gets no
+  stdin and is stopped, with anything it started, after 600 s
+  (`AIDER_MCP_TIMEOUT_SECONDS` on the device that runs it). Its README has
+  the setup.
 
 - [Anthropic's reference servers](https://github.com/modelcontextprotocol/servers)
   — filesystem, github, gitlab, postgres, etc.

@@ -14,6 +14,11 @@ binary `langstroth-relay` and settings named `LANGSTROTH_RELAY_*`. Relay
 added short link codes; 0.6 added Android push through FCM. Each release's notes are in the relay repository's
 [CHANGELOG](https://github.com/langstroth-ai/langstroth-relay/blob/main/CHANGELOG.md).
 
+The relay's next release (merged on its `main` branch, not yet tagged)
+keeps a data directory in an embedded **SQLite** database instead of a JSON
+snapshot, and adds [`GET /v1/capabilities` and batch push](#capabilities).
+Where it differs from 0.6.0, this page says so. Ligus works with either.
+
 ## What the relay holds
 
 | Data | Form |
@@ -82,7 +87,7 @@ docker run -d --name langstroth-relay --restart unless-stopped \
 
 The relay repository's [deploy guide](https://github.com/langstroth-ai/langstroth-relay/blob/main/docs/deploy.md) has a Docker Compose setup
 (`deploy/compose/langstroth-relay`: the relay with Postgres, or alone with
-its snapshot store, and an optional Caddy service for TLS), a hardened
+its data-directory store, and an optional Caddy service for TLS), a hardened
 systemd unit (`deploy/systemd`), and the settings for any platform that runs
 a container image (Render, Railway, Fly.io, Cloud Run, ...): use the release
 image, `$PORT` or `LANGSTROTH_RELAY_ADDR`, `DATABASE_URL` or a volume with
@@ -142,7 +147,8 @@ print JSON with `--json`. See also [Deploying with an agent](../deploy/with-an-a
 `LANGSTROTH_RELAY_ADDR`; else `0.0.0.0:8443`. The server has no command-line
 flags; it is configured entirely through environment variables (the
 `keygen`, `issue` and `bootstrap-agent` subcommands are tools, not server
-options). On SIGTERM it drains for 10 s and flushes its snapshot.
+options). On SIGTERM it drains for 10 s, flushes its store (the snapshot on
+0.6.0) and, with built-in backups on, takes one last backup.
 
 ### Settings from files
 
@@ -174,7 +180,15 @@ relay.example.com {
 ```
 
 Keep the idle timeout of anything in front above 60 s: SSE and tunnel
-connections are long-lived.
+connections are long-lived. The relay sends a keep-alive on its event
+stream every 25 s. From 0.10 the desktop keeps one event stream open per
+workspace for as long as it lasts (it used to reopen it every 20 s), and
+opens a new one when nothing, not even a keep-alive, has arrived for 80 s,
+so a connection a proxy or a network change dropped silently comes back
+within that time. While the stream is open it pulls when the relay nudges
+it, plus one safety-net pull a minute (every 20 s until the stream has
+delivered a nudge), and pushes its own writes in batches: once they have
+been quiet for 300 ms, and never more than 1 s after the first.
 
 ### Client addresses behind a proxy {#client-ip}
 
@@ -199,19 +213,42 @@ anywhere else a client-supplied `Fly-Client-IP` is ignored.
 | Backend | When | Survives restart | Multiple instances |
 |---|---|---|---|
 | Postgres | `DATABASE_URL` set | yes | sync routes yes (see [Scaling](#scaling)) |
-| Memory + JSON snapshot | `LANGSTROTH_RELAY_DATA_DIR` set | yes: `relay-state.json`, flushed every 5 s and on shutdown, written atomically | no |
-| Memory only | neither | **no** | no |
+| Embedded SQLite (next release) | `LANGSTROTH_RELAY_DATA_DIR` set, no `DATABASE_URL` | yes: `relay.db`, every write on disk before it is acknowledged | no: one process per directory (`relay.lock`) |
+| Memory + JSON snapshot (0.6.0) | `LANGSTROTH_RELAY_DATA_DIR` set, no `DATABASE_URL` | yes: `relay-state.json`, flushed every 5 s and on shutdown, written atomically | no |
+| Memory only | 0.6.0: neither set. Next release: only with `LANGSTROTH_RELAY_STORE=memory` | **no** | no |
 
-There is no SQLite backend. Set `LANGSTROTH_RELAY_REQUIRE_DB=1` in production to
-refuse to start without `DATABASE_URL` rather than silently running on
-memory.
+From the next release the relay refuses to start with no store configured:
+set `DATABASE_URL`, `LANGSTROTH_RELAY_DATA_DIR`, or
+`LANGSTROTH_RELAY_STORE=memory` for a throwaway relay (the root `Dockerfile`
+image sets `LANGSTROTH_RELAY_DATA_DIR=/data` itself; the distroless release
+image doesn't). On 0.6.0, set
+`LANGSTROTH_RELAY_REQUIRE_DB=1` in production to refuse to start without
+`DATABASE_URL` rather than silently running on memory.
 
-**Memory budget.** On the memory and snapshot stores everything lives in
-RAM. On any relay untrusted clients can reach (an open relay above all), set
-`LANGSTROTH_RELAY_MAX_STORE_BYTES` below the process's memory limit: it caps the
-bytes held across all workspaces (envelope bodies, keyring rows, candidate
-and presence blobs, per-workspace overhead), and writes past it answer
-`507 relay storage is full`. The default `0` is unbounded.
+**SQLite (next release).** `relay.db` (mode `0600`, directory `0700`)
+holds everything, attachments included. Keep the directory on a local disk,
+not NFS or another network filesystem. Don't copy `relay.db` while the relay
+runs (its `-wal` file holds the newest writes); copy the [backups](#backups).
+
+**Upgrading a data directory from 0.6.0.** The first start of the new
+release finds `relay-state.json` (and `blobs/`) next to an empty `relay.db`,
+imports them once, and renames them to `relay-state.json.imported` and
+`blobs.imported`; delete those once the relay runs well. A snapshot next to
+a database that already holds data stops the relay instead of merging. The
+previous release can't read `relay.db`, so don't roll back by pinning 0.6.0
+again: the relay repository's `docs/deploy.md` ("Upgrades") has the steps,
+and everything written since the upgrade is lost. Postgres relays upgrade and
+roll back as before.
+
+**Store budget.** On a relay untrusted clients can reach (an open relay
+above all), set `LANGSTROTH_RELAY_MAX_STORE_BYTES`; writes past it answer
+`507 relay storage is full`, and the default `0` is unbounded. On the memory
+and snapshot stores everything lives in RAM: set it below the process's
+memory limit; it caps the bytes held across all workspaces (envelope bodies,
+keyring rows, candidate and presence blobs, per-workspace overhead). On the
+SQLite store it caps room bytes (envelopes and key rotations) plus
+attachment bytes: size the volume for about
+(`LANGSTROTH_RELAY_BACKUP_KEEP` + 2) times it, since backups are full copies.
 
 **Postgres.** Use a primary (the relay refuses a read replica). It works
 behind PgBouncer. The schema is created and upgraded automatically on every
@@ -303,8 +340,10 @@ through relay membership (their uploads), and with a room purge or idle-room
 expiry. A file the policy in a Ligus workspace allows can still be larger than
 the relay's cap: the relay's cap wins, and the sender sees the refusal.
 
-On the memory store files count toward `LANGSTROTH_RELAY_MAX_STORE_BYTES` and
-are saved in the snapshot; size the budget and the volume for them, or use
+On the memory and SQLite stores files count toward
+`LANGSTROTH_RELAY_MAX_STORE_BYTES` and are saved with the rest (in the
+snapshot on 0.6.0, in `relay.db` from the next release); size the budget and
+the volume for them, or use
 Postgres (tables `relay_blobs` and `relay_blob_usage`, migrated under the
 relay's advisory lock). The relay's own guide, `docs/blobs.md` in the relay
 repository, has the full details.
@@ -531,7 +570,7 @@ Since v0.2.0 the relay also answers:
 | Status | When |
 |---|---|
 | `400` | a workspace id longer than 512 bytes, a device id longer than 256 bytes, or a malformed JSON body |
-| `507` | the memory store is at `LANGSTROTH_RELAY_MAX_STORE_BYTES`, or a workspace's keyring is at its rotation or byte cap |
+| `507` | the memory or SQLite store is at `LANGSTROTH_RELAY_MAX_STORE_BYTES`, or a workspace's keyring is at its rotation or byte cap |
 | `413` | a body over `LANGSTROTH_RELAY_MAX_BODY_BYTES`, or a key rotation over `LANGSTROTH_RELAY_MAX_ROTATION_BYTES` |
 
 Pairing codes take only payloads safe for the operator to read (a peer
@@ -568,6 +607,32 @@ A refused write stored nothing, so retrying later is safe. The relay's
 One relay can also serve several organisations that don't trust each other
 (`LANGSTROTH_RELAY_TENANCY`); see [Multi-tenant](../deploy/multi-tenant.md).
 
+## Capabilities and batch push (next release) {#capabilities}
+
+`GET /v1/capabilities` tells a client which optional features the relay
+serves, so it doesn't probe routes for a `404`. Like `/v1/health` it needs
+no token and says nothing about any workspace or caller:
+
+```json
+{"apiVersion":"v1","sseTypes":["env"],"batchPush":true,"notify":"inprocess",
+ "limits":{"maxBodyBytes":4194304,"envelopePageMaxCount":1000,
+           "envelopePageMaxBytes":4194304,"batchMaxEnvelopes":100}}
+```
+
+`batchPush` says `POST /v1/workspaces/{id}/envelopes:batch` is served: up to
+`batchMaxEnvelopes` envelopes (100, or lower when an operator sets the push
+or per-writer burst below 100) in one request and one store transaction.
+Every item is checked and charged as a single push would be (the token, the
+write rate and the per-writer quota, one each), so batches don't loosen any
+limit; request-level limits (`LANGSTROTH_RELAY_IP_RATE`,
+`LANGSTROTH_RELAY_ROOM_RATE`, tenant request rates) count a batch as one
+request. Either every new item is stored or none is. Fields may be added;
+clients ignore unknown ones, and a relay without the route (0.6.0 and
+earlier) answers `404`, which means no optional features. Both are additive:
+`/v1` and `hrt1` are unchanged, and Ligus 0.10 pushes one envelope per
+request as before. The relay repository's `docs/reference.md` has the
+request and response shapes.
+
 ## Monitoring
 
 | Endpoint | Auth | Use |
@@ -585,7 +650,7 @@ The relay is **single-replica by design**: pairing codes, live-push (SSE)
 fan-out, rate limits and the tunnel's control connections live in the
 process. Run one instance.
 
-- **Memory or snapshot store:** one process serving every route.
+- **Memory, snapshot or SQLite store:** one process serving every route.
 - **Postgres:** the Helm chart's `split` topology (the default when a
   database is configured) runs one `relay-sync` pod for every route except
   `/v1/tunnel/*` and one `relay-tunnel` pod for the tunnel
@@ -601,7 +666,19 @@ devices that were offline longer than peers kept serving it, relay users and
 tokens, membership rosters (if used) and phone tunnel registrations. Back it
 up for convenience, not as your only copy.
 
-- **Snapshot store, built in:** with `LANGSTROTH_RELAY_DATA_DIR` set the
+- **SQLite store, built in (next release):** with `LANGSTROTH_RELAY_DATA_DIR`
+  set (and no `DATABASE_URL`), every hour and on shutdown the relay copies
+  its database, consistent while it serves, to
+  `<data dir>/backups/relay-backup-<UTC time>.db.gz` (gzipped, owner-only,
+  attachments included) and keeps the newest 24; an empty or unchanged
+  database is not copied again, and a backup that wouldn't fit in the free
+  space is skipped and logged. When `relay.db` is missing at startup the
+  newest backup that passes SQLite's integrity check is restored (an older
+  `.json.gz` snapshot backup is imported); if backups exist and none passes,
+  the relay refuses to start. `langstroth-relay restore [--from NAME]`
+  restores a chosen one with the relay stopped and moves the current
+  database aside. The settings below are the same.
+- **Snapshot store, built in (0.6.0):** with `LANGSTROTH_RELAY_DATA_DIR` set the
   relay (v0.4 and later) backs itself up: every hour and on shutdown it
   writes a gzipped, owner-only copy of `relay-state.json` to
   `<data dir>/backups/` and keeps the newest 24 (an empty or unchanged state
@@ -613,11 +690,12 @@ up for convenience, not as your only copy.
   `LANGSTROTH_RELAY_BACKUP`, `_BACKUP_DIR`, `_BACKUP_INTERVAL`,
   `_BACKUP_KEEP`, `_BACKUP_RESTORE` (`langstroth-relay help backup`);
   `check` has a `backup` line. The copies sit next to the data, so also
-  copy them, or the state file, off the machine:
+  copy the `backups/` directory off the machine (or point
+  `LANGSTROTH_RELAY_BACKUP_DIR` at another volume):
 
     ```sh
     install -d -m 700 /var/backups/langstroth-relay
-    cp /var/lib/langstroth-relay/relay-state.json /var/backups/langstroth-relay/relay-state-$(date +%F).json
+    cp -a /var/lib/langstroth-relay/backups/. /var/backups/langstroth-relay/
     ```
 
 - **Postgres:** `pg_dump` on your normal schedule.
@@ -626,9 +704,11 @@ up for convenience, not as your only copy.
     pg_dump --format=custom "$DATABASE_URL" > relay-$(date +%F).dump
     ```
 
-- **Restore:** stop the relay, then `langstroth-relay restore` (snapshot
-  store), put a copied snapshot back, or `pg_restore`; start it. Devices resume from their own cursors.
-- The snapshot file is written owner-only (`0600`) since v0.2.0; keep the
+- **Restore:** stop the relay, then `langstroth-relay restore` (SQLite or
+  snapshot store) or `pg_restore`; start it. Devices resume from their own
+  cursors. A restore undoes everything since that backup, including removed
+  members and revocations: repeat them.
+- `relay.db` and the snapshot file are written owner-only (`0600`); keep the
   directory private (`0700`) too, since it holds hashed tokens, push tokens
   and metadata.
 
@@ -664,7 +744,7 @@ Give the relay an `https://` URL (the base origin, without `/v1`), then:
 
 - [ ] TLS in front; `LANGSTROTH_RELAY_TRUSTED_PROXIES` set to your proxy's addresses
 - [ ] `DATABASE_URL` or `LANGSTROTH_RELAY_DATA_DIR` set; `LANGSTROTH_RELAY_REQUIRE_DB=1` with Postgres
-- [ ] `LANGSTROTH_RELAY_MAX_STORE_BYTES` set on a memory or snapshot store
+- [ ] `LANGSTROTH_RELAY_MAX_STORE_BYTES` set on a memory, snapshot or SQLite store
 - [ ] no `LANGSTROTH_RELAY_MAX_ENVELOPES` or `LANGSTROTH_RELAY_RETENTION_DAYS` (the relay won't start); [community limits](#community-limits) if strangers can reach it
 - [ ] an access gate (`LANGSTROTH_RELAY_TOKEN_PUBKEY` or `LANGSTROTH_RELAY_ACCESS_TOKENS`) unless you want a public relay, verified with an unauthenticated request
 - [ ] `LANGSTROTH_RELAY_WORKSPACE_SCOPE=claims` (or `strict`) with workspace-scoped signed tokens
