@@ -529,6 +529,9 @@ async fn call_tool_stdio(
     let mut child = cmd
         .spawn()
         .map_err(|e| McpError::Transport(format!("spawn {command}: {e}")))?;
+    // Dropped on any return (or when a caller gives up): ends what the
+    // server started too, not only the server.
+    let mut group = crate::executor::ProcessGroup::of(&child);
 
     let mut stdin = child.stdin.take().ok_or_else(|| McpError::Transport("no stdin".into()))?;
     for msg in [
@@ -553,11 +556,13 @@ async fn call_tool_stdio(
     {
         if let Ok(value) = serde_json::from_str::<Value>(&line) {
             if value.get("id").and_then(Value::as_u64) == Some(2) {
+                group.end();
                 let _ = child.kill().await;
                 return rpc_result(value);
             }
         }
     }
+    group.end();
     let _ = child.kill().await;
     Err(McpError::Protocol("no tools/call response".into()))
 }
@@ -575,6 +580,9 @@ async fn list_tools_stdio(command: &str, args: &[String]) -> Result<Vec<McpTool>
     let mut child = cmd
         .spawn()
         .map_err(|e| McpError::Transport(format!("spawn {command}: {e}")))?;
+    // Dropped on any return (or when a caller gives up): ends what the
+    // server started too, not only the server.
+    let mut group = crate::executor::ProcessGroup::of(&child);
 
     let mut stdin = child.stdin.take().ok_or_else(|| McpError::Transport("no stdin".into()))?;
     for msg in [
@@ -601,12 +609,14 @@ async fn list_tools_stdio(command: &str, args: &[String]) -> Result<Vec<McpTool>
             if value.get("id").and_then(Value::as_u64) == Some(2) {
                 if let Some(result) = value.get("result") {
                     let tools = parse_tools(result);
+                    group.end();
                     let _ = child.kill().await;
                     return Ok(tools);
                 }
             }
         }
     }
+    group.end();
     let _ = child.kill().await;
     Err(McpError::Protocol("no tools/list response".into()))
 }
