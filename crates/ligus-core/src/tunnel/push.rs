@@ -22,6 +22,17 @@ pub fn push_key(handshake_hash: &[u8]) -> [u8; 32] {
     hkdf_fixed(handshake_hash, "push-key")
 }
 
+/// The HKDF label of the tunnel session PSK (a wire id).
+pub const SESSION_PSK_INFO: &str = "ligus-tunnel-session-psk-v1";
+
+/// The session PSK (`Noise_IKpsk2`, `docs/design/hybrid-key-seal.md` 4):
+/// `HKDF(push_key, "ligus-tunnel-session-psk-v1", 32)` with the tunnel's
+/// salt. The push key came out of the enrollment handshake, which mixed in
+/// the pairing secret that never crossed the network.
+pub fn session_psk(push_key: &[u8; 32]) -> zeroize::Zeroizing<[u8; 32]> {
+    zeroize::Zeroizing::new(hkdf_fixed(push_key, SESSION_PSK_INFO))
+}
+
 /// `ctx("push", host_id, pid)`.
 pub fn associated_data(host_id: &str, pid: &str) -> Vec<u8> {
     ctx("push", &[host_id.as_bytes(), pid.as_bytes()])

@@ -303,6 +303,8 @@ struct HostStream {
 #[derive(Default)]
 struct HostState {
     hs: Option<snow::HandshakeState>,
+    /// The session PSK, set after message 1 of an `IKpsk2` session.
+    session_psk: Option<zeroize::Zeroizing<[u8; 32]>>,
     tr: Option<snow::TransportState>,
     streams: HashMap<u32, HostStream>,
     /// Events published so far (ids 1..=events).
@@ -470,14 +472,40 @@ impl LoopbackHost {
         }))
     }
 
+    /// A host for a session keyed with the session PSK (`IKpsk2`) the
+    /// phone's push key derives, as `ligus serve` answers a current phone.
+    #[uniffi::constructor]
+    pub fn with_session_psk(
+        host_static_private: Vec<u8>,
+        host_id: String,
+        push_key: Vec<u8>,
+    ) -> CoreResult<Arc<Self>> {
+        let sp: [u8; 32] = crate::fixed("host static key", &host_static_private)?;
+        let pk: [u8; 32] = crate::fixed("push key", &push_key)?;
+        let hs = noise::session_responder(&sp, &host_id, true, None)
+            .map_err(|_| host_err("responder"))?;
+        Ok(Arc::new(Self {
+            state: Mutex::new(HostState {
+                hs: Some(hs),
+                session_psk: Some(ligus_core::tunnel::push::session_psk(&pk)),
+                events: 2,
+                ..Default::default()
+            }),
+        }))
+    }
+
     /// Read the phone's message 1; returns its payload.
     pub fn accept_message1(&self, message: Vec<u8>) -> CoreResult<Vec<u8>> {
         let mut st = self.state.lock().map_err(|_| host_err("state"))?;
+        let psk = st.session_psk.clone();
         let hs = st.hs.as_mut().ok_or_else(|| host_err("handshake"))?;
         let mut out = vec![0u8; noise::MAX_MSG];
         let n = hs
             .read_message(&message, &mut out)
             .map_err(|_| host_err("message 1"))?;
+        if let Some(k) = psk {
+            hs.set_psk(2, &k[..]).map_err(|_| host_err("session psk"))?;
+        }
         out.truncate(n);
         Ok(out)
     }
@@ -646,14 +674,36 @@ mod tests {
         use crate::{generate_tunnel_keys, MuxEvent, MuxSession, NoiseHandshake};
         let host_priv = [5u8; 32];
         let hid = "2LGZFj2lCKlo49_pwPzGjw".to_string();
-        let host = LoopbackHost::new(host_priv.to_vec(), hid.clone(), None).unwrap();
         let keys = generate_tunnel_keys().unwrap();
-        let hs = NoiseHandshake::session(
-            keys.static_private,
-            ligus_core::tunnel::x25519_pub(&host_priv).to_vec(),
-            hid,
+        // The session PSK handshake first: a host keyed from the same push
+        // key answers, and a plain IK message 1 doesn't read as `IKpsk2`.
+        let push_key = vec![9u8; 32];
+        let host_pub = ligus_core::tunnel::x25519_pub(&host_priv).to_vec();
+        let psk_host =
+            LoopbackHost::with_session_psk(host_priv.to_vec(), hid.clone(), push_key.clone())
+                .unwrap();
+        let hs = NoiseHandshake::session_with_push_key(
+            keys.static_private.clone(),
+            host_pub.clone(),
+            hid.clone(),
+            push_key.clone(),
         )
         .unwrap();
+        psk_host
+            .accept_message1(hs.write_message1(b"{\"v\":1}".to_vec()).unwrap())
+            .unwrap();
+        hs.read_message2(psk_host.reply_message2(b"{\"v\":1}".to_vec()).unwrap())
+            .unwrap();
+        let psk_host =
+            LoopbackHost::with_session_psk(host_priv.to_vec(), hid.clone(), push_key).unwrap();
+        let ik = NoiseHandshake::session(keys.static_private.clone(), host_pub.clone(), hid.clone())
+            .unwrap();
+        assert!(psk_host
+            .accept_message1(ik.write_message1(b"{\"v\":1}".to_vec()).unwrap())
+            .is_err());
+
+        let host = LoopbackHost::new(host_priv.to_vec(), hid.clone(), None).unwrap();
+        let hs = NoiseHandshake::session(keys.static_private, host_pub, hid).unwrap();
         host.accept_message1(hs.write_message1(b"{\"v\":1}".to_vec()).unwrap())
             .unwrap();
         hs.read_message2(host.reply_message2(b"{\"v\":1}".to_vec()).unwrap())

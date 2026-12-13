@@ -334,10 +334,11 @@ enum Hs {
     Spent,
 }
 
-/// The phone's Noise initiator: IK for a session, IKpsk1 (with the pairing
-/// secret's psk) for an enrollment; prologue `ctx("noise", host_id)`; every
-/// DH output checked for all-zero. One handshake: write message 1, read
-/// message 2, then take the transport.
+/// The phone's Noise initiator: IKpsk2 (with the session PSK the push key
+/// derives) or plain IK for a session, IKpsk1 (with the pairing secret's
+/// psk) for an enrollment; prologue `ctx("noise", host_id)`; every DH output
+/// checked for all-zero. One handshake: write message 1, read message 2,
+/// then take the transport.
 #[derive(uniffi::Object)]
 pub struct NoiseHandshake {
     state: Mutex<Hs>,
@@ -347,12 +348,20 @@ fn noise_err(_: snow::Error) -> CoreError {
     CoreError::refused("noise handshake failed")
 }
 
+/// Which pattern a handshake runs: the PSK goes in slot 1 for an enrollment
+/// (`IKpsk1`) and in slot 2 for a session with the session PSK (`IKpsk2`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PskSlot {
+    Enroll,
+    Session,
+}
+
 impl NoiseHandshake {
     fn build(
         static_private: Vec<u8>,
         host_static: Vec<u8>,
         host_id: &str,
-        psk: Option<Vec<u8>>,
+        psk: Option<(PskSlot, Vec<u8>)>,
         ephemeral: Option<Vec<u8>>,
     ) -> CoreResult<Arc<Self>> {
         if !is_id22(host_id) {
@@ -361,7 +370,10 @@ impl NoiseHandshake {
         let sp = secret(static_private);
         let sp: Zeroizing<[u8; 32]> = Zeroizing::new(fixed("static private key", &sp)?);
         let hs: [u8; 32] = fixed("host static key", &host_static)?;
-        let psk = psk.map(secret);
+        let (slot, psk) = match psk {
+            Some((slot, p)) => (Some(slot), Some(secret(p))),
+            None => (None, None),
+        };
         let psk: Option<Zeroizing<[u8; 32]>> = psk
             .as_deref()
             .map(|p| fixed("psk", p).map(Zeroizing::new))
@@ -371,8 +383,13 @@ impl NoiseHandshake {
             .as_deref()
             .map(|p| fixed("ephemeral", p).map(Zeroizing::new))
             .transpose()?;
-        let st =
-            noise::initiator(&sp, &hs, host_id, psk.as_deref(), e.as_deref()).map_err(noise_err)?;
+        let st = match (slot, psk.as_deref()) {
+            (Some(PskSlot::Session), Some(k)) => {
+                noise::session_initiator(&sp, &hs, host_id, k, e.as_deref())
+            }
+            (_, p) => noise::initiator(&sp, &hs, host_id, p, e.as_deref()),
+        }
+        .map_err(noise_err)?;
         Ok(Arc::new(Self {
             state: Mutex::new(Hs::Fresh(Box::new(st))),
         }))
@@ -381,8 +398,10 @@ impl NoiseHandshake {
 
 #[uniffi::export]
 impl NoiseHandshake {
-    /// A session handshake (`mode:"session"`) with the host whose static key
-    /// the pairing link pinned.
+    /// A plain-IK session handshake (`mode:"session"`) with the host whose
+    /// static key the pairing link pinned. Only for a host that hasn't
+    /// offered the session PSK yet ([`SessionAnswer::psk2_offered`]); once it
+    /// has, use [`Self::session_with_push_key`] from then on.
     #[uniffi::constructor]
     pub fn session(
         static_private: Vec<u8>,
@@ -390,6 +409,31 @@ impl NoiseHandshake {
         host_id: String,
     ) -> CoreResult<Arc<Self>> {
         Self::build(static_private, host_static, &host_id, None, None)
+    }
+
+    /// A session handshake keyed with the session PSK as well as X25519
+    /// (`Noise_IKpsk2`, `docs/design/hybrid-key-seal.md` 4), so a recording
+    /// stays sealed against a future quantum computer. The PSK is derived
+    /// here from the push key the enrollment gave
+    /// ([`NoiseHandshake::push_key`]); a host that has seen it once refuses a
+    /// plain IK session from this phone.
+    #[uniffi::constructor]
+    pub fn session_with_push_key(
+        static_private: Vec<u8>,
+        host_static: Vec<u8>,
+        host_id: String,
+        push_key: Vec<u8>,
+    ) -> CoreResult<Arc<Self>> {
+        let pk = secret(push_key);
+        let pk: Zeroizing<[u8; 32]> = Zeroizing::new(fixed("push key", &pk)?);
+        let psk = push::session_psk(&pk);
+        Self::build(
+            static_private,
+            host_static,
+            &host_id,
+            Some((PskSlot::Session, psk.to_vec())),
+            None,
+        )
     }
 
     /// An enrollment handshake (`mode:"enroll"`), keyed with the pairing
@@ -401,7 +445,13 @@ impl NoiseHandshake {
         host_id: String,
         psk: Vec<u8>,
     ) -> CoreResult<Arc<Self>> {
-        Self::build(static_private, host_static, &host_id, Some(psk), None)
+        Self::build(
+            static_private,
+            host_static,
+            &host_id,
+            Some((PskSlot::Enroll, psk)),
+            None,
+        )
     }
 
     /// Message 1 with `payload` (`{"v":1}` for a session, the enrollment
@@ -506,7 +556,13 @@ impl NoiseHandshake {
         psk: Option<Vec<u8>>,
         ephemeral: Vec<u8>,
     ) -> CoreResult<Arc<Self>> {
-        Self::build(static_private, host_static, &host_id, psk, Some(ephemeral))
+        Self::build(
+            static_private,
+            host_static,
+            &host_id,
+            psk.map(|p| (PskSlot::Enroll, p)),
+            Some(ephemeral),
+        )
     }
 }
 
@@ -611,12 +667,39 @@ pub fn session_message1_payload() -> Vec<u8> {
 /// Read message 2's payload in session mode: `{"v":1}` (unknown members ignored).
 #[uniffi::export]
 pub fn check_session_message2(payload: Vec<u8>) -> CoreResult<()> {
+    read_session_message2(payload).map(|_| ())
+}
+
+/// What the host said about the session PSK in message 2 of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct SessionAnswer {
+    /// The host takes the session PSK (`"psk2":true` in a plain IK
+    /// session's answer). The phone keeps that fact and opens every later
+    /// session with [`NoiseHandshake::session_with_push_key`].
+    pub psk2_offered: bool,
+    /// The host refused this plain IK session because the phone used the
+    /// session PSK before (`"required":true`): no transport message follows,
+    /// the host closes; reconnect with the PSK.
+    pub psk2_required: bool,
+}
+
+/// Read message 2's payload in session mode: `{"v":1}`, plus `"psk2":true`
+/// when a host answers a plain IK session and takes the session PSK, and
+/// `"required":true` when it refuses that session as a downgrade. Inside the
+/// handshake, so nobody in the path can strip it. Unknown members ignored.
+#[uniffi::export]
+pub fn read_session_message2(payload: Vec<u8>) -> CoreResult<SessionAnswer> {
     let v: Value =
         serde_json::from_slice(&payload).map_err(|_| CoreError::refused("not a session answer"))?;
     if v.get("v").and_then(Value::as_u64) != Some(1) {
         return Err(CoreError::refused("unsupported session version"));
     }
-    Ok(())
+    let flag = |k: &str| v.get(k).and_then(Value::as_bool) == Some(true);
+    let psk2_offered = flag("psk2");
+    Ok(SessionAnswer {
+        psk2_offered,
+        psk2_required: psk2_offered && flag("required"),
+    })
 }
 
 /// Message 1's payload in enrollment mode: the phone's name (clamped like a
@@ -980,7 +1063,7 @@ mod tests {
     fn handshake(t: &Value, mode: &str) -> Arc<NoiseHandshake> {
         let v = &t[mode];
         let k = &t["keys"];
-        let psk = (mode == "enrollment").then(|| unhex(s(v, "pskHex")));
+        let psk = (mode == "enrollment").then(|| (PskSlot::Enroll, unhex(s(v, "pskHex"))));
         NoiseHandshake::build(
             unhex(s(k, "phoneStaticPrivHex")),
             b64(s(k, "hostStaticPub")),
@@ -1144,6 +1227,82 @@ mod tests {
             tr.decrypt(unhex(s(host_frames[0], "wireHex"))).is_err(),
             "no recovery after a failure"
         );
+    }
+
+    /// A session keyed with the session PSK against the host's responder:
+    /// the host reads message 1 under `IKpsk2`, sets the PSK the push key
+    /// derives, and both ends hold one transport. A PSK from another push
+    /// key fails message 2; a plain IK message 1 doesn't read as `IKpsk2`.
+    #[test]
+    fn a_session_with_the_session_psk_against_the_host_responder() {
+        let t = vectors();
+        let k = &t["keys"];
+        let host_priv: [u8; 32] = unhex(s(k, "hostStaticPrivHex")).try_into().unwrap();
+        let host_pub = b64(s(k, "hostStaticPub"));
+        let hid = s(&t, "hostId").to_string();
+        let phone = generate_tunnel_keys().unwrap();
+        let push_key = [7u8; 32];
+        let mut buf = vec![0u8; noise::MAX_MSG];
+
+        let run = |host_psk: &[u8; 32]| {
+            let hs = NoiseHandshake::session_with_push_key(
+                phone.static_private.clone(),
+                host_pub.clone(),
+                hid.clone(),
+                push_key.to_vec(),
+            )
+            .unwrap();
+            let m1 = hs.write_message1(session_message1_payload()).unwrap();
+            let mut host = noise::session_responder(&host_priv, &hid, true, None).unwrap();
+            let mut b = vec![0u8; noise::MAX_MSG];
+            let n = host.read_message(&m1, &mut b).unwrap();
+            assert_eq!(&b[..n], br#"{"v":1}"#);
+            host.set_psk(2, host_psk).unwrap();
+            let n = host.write_message(br#"{"v":1}"#, &mut b).unwrap();
+            (hs, host, b[..n].to_vec())
+        };
+
+        let (hs, host, m2) = run(&push::session_psk(&push_key));
+        let answer = read_session_message2(hs.read_message2(m2).unwrap()).unwrap();
+        assert_eq!(
+            answer,
+            SessionAnswer {
+                psk2_offered: false,
+                psk2_required: false
+            }
+        );
+        let phone_t = hs.transport().unwrap();
+        let mut host_t = host.into_transport_mode().unwrap();
+        let ct = phone_t.encrypt(b"ping".to_vec()).unwrap();
+        let n = host_t.read_message(&ct, &mut buf).unwrap();
+        assert_eq!(&buf[..n], b"ping");
+
+        let (hs, _, m2) = run(&push::session_psk(&[8u8; 32]));
+        assert!(hs.read_message2(m2).is_err());
+
+        let ik = NoiseHandshake::session(phone.static_private.clone(), host_pub.clone(), hid.clone())
+            .unwrap();
+        let m1 = ik.write_message1(session_message1_payload()).unwrap();
+        let mut host = noise::session_responder(&host_priv, &hid, true, None).unwrap();
+        assert!(host.read_message(&m1, &mut buf).is_err());
+    }
+
+    /// Message 2 of a session: the host's word on the session PSK.
+    #[test]
+    fn the_session_answer_names_the_session_psk() {
+        let read = |j: &str| read_session_message2(j.as_bytes().to_vec());
+        let a = |offered, required| SessionAnswer {
+            psk2_offered: offered,
+            psk2_required: required,
+        };
+        assert_eq!(read(r#"{"v":1}"#).unwrap(), a(false, false));
+        assert_eq!(read(r#"{"v":1,"psk2":true}"#).unwrap(), a(true, false));
+        assert_eq!(read(r#"{"v":1,"psk2":true,"required":true}"#).unwrap(), a(true, true));
+        assert_eq!(read(r#"{"v":1,"required":true}"#).unwrap(), a(false, false));
+        assert_eq!(read(r#"{"v":1,"psk2":"yes"}"#).unwrap(), a(false, false));
+        assert!(read(r#"{"v":2,"psk2":true}"#).is_err());
+        assert!(read("not json").is_err());
+        assert!(check_session_message2(br#"{"v":1,"psk2":true}"#.to_vec()).is_ok());
     }
 
     /// The whole phone side against the host's responder in process: an
