@@ -213,7 +213,7 @@ pub(crate) fn run(ctx: &mut Ctx, ops: &mut dyn SetupOps, inputs: &Inputs, secret
         ctx.skip("write", "save", format!("would save '{}' for {reach_text}", spec.id));
         return ctx.done();
     }
-    match ops.mcp_handshake(&spec, token) {
+    let listed: Vec<String> = match ops.mcp_handshake(&spec, token) {
         Ok(tools) => {
             ctx.ok("handshake", "handshake", format!("{} tools", tools.len()));
             let shells: Vec<String> = tools.iter().filter(|t| crate::mcp::is_shell_tool(t)).cloned().collect();
@@ -225,12 +225,13 @@ pub(crate) fn run(ctx: &mut Ctx, ops: &mut dyn SetupOps, inputs: &Inputs, secret
                     None,
                 );
             }
+            tools
         }
         Err(e) => {
             let code = if matches!(spec.transport, McpTransport::Http { .. }) && matches!(e, super::OpsError::Offline(_)) { exit::OFFLINE } else { ops_code(&e) };
             return ctx.fail("handshake", "handshake", e.to_string(), "check the command or URL (and the token), then run this again", code);
         }
-    }
+    };
 
     // One write: the token first, then the spec with its reach.
     if ctx.cancelled() {
@@ -253,6 +254,9 @@ pub(crate) fn run(ctx: &mut Ctx, ops: &mut dyn SetupOps, inputs: &Inputs, secret
     match ops.mcp_servers().into_iter().find(|s| s.id == spec.id) {
         Some(s) if s.enabled => {
             ctx.result("serverId", spec.id.clone());
+            // The names the server listed (never a secret: they are what
+            // agents are offered).
+            ctx.result("tools", listed.join(","));
             ctx.done();
         }
         _ => ctx.fail("verify", "verify", format!("'{}' isn't listed as enabled", spec.id), "Settings > Tools lists the servers", exit::FAILED),

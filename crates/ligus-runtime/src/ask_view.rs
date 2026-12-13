@@ -326,6 +326,7 @@ pub fn view(session: &ChatSession, st: &AskState, me: &str, now_ms: i64, host_la
     let options: Vec<String> = match &grant {
         Some(e) if e.kind == EFFECT_ACCESS => ask_text::ACCESS_LABELS.iter().map(|s| s.to_string()).collect(),
         Some(e) if e.standing => ask_text::STANDING_GRANT_LABELS.iter().map(|s| s.to_string()).collect(),
+        Some(e) if e.tool.starts_with(ask_text::CONNECT_TOOL_PREFIX) => ask_text::CONNECT_LABELS.iter().map(|s| s.to_string()).collect(),
         Some(_) => ask_text::GRANT_LABELS.iter().map(|s| s.to_string()).collect(),
         None => st.ask.options.iter().map(|o| ask_text::cut(&ask_text::clean_option(o), if st.is_v2() { ask_text::MAX_OPTION_CHARS } else { 200 })).collect(),
     };

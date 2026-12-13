@@ -16,6 +16,7 @@ import type { AppSettingsDto } from "@/bindings/AppSettingsDto";
 import type { WorkspaceAgentDto } from "@/bindings/WorkspaceAgentDto";
 import type { SkillDto } from "@/bindings/SkillDto";
 import type { McpServerDto } from "@/bindings/McpServerDto";
+import type { DetectedMcpDto } from "@/bindings/DetectedMcpDto";
 import type { ProposalDto } from "@/bindings/ProposalDto";
 import type { ArchivedProposalDto } from "@/bindings/ArchivedProposalDto";
 import type { ProposalSetDto } from "@/bindings/ProposalSetDto";
@@ -39,6 +40,7 @@ export type { AppSettingsDto } from "@/bindings/AppSettingsDto";
 export type { WorkspaceAgentDto } from "@/bindings/WorkspaceAgentDto";
 export type { SkillDto } from "@/bindings/SkillDto";
 export type { McpServerDto } from "@/bindings/McpServerDto";
+export type { DetectedMcpDto } from "@/bindings/DetectedMcpDto";
 export type { ProposalDto } from "@/bindings/ProposalDto";
 export type { ApplyRequestDto } from "@/bindings/ApplyRequestDto";
 export type { ImplementPreviewDto } from "@/bindings/ImplementPreviewDto";
@@ -1339,6 +1341,9 @@ export const removeSkill = (sessionId: string, skillId: string) =>
   invoke<void>("remove_skill", { sessionId, skillId });
 
 export const listMcpServers = () => invoke<McpServerDto[]>("list_mcp_servers");
+/// MCP servers other tools on this device set up (Claude Code, Cursor, …),
+/// for "Found on this device". Names only: never an env or header value.
+export const detectMcpServers = () => invoke<DetectedMcpDto[]>("detect_mcp_servers");
 /// List an enabled server's tools now; returns the ones that run shell
 /// commands (such a server is offered only to turns that have the shell).
 export const inspectMcpServer = (serverId: string) => invoke<string[]>("inspect_mcp_server", { serverId });

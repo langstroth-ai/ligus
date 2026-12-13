@@ -19,7 +19,11 @@ use serde_json::{json, Value};
 /// Release note (0.8): `ligus_fan_out` joined the set (a coordinator gives
 /// parts to several agents at once and gathers their replies), and
 /// `ligus_flow` gained op `fanOut`.
-pub const TOOLS: [(&str, &str); 33] = [
+/// Release note (0.9): `ligus_detect_mcp_servers` (the MCP servers other
+/// tools set up on this device, names only) and `ligus_add_mcp_server` (ask
+/// this device's person to connect one, on a card with Allow and Not now)
+/// joined the set. Nothing was renamed.
+pub const TOOLS: [(&str, &str); 35] = [
     ("ligus_propose_diff", include_str!("schema/ligus_propose_diff.json")),
     ("ligus_propose_decision", include_str!("schema/ligus_propose_decision.json")),
     ("ligus_propose_command", include_str!("schema/ligus_propose_command.json")),
@@ -62,6 +66,10 @@ pub const TOOLS: [(&str, &str); 33] = [
     // from the turn's grants, inert when an agent calls it).
     ("ligus_request_access", include_str!("schema/ligus_request_access.json")),
     ("ligus_permission", include_str!("schema/ligus_permission.json")),
+    // MCP servers from this device (0.9): find the ones other tools set up,
+    // and ask the device's person to connect one.
+    ("ligus_detect_mcp_servers", include_str!("schema/ligus_detect_mcp_servers.json")),
+    ("ligus_add_mcp_server", include_str!("schema/ligus_add_mcp_server.json")),
 ];
 
 /// The same capabilities folded into four tools, for in-process tool loops
@@ -186,12 +194,12 @@ mod tests {
         }
         let digest: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(digest, GOLDEN, "a frozen Ligus tool schema changed");
-        assert_eq!(TOOLS.len(), 33);
+        assert_eq!(TOOLS.len(), 35);
         assert_eq!(FOLDED.len(), 4, "the folded set fits the reserved MCP slots");
         assert!(FOLDED.len() <= crate::agent_tools::MCP_RESERVED_SLOTS);
     }
 
-    const GOLDEN: &str = "baee9766826c9ab33eaf0129616feb5bbd0ecb793daf60239400d2bdfb368f3c";
+    const GOLDEN: &str = "253d850ea10e947ce0db9146675738f1583be9d12acfe2edb44aff14f4004778";
 
     #[test]
     fn folded_calls_unfold_to_the_full_tools() {

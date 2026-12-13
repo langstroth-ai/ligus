@@ -134,6 +134,7 @@ import { hostGatewaysLabel } from "@/components/settings/GatewayPicker";
 import { LIKELY_ME_HINT, likelyMeReason } from "@/lib/likelyMe";
 import { isIdleSince, leftLine, loadHiddenLeft, saveHiddenLeft } from "@/lib/lifecycle";
 import { openArchivedProposals, openSetup, requestDevices } from "@/lib/nav";
+import { FoundMcpList } from "@/components/FoundMcpList";
 
 // Re-exported from the shared pane source so existing
 // `import type { UtilityPane } from "@/components/RightRail"` keeps working.
@@ -511,7 +512,10 @@ export function ToolsPane({
         tag={<MetaTag>workspace</MetaTag>}
       >
         {mcpList.length === 0 ? (
-          <EmptyHint text="No MCP servers" action={<SetupAction flow="tool" />} />
+          <>
+            <EmptyHint text="No MCP servers" action={<SetupAction flow="tool" />} />
+            <FoundMcpList />
+          </>
         ) : (
           <RowList label="MCP servers">
             {mcpList.map((server) => (

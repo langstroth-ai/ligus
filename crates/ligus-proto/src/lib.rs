@@ -1160,6 +1160,37 @@ pub struct MentionStateDto {
     pub message_count: u32,
 }
 
+/// An MCP server another tool set up on this device (Claude Code, Claude
+/// Desktop, Cursor, Windsurf, VS Code, a project's `.mcp.json`), offered for
+/// adding in one click. Names only: environment variable and header values
+/// are never read out.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct DetectedMcpDto {
+    /// The Ligus server id it would get.
+    pub id: String,
+    /// The name its config gives it.
+    pub name: String,
+    /// "command" | "url"
+    pub kind: String,
+    /// The command line or the URL (a token-looking part replaced).
+    pub target: String,
+    /// "Claude Code", "Claude Desktop", "Cursor", "Windsurf", "VS Code", ".mcp.json".
+    pub source: String,
+    /// The config file it came from.
+    pub path: String,
+    /// Ligus already has a server with this id, command or URL.
+    pub already_added: bool,
+    /// The names of the environment variables it sets.
+    pub env_keys: Vec<String>,
+    pub has_headers: bool,
+    /// It sends an Authorization header: adding it asks for a token.
+    pub needs_token: bool,
+    /// Why it can't be added in one click.
+    pub problem: Option<String>,
+}
+
 /// One entry in the LSP language-server registry, surfaced to the editor so it
 /// can attach language intelligence only for servers the user actually has.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1207,6 +1238,7 @@ mod tests {
         AgentUsageDto::export_all(&cfg).unwrap();
         SkillDto::export_all(&cfg).unwrap();
         McpServerDto::export_all(&cfg).unwrap();
+        DetectedMcpDto::export_all(&cfg).unwrap();
         ReactionDto::export_all(&cfg).unwrap();
         ProposalDto::export_all(&cfg).unwrap();
         ArchivedProposalDto::export_all(&cfg).unwrap();

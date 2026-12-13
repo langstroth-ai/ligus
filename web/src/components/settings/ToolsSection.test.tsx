@@ -7,6 +7,8 @@ import * as ipc from "@/lib/ipc";
 import { promptDialog } from "@/components/Dialog";
 
 vi.mock("@/lib/ipc", () => ({
+  detectMcpServers: vi.fn(async () => []),
+  setupRun: vi.fn(),
   listMcpServers: vi.fn(async () => [
     {
       id: "docs",
