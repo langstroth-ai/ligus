@@ -1072,7 +1072,7 @@ impl ChatService {
             return Err(ChatError::Unauthorized("the workspace configuration hasn't synced to this device yet".into()));
         }
         let ctx = authz::Ctx {
-            fold: &fold,
+            fold,
             running: timeline.current(),
             workspace: is_chat.then(|| timeline.current()),
             trusted: false,

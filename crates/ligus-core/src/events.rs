@@ -2286,7 +2286,7 @@ fn fold_pass_run(
     for env in &ordered[base + 1..] {
         fold_event(&mut run, env, &cx, timeline.as_deref_mut(), decisions.as_deref_mut());
     }
-    if let Some(t) = timeline.as_deref_mut() {
+    if let Some(t) = timeline {
         t.set_anchors(run.tracker.key_anchors());
     }
     Some(run)
@@ -2344,7 +2344,7 @@ fn fold_event(
             // an Owner and it must not re-found the workspace or elevate anyone
             // (see authorization::nonseed_snapshot_authorized). `apply` folds a
             // non-seed snapshot as a no-op today, so this is defense-in-depth.
-            if crate::authorization::nonseed_snapshot_authorized(snap, author, &session) {
+            if crate::authorization::nonseed_snapshot_authorized(snap, author, session) {
                 session.updated_at = env.timestamp;
                 allowed = true;
             }
@@ -2398,7 +2398,7 @@ fn fold_event(
                 break 'judge;
             }
         }
-        let ctx = authz::Ctx { fold: &session, running: &tracker.state, workspace: at, trusted, checked };
+        let ctx = authz::Ctx { fold: session, running: &tracker.state, workspace: at, trusted, checked };
         if authz::authorize(env, &ctx) != Decision::Allow {
             break 'judge;
         }
@@ -2655,7 +2655,7 @@ fn fold_event(
                 // Asks and answers fold with who signed them
                 // (`flow::asks`), judged at the event's position.
                 let roster = at.unwrap_or(&tracker.state);
-                match crate::flow::asks::AskProvenance::of(record, env, &session, roster, trusted) {
+                match crate::flow::asks::AskProvenance::of(record, env, session, roster, trusted) {
                     Some(mut p) => {
                         // Rules 4 (G10): eviction by canonical position.
                         if rules_at >= authz::RULES_V4 {
@@ -2672,12 +2672,12 @@ fn fold_event(
         // Settled and archived times (`crate::proposal_archive`): the
         // event's own recorded time, and who from its signed stamp.
         let archive_before = crate::proposal_archive::touches_proposals(payload)
-            .then(|| crate::proposal_archive::settled_states(&session));
+            .then(|| crate::proposal_archive::settled_states(session));
         // Rules 4: a box admission an Admin issues for an account no
         // member holds can let that account's member back in
         // (`authorization::self_enroll_allowance`).
         if rules_at >= authz::RULES_V4 && !superseded && !enveloped {
-            if let Some(id) = crate::admission::readmission(payload, &session) {
+            if let Some(id) = crate::admission::readmission(payload, session) {
                 session.guards.readmissions.insert(id);
             }
         }
@@ -2784,7 +2784,7 @@ fn fold_event(
         }
         session.updated_at = env.timestamp;
     }
-    if let Some(d) = decisions.as_deref_mut() {
+    if let Some(d) = decisions {
         let v = if allowed {
             Verdict::Allowed
         } else if held {
@@ -2797,8 +2797,8 @@ fn fold_event(
     // A registration left out of the account-key rules (see `keyed`
     // above) doesn't count here either; every other one is judged by
     // them wherever it sorts, whatever its verdict.
-    let changed = !dropped_registrations.contains(&copy) && tracker.observe(env, allowed, &session);
-    if let Some(t) = timeline.as_deref_mut() {
+    let changed = !dropped_registrations.contains(&copy) && tracker.observe(env, allowed, session);
+    if let Some(t) = timeline {
         t.push(env.canonical_key(), &tracker.state, changed);
     }
 }
