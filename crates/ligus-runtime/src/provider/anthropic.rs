@@ -254,6 +254,11 @@ impl AnthropicClient {
         Self::default()
     }
 
+    /// Whether requests go through a model gateway (its credential, no key).
+    pub fn via_gateway(&self) -> bool {
+        self.gateway.is_some()
+    }
+
     /// The configured Messages API endpoint URL.
     pub fn endpoint(&self) -> &str {
         &self.endpoint

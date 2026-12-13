@@ -989,3 +989,19 @@ fn the_empty_reply_notice_names_where_the_runtime_ran() {
     let named = empty_notice(&svc, w.ws, "@coder", true);
     assert!(named.starts_with("[error] @coder returned an empty reply.") && named.ends_with("check that runtime on lab-box."), "{named}");
 }
+
+/// The Anthropic tool-loop gate asks the router the client uses: a keyless
+/// runtime the router sends through a gateway gets the loop; tools off (the
+/// gate, `LIGUS_WORKER_TOOLS`) never does, and a keyed runtime doesn't need
+/// to ask the router.
+#[test]
+fn anthropic_tool_loop_follows_the_router_and_the_tools_gate() {
+    let keyless = ResolvedRuntime { provider: ModelProviderKind::Anthropic, ..runtime("https://gw.example.internal/anthropic/v1/messages") };
+    let keyed = ResolvedRuntime { api_key: Some("k".into()), ..keyless.clone() };
+    assert!(anthropic_tool_loop(true, &keyless, || true), "keyless, routed through a gateway");
+    assert!(!anthropic_tool_loop(true, &keyless, || false), "keyless, no route");
+    assert!(!anthropic_tool_loop(false, &keyless, || true), "tools off wins over a route");
+    assert!(!anthropic_tool_loop(false, &keyed, || true), "tools off wins over a key");
+    assert!(anthropic_tool_loop(true, &keyed, || panic!("a keyed runtime needn't ask the router")));
+    assert!(!anthropic_tool_loop(true, &runtime("http://127.0.0.1:1/v1/chat/completions"), || true), "not Anthropic");
+}
