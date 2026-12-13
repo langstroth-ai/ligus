@@ -11022,6 +11022,37 @@ fn run_here_once(state: &AppState, session: &ChatSession, agent: Option<&Workspa
     Ok(())
 }
 
+/// The reply Regenerate replaces, and the message it answered: the last
+/// finished reply as the transcript draws it (where each finished), the one
+/// the chat's Regenerate sits on. Never a reply still streaming (the
+/// transcript puts those last) or one another device's answer superseded.
+fn regenerate_target(session: &ChatSession) -> Option<(Uuid, Option<Uuid>)> {
+    session
+        .transcript()
+        .into_iter()
+        .rev()
+        .find(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded && !m.is_streaming)
+        .map(|m| (m.id, m.reply_to_message_id))
+}
+
+#[cfg(test)]
+mod regenerate_target_tests {
+    use super::*;
+
+    #[test]
+    fn regenerate_skips_a_streaming_reply() {
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let ask = ChatMessage::new(MessageRole::User, "Alex", "hi");
+        let mut done = ChatMessage::new(MessageRole::Assistant, "Ligus", "hello");
+        done.reply_to_message_id = Some(ask.id);
+        let mut live = ChatMessage::new(MessageRole::Agent, "coder", "");
+        live.is_streaming = true;
+        let (ask_id, done_id) = (ask.id, done.id);
+        s.messages = vec![ask, done, live];
+        assert_eq!(regenerate_target(&s), Some((done_id, Some(ask_id))));
+    }
+}
+
 /// Replace the last assistant/agent turn with a fresh generation: drop it, then
 /// re-run the responder over the preceding context.
 #[tauri::command]
@@ -11041,15 +11072,7 @@ async fn regenerate(
     // different workspace is active would otherwise mis-scope its events (matches
     // `send_message`, which uses `session.workspace_id`).
     let workspace_id = session.workspace_id;
-    // The last reply as the transcript draws it (where each finished), the
-    // one the chat's Regenerate sits on.
-    let (last_id, answered) = session
-        .transcript()
-        .into_iter()
-        .rev()
-        .find(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded)
-        .map(|m| (m.id, m.reply_to_message_id))
-        .ok_or("nothing to regenerate yet")?;
+    let (last_id, answered) = regenerate_target(&session).ok_or("nothing to regenerate yet")?;
     let responder = responder_for(&state, &session, None);
     {
         let mut svc = state.service.lock().unwrap();
