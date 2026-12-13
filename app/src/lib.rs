@@ -10959,6 +10959,15 @@ async fn send_message(
                 Ok(r) => r,
                 // That turn alone was stopped (by its reply): the cascade ends.
                 Err(e) if e == ligus_runtime::turn_engine::STOPPED => break,
+                // A later hop failed: the person's own turn succeeded, so
+                // their send did too (and the chat still gets its title).
+                // The failure shows on that hop's reply, which the engine
+                // completes with it, or as a note when it never began one.
+                Err(e) if depth > 0 => {
+                    tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
+                    note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, &e);
+                    break;
+                }
                 Err(e) => return Err(e),
             },
         };
@@ -11040,6 +11049,23 @@ async fn send_message(
     Ok(())
 }
 
+/// A cascade hop answering `trigger` failed with `error`: unless a reply to
+/// `trigger` already carries it (the engine completes its placeholder with
+/// the failure), say so in a note. Returns whether a note was posted.
+fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger: Uuid, author: &str, error: &str) -> bool {
+    let answered = svc.load_in(workspace_id, sid).ok().flatten().is_some_and(|s| s.messages.iter().any(|m| m.reply_to_message_id == Some(trigger)));
+    if answered {
+        return false;
+    }
+    match svc.post_system_note(sid, workspace_id, format!("{} couldn't answer: {error}", shown(author))) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(target: "dispatch", "couldn't note the failed hop: {e}");
+            false
+        }
+    }
+}
+
 /// The agent this turn's own reply `reply_id` hands the cascade to, if it
 /// hasn't answered yet in this cascade: judged on that reply, never on
 /// whatever message synced in last (a teammate's message mid-turn neither
@@ -11068,6 +11094,27 @@ mod cascade_next_tests {
         s.messages = vec![reply, teammate];
         assert_eq!(cascade_next(&s, reply_id, &[coder_id]), Some(reviewer_id));
         assert_eq!(cascade_next(&s, reply_id, &[coder_id, reviewer_id]), None, "already answered in this cascade");
+    }
+
+    /// A later hop that failed is said in the chat once: on its own reply
+    /// when it began one, else in a note (the person's send succeeded).
+    #[test]
+    fn a_failed_hop_is_noted_once() {
+        let mut svc = ChatService::new(
+            ligus_runtime::EventStore::open_in_memory().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::ActorIdentity::new("u1", "Mara", ligus_core::ActorKind::Human),
+        );
+        let ws = Uuid::new_v4();
+        let sid = svc.create_chat("c", ws, "rt").unwrap().id;
+        let first = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
+        assert!(note_failed_hop(&mut svc, ws, sid, first, "reviewer", "boom"), "nothing answered the hop");
+        let s = svc.load_in(ws, sid).unwrap().unwrap();
+        assert!(s.messages.iter().any(|m| m.body.contains("reviewer couldn't answer: boom")));
+        let second = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
+        svc.begin_assistant_message(sid, ws, "reviewer", "rt", None, Some(second)).unwrap();
+        assert!(!note_failed_hop(&mut svc, ws, sid, second, "reviewer", "boom"), "its reply carries the failure");
     }
 }
 
