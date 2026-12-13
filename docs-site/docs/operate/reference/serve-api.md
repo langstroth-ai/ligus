@@ -101,7 +101,7 @@ setup` and lt, for the person behind the calling phone (never the box's own).
 |---|---|---|
 | `GET /v1/chats` | | newest first, with unread counts |
 | `POST /v1/chats` | `{title?}` | filed under the first non-archived channel |
-| `GET /v1/chats/:id/messages` | `?after=<msgId>&limit=` (default 100, 1 to 1000) | also advances this box's read mark |
+| `GET /v1/chats/:id/messages` | `?after=<msgId>&limit=` or `?before=<msgId>&limit=` (default 100, 1 to 1000) | the latest `limit` messages, the ones after `after`, or the ones before `before`; see [Paging a transcript](#paging-a-transcript). Advances this box's read mark, except when paging back with `before` |
 | `POST /v1/chats/:id/messages` | `{body}` | with `LIGUS_SERVE_DEFAULT_AGENT`, a message that mentions nobody gets `@agent` prepended |
 | `POST /v1/chats/:id/typing` | `{typing}` | the phone is (or stopped) typing in this chat; see [Typing](#typing). Answers `{ok, published}` |
 | `GET /v1/chats/:id/typing` | | `{chatId, typing: [{actorId, name}]}`: who else is typing there now |
@@ -141,6 +141,19 @@ worker's reply to that message carries `threadOf`: the coordinator message's
 id, so a client can show it in a thread under that message, as the desktop
 does. Both are left out on every other message, and both reach
 `message.created` and `message.done` events too.
+
+#### Paging a transcript
+
+`GET /v1/chats/:id/messages` answers `{messages, olderCursor?}`.
+`olderCursor` is present when messages older than the first one in the page
+exist; pass it back as `before=` to get the page above. It is a message id
+(where the page starts), so a client can also page back from any message id
+it holds. A page can list fewer than `limit` messages, since a duplicate reply
+that was fenced isn't listed. To open a long chat, fetch `?limit=50`, then `?before=<olderCursor>&limit=50`
+as the user scrolls up, until a page comes back without `olderCursor`. Passing
+both `after` and `before` is a `400`; an id that isn't in the chat is a `404`.
+Clients that never read `olderCursor` see the same response as before it
+existed.
 
 #### Typing {#typing}
 

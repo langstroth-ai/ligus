@@ -514,7 +514,7 @@ impl Ctx {
     }
 
     fn chat(&self, sid: &str) -> ligus_proto::ChatSessionDto {
-        crate::get_chat_sync(self.state(), sid.into()).expect("get_chat").expect("chat exists")
+        crate::get_chat_sync(self.state(), sid.into(), Default::default()).expect("get_chat").expect("chat exists")
     }
 
     fn last_reply(&self, sid: &str) -> String {
@@ -1112,7 +1112,7 @@ fn reads_while_the_service_is_held(handle: &tauri::AppHandle, sid: &str) -> usiz
     held_rx.recv_timeout(Duration::from_secs(10)).expect("the writer took the lock");
     let t0 = Instant::now();
     let chats = tauri::async_runtime::spawn(crate::list_chats(handle.clone()));
-    let chat = tauri::async_runtime::spawn(crate::get_chat(handle.clone(), sid.to_string()));
+    let chat = tauri::async_runtime::spawn(crate::get_chat(handle.clone(), sid.to_string(), None, None));
     let settings = crate::get_app_settings(handle.state::<AppState>());
     let quick = t0.elapsed() < Duration::from_secs(2);
     std::thread::sleep(Duration::from_millis(300));

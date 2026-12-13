@@ -885,6 +885,11 @@ pub struct ChatSessionDto {
     pub title: String,
     pub runtime_id: String,
     pub messages: Vec<ChatMessageDto>,
+    /// Set when `get_chat` was asked for a page (`limit`) and older messages
+    /// exist: pass it back as `before` for the page above this one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub older_cursor: Option<String>,
 }
 
 /// A streaming update pushed as a Tauri event while an assistant reply is

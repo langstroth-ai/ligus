@@ -203,7 +203,9 @@ pub(crate) fn add_routes(state: &AppState, svc: &ChatService, s: &ChatSession, d
     let view = facts.view(&online, &status);
     let here = |a: Option<&WorkspaceAgent>| here_for(state, svc, s, &links, a);
     let label = |h: &str| if h == local_host { "this device".to_string() } else { facts.label(h) };
-    for m in s.messages.iter().filter(|m| written_by_me(svc, &links, m)) {
+    // Only the rows this page holds (all of them when unpaged).
+    let shown: std::collections::HashSet<String> = dto.messages.iter().map(|d| d.id.clone()).collect();
+    for m in s.messages.iter().filter(|m| shown.contains(&m.id.to_string()) && written_by_me(svc, &links, m)) {
         let Some(p) = tr::pending_route(s, m, &links, false, &here, &view, now) else { continue };
         let agent = p.agent.as_ref();
         let name = agent.map(|a| a.name.clone()).unwrap_or_else(|| "Ligus".to_string());

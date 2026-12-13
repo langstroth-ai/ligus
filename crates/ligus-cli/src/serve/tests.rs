@@ -1246,6 +1246,16 @@ async fn phone_message_to_hosted_agent_streams_reply_and_files_a_proposal() {
     let after_user = msgs["messages"][0]["id"].as_str().unwrap();
     let page = h.get(&format!("/v1/chats/{chat_id}/messages?after={after_user}&limit=5")).await;
     assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    // Paging back: the latest one, then the one before it, then nothing older.
+    assert!(msgs.get("olderCursor").is_none(), "the whole chat fit: {msgs}");
+    let latest = h.get(&format!("/v1/chats/{chat_id}/messages?limit=1")).await;
+    let reply_id = msgs["messages"][1]["id"].clone();
+    assert_eq!(latest["messages"].as_array().unwrap().iter().map(|m| m["id"].clone()).collect::<Vec<_>>(), vec![reply_id.clone()]);
+    assert_eq!(latest["olderCursor"], reply_id);
+    let older = h.get(&format!("/v1/chats/{chat_id}/messages?before={}&limit=5", reply_id.as_str().unwrap())).await;
+    assert_eq!(older["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(older["messages"][0]["id"], json!(after_user));
+    assert!(older.get("olderCursor").is_none(), "{older}");
     let chats = h.get("/v1/chats").await;
     assert_eq!(chats["chats"][0]["unread"], json!(0), "fetching marked it read");
 
