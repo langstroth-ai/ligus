@@ -944,6 +944,20 @@ impl ChatSession {
         self.transcript_seq
     }
 
+    /// Stamp the finished messages of a snapshot seed as posted in snapshot
+    /// order, before anything folded after it (`posted_seq` is never
+    /// serialized, so a seed carries none). The snapshot's array is the only
+    /// order a seed has, and every device seeds from the same base, so all
+    /// agree; a reply still streaming in the seed is posted where it
+    /// completes, as usual.
+    pub(crate) fn seed_transcript_seq(&mut self) {
+        self.transcript_seq = 0;
+        for i in 0..self.messages.len() {
+            let seq = (!self.messages[i].is_streaming).then(|| self.next_transcript_seq());
+            self.messages[i].posted_seq = seq;
+        }
+    }
+
     /// Fold a `MessageCompleted` (workspace model v3, 8.1); whether it took
     /// effect. `signer`: the envelope's signer, when the fold has one.
     ///
@@ -2127,6 +2141,7 @@ fn fold_pass(
     session.authz = Default::default();
     session.attachments.clear();
     session.flow.reseat_snapshot_asks();
+    session.seed_transcript_seq();
     // A chat founded by someone who wasn't a workspace member at its frontier
     // (a keyholder outside the roster) doesn't exist for a checked fold.
     if let WorkspaceAuthz::Timeline(t) = workspace {
@@ -3000,6 +3015,39 @@ mod tests {
         assert_eq!(s.messages.iter().position(|m| m.id == mid), Some(1));
     }
 
+    /// The time shown reads in drawn order: a reply drawn below a message
+    /// whose author's clock ran ahead is shown no earlier than it; a live
+    /// row shows its own time and moves nothing. Stored times are unchanged.
+    #[test]
+    fn shown_times_follow_the_drawn_order() {
+        let t = Timestamp::from_unix_seconds;
+        let mut s = base_session();
+        let mut ask = ChatMessage::new(MessageRole::User, "Ana", "q");
+        ask.created_at = t(100);
+        let mut aside = ChatMessage::new(MessageRole::User, "Ben", "meanwhile");
+        aside.created_at = t(300);
+        let mut reply = ChatMessage::new(MessageRole::Assistant, "Ligus", "a");
+        reply.created_at = t(150);
+        reply.completed_at = Some(t(200));
+        reply.reply_to_message_id = Some(ask.id);
+        let mut live = ChatMessage::new(MessageRole::Agent, "coder", "");
+        live.created_at = t(250);
+        live.is_streaming = true;
+        let mut after = ChatMessage::new(MessageRole::User, "Ana", "thanks");
+        after.created_at = t(310);
+        // The aside is posted before the reply's completion is folded, so it
+        // is drawn above the reply, though the reply's time is earlier.
+        for (i, m) in [&mut ask, &mut aside, &mut reply, &mut after].into_iter().enumerate() {
+            m.posted_seq = Some(i as u64 + 1);
+        }
+        s.messages = vec![ask, reply, live, aside, after];
+        let rows = s.transcript();
+        assert_eq!(rows.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["q", "meanwhile", "a", "thanks", ""]);
+        assert_eq!(s.shown_at(&rows), [t(100), t(300), t(300), t(310), t(250)]);
+        let reply = s.messages.iter().find(|m| m.body == "a").unwrap();
+        assert_eq!((s.display_at(reply), reply.completed_at), (t(200), Some(t(200))), "stored times unchanged");
+    }
+
     /// A message's append time is its envelope's signed time, from the first
     /// append in fold order; a re-append under the same id keeps it, and
     /// an author's own `created_at` never stands in for it.
@@ -3452,6 +3500,30 @@ mod tests {
             let permuted = shuffled(events.clone(), seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             assert_eq!(project(&permuted).expect("session"), expected, "divergence at seed {seed}");
         }
+    }
+
+    /// A snapshot seed's finished messages are posted in snapshot order,
+    /// before anything folded after it; one still streaming in the seed is
+    /// posted where it completes.
+    #[test]
+    fn a_snapshot_seed_is_posted_in_snapshot_order() {
+        let mut base = base_session();
+        let mut live = ChatMessage::new(MessageRole::Assistant, "Ligus", "");
+        live.is_streaming = true;
+        let (a, b) = (ChatMessage::new(MessageRole::User, "u", "a"), ChatMessage::new(MessageRole::User, "u", "b"));
+        let ids = [a.id, live.id, b.id];
+        base.messages = vec![a, live, b];
+        let (sid, wid) = (base.id, base.workspace_id);
+        let later = ChatMessage::new(MessageRole::User, "u", "c");
+        let later_id = later.id;
+        let s = project(&[
+            env(sid, wid, 1, SessionEvent::SessionSnapshot { session: Box::new(base) }),
+            env(sid, wid, 2, SessionEvent::MessageAppended { message: later }),
+            env(sid, wid, 3, SessionEvent::MessageCompleted { message_id: ids[1], body: "done".into(), outcome: None }),
+        ])
+        .expect("session");
+        assert_eq!(s.messages.iter().map(|m| m.posted_seq).collect::<Vec<_>>(), [Some(1), Some(4), Some(2), Some(3)]);
+        assert_eq!(s.transcript().iter().map(|m| m.id).collect::<Vec<_>>(), [ids[0], ids[2], later_id, ids[1]]);
     }
 
     /// Compaction safety: a later snapshot that didn't incorporate a peer's

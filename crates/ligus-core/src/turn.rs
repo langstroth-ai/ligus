@@ -129,6 +129,27 @@ impl ChatSession {
         }
     }
 
+    /// When each of `rows` (drawn in this order, as [`Self::transcript`]
+    /// gives them) is shown as posted: its [`Self::display_at`], never
+    /// earlier than the finished row above it, so the times read in the
+    /// order the rows are drawn. The stored times and the order are
+    /// unchanged. A reply still streaming (a live row, drawn last) shows its
+    /// own time and moves nothing.
+    pub fn shown_at(&self, rows: &[&ChatMessage]) -> Vec<Timestamp> {
+        let mut floor: Option<Timestamp> = None;
+        rows.iter()
+            .map(|m| {
+                let at = self.display_at(m);
+                if m.is_streaming {
+                    return at;
+                }
+                let at = floor.filter(|f| *f > at).unwrap_or(at);
+                floor = Some(at);
+                at
+            })
+            .collect()
+    }
+
     /// The messages in the order a transcript draws them (8.1, D7): each
     /// where it was posted in fold order (a streamed reply where it
     /// completed, not where its placeholder went), and every reply still

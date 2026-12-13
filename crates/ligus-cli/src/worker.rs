@@ -495,6 +495,10 @@ pub async fn drain_tick(
         let refused_ids: HashSet<Uuid> = refusals.iter().map(|r| r.agent_id).collect();
         ligus_runtime::host_offers::set_refused_agents(ctx.ws, refusals);
         let hosted: HashSet<Uuid> = placed.iter().map(|a| a.id).filter(|id| !refused_ids.contains(id)).collect();
+        // A pool agent is placed on every host that offers its source: its
+        // turns are contested, so a claim runs only once it has settled
+        // over the relay (never two hosts at once).
+        let pooled: HashSet<Uuid> = placed.iter().filter(|a| matches!(a.placement, Some(ligus_core::agent_run::Placement::Pool))).map(|a| a.id).collect();
         let mut candidates: Vec<PendingMention> = Vec::new();
         // This workspace's chats, each read as (workspace, chat).
         for id in svc.store().sessions_of_workspace(ctx.ws)? {
@@ -562,7 +566,8 @@ pub async fn drain_tick(
             // The same claim key the desktop uses (a hand-off is keyed by
             // its receiver), and the service's own wait clock per holder.
             let receiver = ligus_runtime::claim_receiver(&s, &pm);
-            let dctx = ligus_runtime::DispatchCtx { eligible: true, coverage, waited: std::time::Duration::ZERO, holder_live: &live };
+            let contested = ctx.cfg.relay_url.is_some() && pooled.contains(&pm.agent_id);
+            let dctx = ligus_runtime::DispatchCtx { eligible: true, coverage, waited: std::time::Duration::ZERO, holder_live: &live, contested };
             match svc.dispatch_turn(pm.session_id, s.workspace_id, pm.message_id, receiver, dctx) {
                 Ok(ligus_core::dispatch::Step::Run) => work.push(pm),
                 Ok(_) => {}
@@ -1013,9 +1018,10 @@ async fn run_claimed_turn(
             Ok(())
         }
         Err(e) if e.stopped => {
-            // Only a shutdown stops a worker's turn: say so, so the asker
-            // knows to ask again.
-            if e.message_id.is_some() {
+            // A shutdown, or a person's Stop (a synced stop request): only
+            // a shutdown needs saying, so the asker knows to ask again.
+            let shutdown = ctx.stops.as_ref().is_some_and(|s| s.is_closed());
+            if e.message_id.is_some() && shutdown {
                 let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} stopped: the host is shutting down. Ask again to retry.", agent.name));
             }
             sink.changed();

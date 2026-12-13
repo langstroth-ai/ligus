@@ -2396,12 +2396,82 @@ pub fn program_install_dir(program: &OsStr, home: &Path) -> Option<PathBuf> {
 }
 
 /// A tokio command for `spec`, confined; the caller sets stdio. Hold the
-/// guard until the child exits. `kill_on_drop` is on.
+/// guard until the child exits. `kill_on_drop` is on, which kills only the
+/// child itself: hold a [`ProcessGroup`] of it to end what it started too.
 pub fn tokio_command(spec: SpawnSpec<'_>) -> io::Result<(tokio::process::Command, TurnGuard)> {
     let Prepared { command, guard } = prepare(spec)?;
     let mut cmd = tokio::process::Command::from(command);
     cmd.kill_on_drop(true);
     Ok((cmd, guard))
+}
+
+/// How long a process group has between SIGTERM and SIGKILL.
+pub const GROUP_KILL_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// A spawned child's process group, ended when this drops (a Stop dropping
+/// the turn, a timeout, or the turn's end): SIGTERM to the group, then
+/// SIGKILL after [`GROUP_KILL_GRACE`]. The executor starts every child in a
+/// session of its own ([`new_session`]), so its group is its pid and holds
+/// the MCP servers and tool commands it started, which `kill_on_drop`
+/// (the child's pid alone) leaves running. Unix only; elsewhere a no-op,
+/// and `kill_on_drop` still ends the child.
+#[derive(Debug)]
+pub struct ProcessGroup {
+    #[cfg(unix)]
+    pgid: Option<libc::pid_t>,
+}
+
+impl ProcessGroup {
+    /// `child`'s group, when it leads one of its own (never this process's).
+    pub fn of(child: &tokio::process::Child) -> Self {
+        #[cfg(unix)]
+        {
+            // SAFETY: getpgid/getpgrp only read process state.
+            let pgid = child
+                .id()
+                .and_then(|p| libc::pid_t::try_from(p).ok())
+                .filter(|&p| p > 0 && unsafe { libc::getpgid(p) } == p && unsafe { libc::getpgrp() } != p);
+            Self { pgid }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = child;
+            Self {}
+        }
+    }
+
+    /// End the group now: SIGTERM, and SIGKILL after the grace. Idempotent.
+    pub fn end(&mut self) {
+        #[cfg(unix)]
+        if let Some(pgid) = self.pgid.take() {
+            // SAFETY: signals a process group by id; no memory is touched.
+            if unsafe { libc::kill(-pgid, libc::SIGTERM) } != 0 {
+                return; // Already gone.
+            }
+            let _ = std::thread::Builder::new().name("ligus-group-kill".into()).spawn(move || {
+                std::thread::sleep(GROUP_KILL_GRACE);
+                // SAFETY: as above.
+                unsafe { libc::kill(-pgid, libc::SIGKILL) };
+            });
+        }
+    }
+}
+
+impl Drop for ProcessGroup {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// A spawned task aborted when this drops, so a reader can't outlive the
+/// turn that started it.
+#[derive(Debug)]
+pub struct AbortOnDrop<T>(pub tokio::task::JoinHandle<T>);
+
+impl<T> Drop for AbortOnDrop<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 // ---------------------------------------------------------------------------

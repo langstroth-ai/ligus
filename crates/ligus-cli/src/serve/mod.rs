@@ -1685,6 +1685,11 @@ async fn sync_loop(shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
                     shared.worker_kick.notify_one();
                     // A peer's contact id may have arrived: deliver what waits.
                     shared.held_kick.notify_one();
+                    // A Stop pressed on a desktop for a turn running here.
+                    let stopped = shared.lock().honour_stop_requests(&shared.turn_stops);
+                    if stopped > 0 {
+                        println!("serve: stopped {stopped} turn(s) on a stop request");
+                    }
                 }
                 if !engine.is_behind() {
                     renew_attachment_blobs(&shared);

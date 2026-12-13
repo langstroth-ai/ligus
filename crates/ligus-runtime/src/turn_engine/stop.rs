@@ -147,6 +147,12 @@ impl TurnStops {
         self.closed.load(std::sync::atomic::Ordering::SeqCst)
     }
 
+    /// The running turns that have begun their reply: `(chat, reply)`.
+    pub fn running_replies(&self) -> Vec<(Uuid, Uuid)> {
+        let chats = self.lock();
+        chats.iter().flat_map(|(c, list)| list.iter().filter_map(|(s, _)| s.message_id().map(|m| (*c, m)))).collect()
+    }
+
     /// How many turns are registered for `chat`.
     pub fn running(&self, chat: Uuid) -> usize {
         self.lock().get(&chat).map_or(0, Vec::len)

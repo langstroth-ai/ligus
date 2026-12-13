@@ -2874,14 +2874,26 @@ fn archive_fields(dto: &mut ProposalDto, p: &ActionProposal, s: &ChatSession, hi
 }
 
 fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
+    // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
+    // Drawn where each was posted: a reply where it finished, a reply
+    // still streaming as the live row at the end (8.1, D7).
+    let rows: Vec<&ChatMessage> = s.transcript().into_iter().filter(|m| !m.superseded).collect();
+    // Each shown no earlier than the row above it, so the times read in the
+    // order the rows are drawn.
+    let shown = s.shown_at(&rows);
     ChatSessionDto {
         id: s.id.to_string(),
         title: s.title.clone(),
         runtime_id: s.runtime_id.clone(),
-        // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
-        // Drawn where each was posted: a reply where it finished, a reply
-        // still streaming as the live row at the end (8.1, D7).
-        messages: s.transcript().into_iter().filter(|m| !m.superseded).map(|m| message_dto_in(s, m, viewer, me)).collect(),
+        messages: rows
+            .into_iter()
+            .zip(shown)
+            .map(|(m, at)| {
+                let mut dto = message_dto_in(s, m, viewer, me);
+                dto.created_at = rfc3339(at);
+                dto
+            })
+            .collect(),
     }
 }
 
@@ -10521,6 +10533,13 @@ pub(crate) fn stop_turn_sync(state: State<AppState>, session_id: String, message
         local_person(&svc, ws)
     };
     state.turn_stops.stop_requested_by(sid, mid, &me);
+    // A turn that streams from another device or host (a box, a teammate's
+    // desktop running their agent): a signed stop request it honours after
+    // its next sync, if this person may stop it.
+    let asked = state.service.lock().unwrap().request_remote_stops(sid, mid, &state.turn_stops);
+    if let Err(e) = asked {
+        tracing::warn!(target: "turn", "stop request for {sid}: {e}");
+    }
     Ok(())
 }
 
@@ -10566,6 +10585,44 @@ pub(crate) fn dispatch_here(
     eligible: bool,
     waited: std::time::Duration,
 ) -> Result<ligus_core::dispatch::Step, String> {
+    dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, eligible, waited, false)
+}
+
+/// [`dispatch_here`] for a turn another host may claim at the same time
+/// ("Run here this time" while the agent's host may hold an unsynced
+/// claim): the claim runs only once it has settled over the relay, so the
+/// fold's first claim is the one that runs. Waits for that here (at most
+/// `dispatch::SETTLE_TIMEOUT`). A local-only workspace has nobody to race
+/// and runs at once.
+pub(crate) async fn dispatch_here_settled(
+    state: &AppState,
+    session_id: Uuid,
+    workspace_id: Uuid,
+    trigger_id: Uuid,
+    agent: Option<Uuid>,
+) -> Result<ligus_core::dispatch::Step, String> {
+    let contested = !state.is_local_only_ws(workspace_id);
+    loop {
+        let step = dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, true, std::time::Duration::ZERO, contested)?;
+        let settling = state.service.lock().unwrap().settling(trigger_id, agent);
+        match step {
+            ligus_core::dispatch::Step::Wait(d) if settling => tokio::time::sleep(d).await,
+            other => return Ok(other),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_here_with(
+    state: &AppState,
+    session_id: Uuid,
+    workspace_id: Uuid,
+    trigger_id: Uuid,
+    agent: Option<Uuid>,
+    eligible: bool,
+    waited: std::time::Duration,
+    contested: bool,
+) -> Result<ligus_core::dispatch::Step, String> {
     let has_repo = {
         let svc = state.service.lock().unwrap();
         svc.load_in(workspace_id, session_id).ok().flatten().is_some_and(|s| s.repo.as_ref().and_then(|r| r.repo_id).is_some())
@@ -10589,7 +10646,7 @@ pub(crate) fn dispatch_here(
         _ => ligus_core::dispatch::Coverage::NoRepo,
     };
     let live = |d: Uuid| online.contains(&d);
-    let ctx = ligus_runtime::DispatchCtx { eligible, coverage, waited, holder_live: &live };
+    let ctx = ligus_runtime::DispatchCtx { eligible, coverage, waited, holder_live: &live, contested };
     svc.dispatch_turn(session_id, workspace_id, trigger_id, agent, ctx).map_err(map_err)
 }
 
@@ -10879,6 +10936,7 @@ async fn send_message(
         let local_only = state.is_local_only_ws(workspace_id);
         let links = device_links_of(&state.service.lock().unwrap(), workspace_id);
         let mut binding = crate::dispatch_outcome::binding_for(&state.local_host_id(), &local_actor_id, &links, &responder.owner_actor_id, &responder.host_id);
+        let mut run_here_delegated = false;
         // "Run here this time" (6.1): the person's own message to an agent
         // pinned to a host without the chat's repo runs on this device
         // instead, once. Like an idle-host offer, the claim below decides:
@@ -10892,7 +10950,10 @@ async fn send_message(
                 None => Ok(()),
             });
             match delegated {
-                Ok(()) => binding = HostBinding::ThisDevice,
+                Ok(()) => {
+                    binding = HostBinding::ThisDevice;
+                    run_here_delegated = true;
+                }
                 Err(why) => {
                     let mut svc = state.service.lock().unwrap();
                     let _ = svc.post_system_note(sid, workspace_id, format!("Couldn't run {} here this time: {why}. It stays with its host.", responder.author));
@@ -10941,7 +11002,14 @@ async fn send_message(
         // first, or watches a holder that won the claim so a silent one is
         // handed over.
         if depth == 0 {
-            match dispatch_here(&state, sid, workspace_id, trigger_id, None, true, std::time::Duration::ZERO)? {
+            // Run here this time: the host may hold a claim that hasn't
+            // synced yet, so this claim runs once it has settled.
+            let step = if run_here_delegated {
+                dispatch_here_settled(&state, sid, workspace_id, trigger_id, None).await?
+            } else {
+                dispatch_here(&state, sid, workspace_id, trigger_id, None, true, std::time::Duration::ZERO)?
+            };
+            match step {
                 ligus_core::dispatch::Step::Run => {
                     tracing::info!(target: "dispatch", session = %sid, "send_message: claimed turn");
                 }
@@ -10969,6 +11037,15 @@ async fn send_message(
                 Ok(r) => r,
                 // That turn alone was stopped (by its reply): the cascade ends.
                 Err(e) if e == ligus_runtime::turn_engine::STOPPED => break,
+                // A later hop failed: the person's own turn succeeded, so
+                // their send did too (and the chat still gets its title).
+                // The failure shows on that hop's reply, which the engine
+                // completes with it, or as a note when it never began one.
+                Err(e) if depth > 0 => {
+                    tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
+                    note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, &e);
+                    break;
+                }
                 Err(e) => return Err(e),
             },
         };
@@ -11050,6 +11127,23 @@ async fn send_message(
     Ok(())
 }
 
+/// A cascade hop answering `trigger` failed with `error`: unless a reply to
+/// `trigger` already carries it (the engine completes its placeholder with
+/// the failure), say so in a note. Returns whether a note was posted.
+fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger: Uuid, author: &str, error: &str) -> bool {
+    let answered = svc.load_in(workspace_id, sid).ok().flatten().is_some_and(|s| s.messages.iter().any(|m| m.reply_to_message_id == Some(trigger)));
+    if answered {
+        return false;
+    }
+    match svc.post_system_note(sid, workspace_id, format!("{} couldn't answer: {error}", shown(author))) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(target: "dispatch", "couldn't note the failed hop: {e}");
+            false
+        }
+    }
+}
+
 /// The agent this turn's own reply `reply_id` hands the cascade to, if it
 /// hasn't answered yet in this cascade: judged on that reply, never on
 /// whatever message synced in last (a teammate's message mid-turn neither
@@ -11078,6 +11172,27 @@ mod cascade_next_tests {
         s.messages = vec![reply, teammate];
         assert_eq!(cascade_next(&s, reply_id, &[coder_id]), Some(reviewer_id));
         assert_eq!(cascade_next(&s, reply_id, &[coder_id, reviewer_id]), None, "already answered in this cascade");
+    }
+
+    /// A later hop that failed is said in the chat once: on its own reply
+    /// when it began one, else in a note (the person's send succeeded).
+    #[test]
+    fn a_failed_hop_is_noted_once() {
+        let mut svc = ChatService::new(
+            ligus_runtime::EventStore::open_in_memory().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::ActorIdentity::new("u1", "Mara", ligus_core::ActorKind::Human),
+        );
+        let ws = Uuid::new_v4();
+        let sid = svc.create_chat("c", ws, "rt").unwrap().id;
+        let first = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
+        assert!(note_failed_hop(&mut svc, ws, sid, first, "reviewer", "boom"), "nothing answered the hop");
+        let s = svc.load_in(ws, sid).unwrap().unwrap();
+        assert!(s.messages.iter().any(|m| m.body.contains("reviewer couldn't answer: boom")));
+        let second = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
+        svc.begin_assistant_message(sid, ws, "reviewer", "rt", None, Some(second)).unwrap();
+        assert!(!note_failed_hop(&mut svc, ws, sid, second, "reviewer", "boom"), "its reply carries the failure");
     }
 }
 
@@ -11136,6 +11251,30 @@ mod regenerate_target_tests {
         let (ask_id, done_id) = (ask.id, done.id);
         s.messages = vec![ask, done, live];
         assert_eq!(regenerate_target(&s), Some((done_id, Some(ask_id))));
+    }
+
+    /// A reply drawn below a message whose clock ran ahead is shown no
+    /// earlier than it: the times read in the order the rows are drawn.
+    #[test]
+    fn shown_times_never_run_backwards() {
+        let t = ligus_core::Timestamp::from_unix_seconds;
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let mut ask = ChatMessage::new(MessageRole::User, "Alex", "hi");
+        ask.created_at = t(1_800_000_000);
+        ask.posted_seq = Some(1);
+        let mut aside = ChatMessage::new(MessageRole::User, "Bo", "meanwhile");
+        aside.created_at = t(1_800_000_300);
+        aside.posted_seq = Some(2);
+        let mut done = ChatMessage::new(MessageRole::Assistant, "Ligus", "hello");
+        done.reply_to_message_id = Some(ask.id);
+        done.created_at = t(1_800_000_100);
+        done.completed_at = Some(t(1_800_000_200));
+        done.posted_seq = Some(3);
+        s.messages = vec![ask, done, aside];
+        let dto = session_dto(&s, Viewer::default(), "alex");
+        let shown: Vec<(&str, &str)> = dto.messages.iter().map(|m| (m.body.as_str(), m.created_at.as_str())).collect();
+        assert_eq!(shown[1].0, "meanwhile");
+        assert_eq!(shown[2], ("hello", shown[1].1));
     }
 }
 
@@ -14352,6 +14491,10 @@ async fn sync_pull_once(
     }
     // Split steps keep the store's borrow out of any `.await`.
     let before_row = store.max_row_id().unwrap_or(i64::MAX);
+    // Every row stored by now is pushed in this round: once the pull after
+    // it completes, this device's claims up to here have settled
+    // (`sync_service::settled_through`, which contested turns wait on).
+    let settle_mark = store.max_row_id().ok();
     let outcome: Result<usize, ligus_runtime::SyncError> = async {
         let to_push = eng.take_unpushed(store)?;
         eng.push_envelopes(&to_push).await?;
@@ -14363,6 +14506,10 @@ async fn sync_pull_once(
     .await;
     match outcome {
         Ok(pulled) => {
+            let paused = matches!(eng.attention(), Some(ligus_runtime::sync_engine::SyncAttention::WritesPaused { .. }));
+            if let Some(mark) = settle_mark.filter(|_| !paused && !eng.is_behind()) {
+                ligus_runtime::sync_service::note_settled(eng.room_workspace(), mark);
+            }
             // Sync works, but something needs the person (the relay refused
             // this room's writes: workspace full, organisation quota; or the
             // room was truncated): a "limited" state with the reason, shown
@@ -14416,6 +14563,14 @@ async fn sync_pull_once(
                 // within a day of its signed time), however low it sorts.
                 let arrived = store.take_dispatch_candidates(before_row).unwrap_or_default();
                 dispatch_synced_messages(app, arrived);
+                // A Stop pressed on another device for a turn running here.
+                {
+                    let state = app.state::<AppState>();
+                    let stopped = state.service.lock().unwrap().honour_stop_requests(&state.turn_stops);
+                    if stopped > 0 {
+                        tracing::info!(target: "sync", "stopped {stopped} turn(s) on a synced stop request");
+                    }
+                }
                 // Wake every live workflow driver so a stage suspended on a
                 // remote reply (or a remote gate vote) reacts within sync
                 // latency instead of on its safety-net poll.

@@ -364,6 +364,14 @@ fn locked<H: TurnHost>(host: &H) -> MutexGuard<'_, ChatService> {
     g
 }
 
+/// Complete the reply `mid`, logging a failure to append it. The caller
+/// emits the terminal phase either way, so the UI never stays streaming.
+fn complete_reply(svc: &mut ChatService, chat_id: Uuid, workspace_id: Uuid, mid: Uuid, body: String, status: ligus_core::outcome::ReplyStatus) {
+    if let Err(e) = svc.complete_assistant_message_as(chat_id, workspace_id, mid, body, status) {
+        tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply: {e}");
+    }
+}
+
 /// `base` and `extra` as one system prompt.
 pub fn join_system(base: &str, extra: &str) -> String {
     if extra.is_empty() {
@@ -509,7 +517,7 @@ impl<H: TurnHost> Drop for Abandoned<'_, H> {
         } else {
             (format!("[error] {ABANDONED}"), ligus_core::outcome::ReplyStatus::Failed)
         };
-        let _ = svc.complete_assistant_message_as(self.chat_id, self.workspace_id, mid, body, status);
+        complete_reply(&mut svc, self.chat_id, self.workspace_id, mid, body, status);
         drop(svc);
         self.host.changed();
         if stopped {
@@ -619,6 +627,15 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
         None => None,
     };
     let agent_use = agent_use.map(|(a, u, _)| (a, u));
+    // Stopped before its model ran: the turn doesn't count against the
+    // agent's daily budget.
+    let refund = || {
+        if let (Some((agent, u)), Some(day)) = (&agent_use, &usage_day) {
+            if let Err(e) = locked(host).refund_agent_turn(*agent, &u.requester, day) {
+                tracing::warn!(target: "dispatch", "couldn't refund a stopped turn: {e}");
+            }
+        }
+    };
     // A fan-out worker sees only what the person asked and its own task
     // while it works, not the whole chat; its reply joins the chat after.
     if let Some(scoped) = responder.agent_id.and_then(|a| fan_out_scope(&session, a, reply_to)) {
@@ -693,7 +710,10 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
         let listing = crate::executor::with_executor(executor.clone(), crate::executor::with_turn(policy.clone(), listing));
         tokio::select! {
             biased;
-            _ = stop.stopped() => return Err(TurnError { message: STOPPED.into(), stopped: true, message_id: None }),
+            _ = stop.stopped() => {
+                refund();
+                return Err(TurnError { message: STOPPED.into(), stopped: true, message_id: None });
+            }
             l = listing => l,
         }
     } else {
@@ -748,7 +768,8 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     // Stopped before the stream: the placeholder is completed empty.
     let stopped_early = || {
         tracing::info!(target: "dispatch", "turn stopped by user before it streamed");
-        let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
+        refund();
+        complete_reply(&mut locked(host), chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
         host.changed();
         host.phase(mid, Phase::Completed, "");
         TurnError { message: STOPPED.into(), stopped: true, message_id: Some(mid) }
@@ -757,7 +778,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     // 11.5): fenced means another device's answer to this turn committed
     // first, so this run stops here.
     if placeholder_fenced(&locked(host), chat_id, mid) {
-        let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
+        complete_reply(&mut locked(host), chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
         host.changed();
         host.phase(mid, Phase::Completed, "");
         return Err(fail(TURN_FENCED.into()));
@@ -778,7 +799,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     let checkout = match gated {
         Ok(c) => c,
         Err(note) => {
-            let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
+            complete_reply(&mut locked(host), chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
             host.changed();
             host.phase(mid, Phase::Error, &note);
             return Err(fail(note));
@@ -822,7 +843,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     }
     if require_isolation && cli && write_capable && worktree.is_none() {
         let note = host.isolation_refusal(&responder.effect_author);
-        let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
+        complete_reply(&mut locked(host), chat_id, workspace_id, mid, note.clone(), ligus_core::outcome::ReplyStatus::Failed);
         host.changed();
         host.phase(mid, Phase::Error, &note);
         return Err(fail(note));
@@ -1117,7 +1138,9 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
                     let mut s = locked(host);
                     let streaming = s.load_in(workspace_id, chat_id).ok().flatten().is_some_and(|c| c.messages.iter().any(|m| m.id == mid && m.is_streaming));
                     if streaming {
-                        let _ = s.complete_assistant_message(chat_id, workspace_id, mid, full.clone());
+                        if let Err(e) = s.complete_assistant_message(chat_id, workspace_id, mid, full.clone()) {
+                            tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply: {e}");
+                        }
                     }
                     drop(s);
                     host.changed();
@@ -1138,7 +1161,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
             let msg = e.to_string();
             if stopped {
                 tracing::info!(target: "dispatch", "turn stopped by user");
-                let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
+                complete_reply(&mut locked(host), chat_id, workspace_id, mid, String::new(), ligus_core::outcome::ReplyStatus::Canceled);
                 host.changed();
                 host.phase(mid, Phase::Completed, "");
                 return Err(TurnError { message: STOPPED.into(), stopped: true, message_id: Some(mid) });
@@ -1146,7 +1169,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
             tracing::error!(target: "dispatch", error = %msg, "turn failed");
             host.usage_error(rt.provider, &msg);
             let shown = host.error_text(plain_failure(&msg));
-            let _ = locked(host).complete_assistant_message_as(chat_id, workspace_id, mid, format!("[error] {shown}"), ligus_core::outcome::ReplyStatus::Failed);
+            complete_reply(&mut locked(host), chat_id, workspace_id, mid, format!("[error] {shown}"), ligus_core::outcome::ReplyStatus::Failed);
             host.changed();
             host.phase(mid, Phase::Error, plain_failure(&msg));
             Err(fail(shown))

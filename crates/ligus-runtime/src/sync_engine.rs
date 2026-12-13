@@ -429,7 +429,7 @@ impl SyncEngine {
     }
 
     /// The workspace this room's keys belong to (the commitment binds it).
-    fn room_workspace(&self) -> Uuid {
+    pub fn room_workspace(&self) -> Uuid {
         self.workspace.uuid()
     }
 
