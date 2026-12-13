@@ -1012,7 +1012,11 @@ impl ChatSession {
                 }
             }
             SessionEvent::MessageChunkReceived { message_id, chunk } => {
-                if let Some(idx) = self.message_index(*message_id) {
+                // A completed reply stays completed: a chunk folded after its
+                // completion (a late flush, a sweep that canceled it) changes
+                // nothing, so the result is the same whichever of the two
+                // sorts first (the completion's body wins either way).
+                if let Some(idx) = self.message_index(*message_id).filter(|&i| self.messages[i].outcome.is_none()) {
                     self.messages[idx].body.push_str(chunk);
                     self.messages[idx].is_streaming = true;
                 }
@@ -3058,6 +3062,34 @@ mod tests {
         let s = project(&envs).unwrap();
         assert_eq!(s.messages[0].body, "Hello");
         assert!(!s.messages[0].is_streaming);
+    }
+
+    /// A chunk and a completion of the same reply fold to the same result in
+    /// either order: completed, with the completion's body. A chunk folded
+    /// after a completion (a sweep canceled the reply) never brings it back
+    /// as streaming.
+    #[test]
+    fn a_chunk_after_a_completion_never_streams_again() {
+        let base = base_session();
+        let (sid, wid) = (base.id, base.workspace_id);
+        let mut placeholder = ChatMessage::new(MessageRole::Assistant, "Ligus", "");
+        placeholder.is_streaming = true;
+        let mid = placeholder.id;
+        let chunk = SessionEvent::MessageChunkReceived { message_id: mid, chunk: " late".into() };
+        let done = SessionEvent::MessageCompleted { message_id: mid, body: "Hello".into(), outcome: outcome(crate::outcome::ReplyStatus::Canceled) };
+        for (first, second) in [(chunk.clone(), done.clone()), (done, chunk)] {
+            let envs = vec![
+                snapshot_env(base.clone(), 1),
+                SessionEventEnvelope::new(sid, wid, 2, SessionEvent::MessageAppended { message: placeholder.clone() }),
+                SessionEventEnvelope::new(sid, wid, 3, first),
+                SessionEventEnvelope::new(sid, wid, 4, second),
+            ];
+            let s = project(&envs).unwrap();
+            let m = &s.messages[0];
+            assert!(!m.is_streaming, "{m:?}");
+            assert_eq!(m.body, "Hello");
+            assert_eq!(m.outcome.as_ref().map(|o| o.status), Some(crate::outcome::ReplyStatus::Canceled));
+        }
     }
 
     fn owner_and_viewer_base() -> ChatSession {
