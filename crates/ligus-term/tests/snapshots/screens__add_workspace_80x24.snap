@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Chats ━━━━━━━━━━━━━━━━━━━┓╭ Fix flaky checkout test · 1/3 ───────────────────╮
+┃  ◆ Fix flaky check… 12m  ┃│▸ coder asks you: “Use Postgres or SQLite for     │
+┃  ◆┏ Add a workspace ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓   │
+┃  W┃› (•) Create   ( ) Join with an invite   ( ) Connect a deployment     ┃   │
+┃   ┃  ( ) Add to my devices                                               ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃  Workspace name e.g. Northwind API                                   ┃   │
+┃   ┃  No server needed: it lives on this device until you invite someone. ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃                                                                      ┃o  │
+┃   ┃tab next · ←→ choose · enter continue · esc close                     ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃                                                                      ┃   │
+┃   ┃                                                                      ┃───╯
+┃   ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+┃                          ┃╭ Message the room ────────────────────────────────╮
+┃                          ┃│i to write · @ mentions an agent or a person      │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────────╯
+i write  N new chat  tab pane  . actions  : commands  ? help        peer to peer

@@ -11,6 +11,7 @@ members = [
     "crates/ligus-forge",
     "crates/ligus-mobile",
     "crates/ligus-cli",
+    "crates/ligus-term",
     "app",
 ]
 

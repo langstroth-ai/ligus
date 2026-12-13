@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ ┏ Help · / search · esc closes ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓─╮
+┃I┃/ reject  enter keep · esc clear                                          ┃ │
+┃E┃Proposals  here                                                           ┃ │
+┃B┃  R                        Reject (asks first)                            ┃─╯
+┃S┃                                                                          ┃─╮
+┃W┃Workflows                                                                 ┃ │
+┃ ┃  R                        Reject the run's waiting gate (asks first)     ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃…│
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃0│
+┃ ┃                                                                          ┃ │
+┃ ┃                                                                          ┃…│
+┃ ┃                                                                          ┃…│
+┗━┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛─╯
+type to search  ↑↓ scroll  enter keep  esc clear        peer to peer · 1 running

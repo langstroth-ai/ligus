@@ -1,0 +1,24 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ 1 2 3 4 5 6 7 8 Notifs 1 9           Northwind API
+┏ Notifications ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃● Ada mentioned you in Fix flaky…  Northwind API · 12m    ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┃                                                          ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+enter open  M mark all read  . actions  : commands  ? help

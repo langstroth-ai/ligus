@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Proposals ━━━━━━━━━━━━━━━━━━━┓╭ Inject the clock into checkout tests ────────╮
+┃I┏ Commands · 6 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓ │
+┃E┃› appr                                                                    ┃ │
+┃B┃──────────────────────────────────────────────────────────────────────────┃─╯
+┃S┃▶ Approve “Inject the clock into checkout tests”              A  Proposals┃─╮
+┃W┃  Approval requests waiting in this workspace                     Anywhere┃ │
+┃ ┃  Export orders to CSV (approved)                                 Proposal┃ │
+┃ ┃  Withdraw the apply request “Inject the clock into checkou…  W  Proposals┃ │
+┃ ┃  Set up: an agent, a tool, a folder, a box, a phone, an in…  u   Anywhere┃ │
+┃ ┃  Archive a settled proposal for everyone, or restore an ar…  e  Proposals┃ │
+┃ ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛…│
+┃                              ┃│+    pub clock: Arc<dyn Clock>,               │
+┃                              ┃│+    pub started_at: Millis,                  │
+┃                              ┃│     pub paid: bool,                          │
+┃                              ┃│ }                                            │
+┃                              ┃│@@ -40,9 +42,13 @@ impl Checkout {            │
+┃                              ┃│     pub fn is_expired(&self) -> bool {       │
+┃                              ┃│-        self.started.elapsed().as_secs() > 30│
+┃                              ┃│-    }                                        │
+┃                              ┃│+        // 30 seconds matches the payment pr…│
+┃                              ┃│+        self.clock.now() - self.started_at >…│
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────╯
+type to filter  ↑↓ select  enter run  esc close  peer to peer · 1 running · demo

@@ -1,0 +1,54 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA] [DS]• Northwind API · owner │ Chats  Workflows  Proposals  Agents  Hosts  Memory  People  Notifications 1  Settings
+┏ Chats ━━━━━━━━━━━━━━━━━━━━━━━┓╭ Fix flaky checkout test ─────────────────────────────────────────────────────────────────────────────────────────────────────╮╭ This chat ───────────────────────────╮
+┃  ◆ Fix flaky checkout … 12m  ┃│             Ada  40m                                                                                                         ││Proposals                             │
+┃  ◆ Migrate auth to pas… 50m  ┃│               The checkout test fails about one run in ten. Can we stop it reading the wall clock?                           ││◆ Inject the clock into checkout … 1/2│
+┃  Weekly release notes    1d  ┃│                                                                                                                              ││◆ Sign-off: inject a fake clock 0/1   │
+┃                              ┃│             @coder  via claude-code · on build-box  38m                                                                      ││                                      │
+┃                              ┃│               Yes. The payment tests already use a fake clock, so it's a small change. I'll propose it.                      ││Runs                                  │
+┃                              ┃│                                                                                                                              ││· Implement, review, sh… awaiting-gate│
+┃                              ┃│               ✓ Ada answered Fake clock · 37m                                                                                ││                                      │
+┃                              ┃│               ◆ proposal “Inject the clock into checkout tests” · open 1/2 · p to review                                     ││                                      │
+┃                              ┃│                               ┏ Add a workspace ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓                       ││                                      │
+┃                              ┃│             Ada  12m          ┃  ( ) Create   ( ) Join with an invite   ( ) Connect a deployment     ┃                       ││                                      │
+┃                              ┃│               @Mike can you re┃  (•) Add to my devices                                               ┃                       ││                                      │
+┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│             ▸ coder asks you: ┃  Make this computer one of your devices.                             ┃                       ││                                      │
+┃                              ┃│                 1 Postgres   2┃  An invite makes a second member with your name; this makes it you.  ┃                       ││                                      │
+┃                              ┃│                 coder decides ┃  It acts as you without your account key: votes ask for your         ┃                       ││                                      │
+┃                              ┃│                               ┃  passkey; devices, phones and keys stay on the desktop.              ┃                       ││                                      │
+┃                              ┃│               coder asks you t┃  In use already: it asks with a new device key, and the desktop      ┃                       ││                                      │
+┃                              ┃│                 Allow once let┃  can then remove the old member (their messages keep their name).    ┃                       ││                                      │
+┃                              ┃│                 │ cargo test -┃  Learn more:                                                         ┃                       ││                                      │
+┃                              ┃│                 in /srv/northw┃https://docs.langstroth.ai/ligus/features/linked-devices/#how-it-works┃                       ││                                      │
+┃                              ┃│                 coder describe┃                                                                      ┃                       ││                                      │
+┃                              ┃│                 Next, after th┃  1 Desktop: My devices > Add a computer (palette: link)              ┃                       ││                                      │
+┃                              ┃│               ◆ proposal “Sign┃  2 Type the code it shows below (or paste its address)               ┃                       ││                                      │
+┃                              ┃│                               ┃  3 Check both screens show the same code                             ┃                       ││                                      │
+┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│                               ┃  Older desktop? Paste this request there (c copies it):              ┃                       ││                                      │
+┃                              ┃│                               ┃  Fingerprint    7F3A-91C0-77DE-0B14-5E62                             ┃                       ││                                      │
+┃                              ┃│                               ┃  liguslink1:eyJ2IjoxLCJkZXZpY2VJZCI6ImRlbW8iLCJsYWJlbCI6Imx0IG9uIHR  ┃                       ││                                      │
+┃                              ┃│                               ┃  oaXMgbWFjaGluZSJ9                                                   ┃                       ││                                      │
+┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│                               ┃› From desktop   ▏                                                    ┃                       ││                                      │
+┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│                               ┃c copy · o full screen · enter continue · ctrl-o docs · esc close     ┃                       ││                                      │
+┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│                               ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛                       ││                                      │
+┃                              ┃│                                                                                                                              ││                                      │
+┃                              ┃│                                                                                                                              ││                                      │
+┃                              ┃│                                                                                                                              ││                                      │
+┃                              ┃│                                                                                                                              ││                                      │
+┃                              ┃│                                                                                                                              ││                                      │
+┃                              ┃╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯│                                      │
+┃                              ┃                                                                                                                                │                                      │
+┃                              ┃╭ Message the room ────────────────────────────────────────────────────────────────────────────────────────────────────────────╮│                                      │
+┃                              ┃│i to write · @ mentions an agent or a person                                                                                  ││                                      │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰──────────────────────────────────────╯
+i write  N new chat  tab pane  . actions  ctrl-p commands  f1 help                                                                                                       peer to peer · 1 running · demo

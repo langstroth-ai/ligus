@@ -87,7 +87,7 @@ a stable help id (`guards.hygiene`) to a site path and anchor
 - **lt and the phone get generated copies**, regenerated from this repo:
 
   ```bash
-  python3 docs-site/tools/help_links.py rust  ../ligus-term/src/help_links.rs
+  python3 docs-site/tools/help_links.py rust  crates/ligus-term/src/help_links.rs
   python3 docs-site/tools/help_links.py swift <ligus-ios app sources>/HelpLink.swift
   ```
 

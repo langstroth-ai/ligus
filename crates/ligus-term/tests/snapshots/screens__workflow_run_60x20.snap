@@ -1,0 +1,24 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ 1 2 Workflows 3 4 5 6 7 8(1) 9       Northwind API
+┏ Workflows 2 · Runs 2 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃▸ Implement, review, ship  Fix flaky checkout test        ┃
+┃▸ Weekly security digest  Migrate auth to passkeys        ┃
+┃  Implement, review, ship ●●◆ awaiting-gate 4m            ┃
+┃  Weekly security digest ● completed 1d                   ┃
+┃                                                          ┃
+┃                                                          ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+╭ Detail ──────────────────────────────────────────────────╮
+│Implement, review, ship  awaiting-gate                    │
+│started by Mike 30m ago · driven by This device           │
+│input inject a fake clock                                 │
+│                                                          │
+│  ● Implement @coder  succeeded                           │
+│      Changed the checkout struct and the timeout check.  │
+│  ● Review @reviewer  succeeded                           │
+│      Looks right; the timeout has a test.                │
+╰──────────────────────────────────────────────────────────╯
+enter open chat  A approve gate  …  : commands  ? help
