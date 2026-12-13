@@ -2644,6 +2644,7 @@ fn message_dto(m: &ChatMessage, agents: &[WorkspaceAgent], viewer: Viewer) -> Ch
         thread_of: None,
         fan_out: None,
         reply_to_id: m.reply_to_message_id.map(|r| r.to_string()),
+        interrupted: false,
     }
 }
 
@@ -2688,6 +2689,14 @@ fn message_dto_in(s: &ChatSession, m: &ChatMessage, viewer: Viewer, me: &str) ->
     dto.fan_out = fan_out_dto(s, m.id);
     // A failed reply reads as its plain sentence (the footer says Failed).
     dto.body = ligus_runtime::turn_route::shown_body(m);
+    // A reply whose writer went silent past the whole-turn limit isn't live:
+    // shown canceled and interrupted, with no event written for it (it may
+    // be another account's, which this device never completes).
+    if stream_went_silent(m, ligus_core::Timestamp::now(), whole_turn_limit()) {
+        dto.is_streaming = false;
+        dto.interrupted = true;
+        dto.outcome = Some(ligus_proto::ReplyOutcomeDto { status: "canceled".into(), ..Default::default() });
+    }
     // Shown at when it was posted, never before the message it answers (E1).
     dto.created_at = rfc3339(s.display_at(m));
     if let Some(r) = ligus_runtime::parse_mentions(&m.body, s).you.then(|| ligus_runtime::requester_of(s, m)).flatten() {
@@ -9849,6 +9858,42 @@ async fn run_turn(
 /// such as the next user message of the same sync batch, addressed to someone
 /// else), and the reply is stamped as answering it. `None` → the whole
 /// transcript, answering its last message.
+/// The hard whole-turn backstop: the stream's own timeout
+/// (`LIGUS_TURN_TIMEOUT_SECS`) plus a margin for setup and teardown. No turn
+/// streams longer than this, so a reply silent for longer is dead.
+fn whole_turn_limit() -> std::time::Duration {
+    ligus_runtime::turn_engine::turn_timeout().saturating_add(std::time::Duration::from_secs(300))
+}
+
+/// A streaming reply whose writer has been silent past the whole-turn
+/// limit: its turn is gone (another account's crashed device, which this
+/// device never sweeps), so it isn't shown as live.
+fn stream_went_silent(m: &ChatMessage, now: ligus_core::Timestamp, limit: std::time::Duration) -> bool {
+    let silent = now.inner().unix_timestamp() - m.last_event_at().inner().unix_timestamp();
+    m.is_streaming && silent > i64::try_from(limit.as_secs()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod stream_went_silent_tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_silent_past_the_turn_limit_is_not_live() {
+        let mut m = ChatMessage::new(MessageRole::Agent, "coder", "half");
+        m.is_streaming = true;
+        m.created_at = ligus_core::Timestamp::from_unix_seconds(1_800_000_000);
+        let limit = std::time::Duration::from_secs(3900);
+        let at = |s: i64| ligus_core::Timestamp::from_unix_seconds(1_800_000_000 + s);
+        assert!(!stream_went_silent(&m, at(3900), limit), "still within the limit");
+        assert!(stream_went_silent(&m, at(3901), limit));
+        // A chunk restarts the clock.
+        m.last_chunk_at = Some(at(3000));
+        assert!(!stream_went_silent(&m, at(3901), limit));
+        m.is_streaming = false;
+        assert!(!stream_went_silent(&m, at(99_999), limit), "a finished reply is not a stream");
+    }
+}
+
 async fn run_turn_answering(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -9869,14 +9914,7 @@ async fn run_turn_answering(
     // kill_on_drop reaps any CLI subprocess) and the guard frees. It's a true
     // backstop — a margin above the stream's own timeout, so it never pre-empts
     // the finer-grained, better-messaged stream timeout on a legitimately long turn.
-    let hard = std::time::Duration::from_secs(
-        ligus_core::names::var("LIGUS_TURN_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&s| s > 0)
-            .unwrap_or(3600)
-            .saturating_add(300),
-    );
+    let hard = whole_turn_limit();
     let run = async {
         let mut session = {
             let svc = state.service.lock().unwrap();
