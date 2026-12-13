@@ -111,11 +111,19 @@ pub async fn stream_reply(
     let mut reader = super::bounded::BoundedLines::new(BufReader::new(stdout));
 
     let mut assembled = String::new();
-    while let Some(line) = reader
-        .next_line()
-        .await
-        .map_err(|e| ProviderError::Subprocess(format!("{program}: {e}")))?
-    {
+    let idle = super::turn_idle_timeout();
+    loop {
+        let line = match crate::agent_turn::idle_timeout(idle, reader.next_line()).await {
+            Ok(Ok(Some(line))) => line,
+            Ok(Ok(None)) => break,
+            Ok(Err(e)) => return Err(ProviderError::Subprocess(format!("{program}: {e}"))),
+            Err(_) => {
+                return Err(ProviderError::Subprocess(format!(
+                    "{program} produced no output for {}s — it may be waiting on sign-in or a blocked tool. Raise LIGUS_TURN_IDLE_TIMEOUT_SECS for long silent steps.",
+                    idle.as_secs()
+                )));
+            }
+        };
         if let Some(text) = extract_agent_message(&line) {
             assembled.push_str(&text);
             on_delta(text);

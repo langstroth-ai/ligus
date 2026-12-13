@@ -42,7 +42,7 @@ pub use stop::{StopSignal, TurnStopGuard, TurnStops};
 pub const STOPPED: &str = "stopped by user";
 
 /// Most tokens one reply may take (both hosts' value).
-pub const MAX_TOKENS: u32 = 1024;
+pub const MAX_TOKENS: u32 = 8192;
 
 /// How often streamed text is checkpointed to the store (crash recovery).
 const FLUSH_EVERY: Duration = Duration::from_millis(750);
@@ -668,7 +668,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     let tools_allowed = gate.allows_tools();
     let restricted = !envelope.egress.is_open();
     let cli = rt.provider.is_cli_agent();
-    let anthropic_loop = tools_allowed && rt.provider == ModelProviderKind::Anthropic && rt.api_key.is_some();
+    let anthropic_loop = tools_allowed && rt.provider == ModelProviderKind::Anthropic && (rt.api_key.is_some() || rt.gateway.is_some());
 
     // Access the person gave this turn, only under an open, untightened
     // envelope (dearth mode and a lockdown win):
@@ -1001,7 +1001,11 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     let meter = scope.spend.clone();
     let stream = async {
         if anthropic_loop {
-            let Some(api_key) = rt.api_key.clone() else { return Err(ProviderError::Subprocess("no API key".into())) };
+            let api_key = rt.api_key.clone().unwrap_or_default();
+            if api_key.is_empty() && rt.gateway.is_none() {
+                return Err(ProviderError::Subprocess("no API key".into()));
+            }
+            let client = dispatch::anthropic_client_for(rt).await?;
             let (mut defs, exec) = match anthropic_mcp {
                 Some((d, e)) => (d, Some(e)),
                 None => (Vec::new(), None),
@@ -1012,7 +1016,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
                 defs = l;
             }
             let model = mcp::AnthropicMessages {
-                client: crate::AnthropicClient::new(),
+                client,
                 api_key,
                 model: rt.model.clone(),
                 system: Some(system.clone()),

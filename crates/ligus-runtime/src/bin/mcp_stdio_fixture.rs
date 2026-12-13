@@ -9,15 +9,37 @@ use std::io::{BufRead, Write};
 use serde_json::{json, Value};
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let stateful = args.iter().any(|a| a == "--stateful");
+    let fail_init = args.iter().any(|a| a == "--fail-init");
+    let hang = args.iter().any(|a| a == "--hang");
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
+    let mut calls: u64 = 0;
 
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
+        if hang {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+            break;
+        }
         let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
         let id = msg.get("id").cloned();
+
+        if method == "initialize" && fail_init {
+            if let Some(id) = id {
+                let err = json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32000, "message": "init denied" }
+                });
+                let _ = writeln!(out, "{err}");
+                let _ = out.flush();
+            }
+            continue;
+        }
 
         let result = match method {
             "initialize" => json!({
@@ -39,11 +61,17 @@ fn main() {
                 }]
             }),
             "tools/call" => {
+                calls += 1;
                 let msg_arg = msg
                     .pointer("/params/arguments/msg")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                json!({ "content": [{ "type": "text", "text": format!("echo: {msg_arg}") }] })
+                let text = if stateful {
+                    format!("pid={} count={calls}: {msg_arg}", std::process::id())
+                } else {
+                    format!("echo: {msg_arg}")
+                };
+                json!({ "content": [{ "type": "text", "text": text }] })
             }
             _ => continue,
         };

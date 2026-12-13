@@ -26,6 +26,7 @@ pub mod ollama;
 pub mod openai;
 pub mod subprocess;
 pub mod thinking;
+pub mod utf8_stream;
 
 pub use anthropic::{AnthropicClient, ChatTurn, ProviderError};
 pub use dispatch::{default_endpoint, stream, ResolvedRuntime, StreamActivity};

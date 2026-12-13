@@ -210,6 +210,7 @@ struct MessagesRequest<'a> {
 pub struct AnthropicClient {
     http: reqwest::Client,
     endpoint: String,
+    idle_timeout: std::time::Duration,
     /// An operator-listed model gateway: its credential replaces the key.
     gateway: Option<(std::sync::Arc<crate::model_gateway::Gateway>, Option<crate::model_gateway::Attribution>)>,
 }
@@ -219,6 +220,7 @@ impl Default for AnthropicClient {
         Self {
             http: ligus_forge::new_http_client(),
             endpoint: DEFAULT_ENDPOINT.to_string(),
+            idle_timeout: super::turn_idle_timeout(),
             gateway: None,
         }
     }
@@ -227,6 +229,26 @@ impl Default for AnthropicClient {
 impl AnthropicClient {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The configured Messages API endpoint URL.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
+    /// Override the per-request / per-chunk idle timeout.
+    pub fn with_idle_timeout(mut self, idle: std::time::Duration) -> Self {
+        self.idle_timeout = idle;
+        self
+    }
+
+    fn idle_error(&self) -> ProviderError {
+        let host = super::openai::endpoint_host(&self.endpoint);
+        ProviderError::Idle {
+            provider: "anthropic",
+            host,
+            secs: self.idle_timeout.as_secs(),
+        }
     }
 
     /// Send through model gateway `gw` (its TLS client `http`, its
@@ -280,7 +302,9 @@ impl AnthropicClient {
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")
             .json(&body);
-        let resp = self.authorize(req, api_key).send().await?;
+        let resp = tokio::time::timeout(self.idle_timeout, self.authorize(req, api_key).send())
+            .await
+            .map_err(|_| self.idle_error())??;
 
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
@@ -290,11 +314,16 @@ impl AnthropicClient {
 
         let mut assembled = String::new();
         let mut buffer = String::new();
+        let mut utf8 = super::utf8_stream::Utf8StreamDecoder::new();
         let mut spend = StreamSpend::default();
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let bytes = chunk?;
-            buffer.push_str(&String::from_utf8_lossy(&bytes));
+        loop {
+            let chunk = match tokio::time::timeout(self.idle_timeout, stream.next()).await {
+                Ok(Some(chunk)) => chunk?,
+                Ok(None) => break,
+                Err(_) => return Err(self.idle_error()),
+            };
+            buffer.push_str(&utf8.push(&chunk));
             // SSE events are newline-delimited; process complete lines and keep
             // any trailing partial line in the buffer.
             while let Some(idx) = buffer.find('\n') {
@@ -307,6 +336,15 @@ impl AnthropicClient {
                     assembled.push_str(&text);
                     on_delta(text);
                 }
+            }
+        }
+        buffer.push_str(&utf8.finish());
+        let tail = buffer.trim();
+        if !tail.is_empty() {
+            spend.line(model, tail)?;
+            if let Some(text) = extract_text_delta(tail) {
+                assembled.push_str(&text);
+                on_delta(text);
             }
         }
         Ok(assembled)
@@ -375,13 +413,18 @@ impl AnthropicClient {
             .header("anthropic-version", ANTHROPIC_VERSION)
             .header("content-type", "application/json")
             .json(&body);
-        let resp = self.authorize(req, api_key).send().await?;
+        let resp = tokio::time::timeout(self.idle_timeout, self.authorize(req, api_key).send())
+            .await
+            .map_err(|_| self.idle_error())??;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             let body = resp.text().await.unwrap_or_default();
             return Err(ProviderError::Api { provider: "anthropic", status, body });
         }
-        let value: Value = resp.json().await.map_err(ProviderError::Http)?;
+        let value: Value = tokio::time::timeout(self.idle_timeout, resp.json())
+            .await
+            .map_err(|_| self.idle_error())?
+            .map_err(ProviderError::Http)?;
         if let Some(u) = value.get("usage") {
             crate::spend::charge(model, usage_of(u))?;
         }

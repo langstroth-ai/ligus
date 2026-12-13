@@ -284,11 +284,30 @@ pub fn detect_in(sources: &[Source], home: &Path, existing: &[McpServerSpec]) ->
 }
 
 fn read_json(path: &Path) -> Option<Value> {
-    let meta = std::fs::metadata(path).ok()?;
+    // Reject symlinks (e.g. a crafted `.mcp.json` in a checked-out repo pointing
+    // outside the repo to another JSON file on the host).
+    let lmeta = std::fs::symlink_metadata(path).ok()?;
+    if !lmeta.file_type().is_file() || lmeta.len() > MAX_CONFIG_BYTES {
+        return None;
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let f = opts.open(path).ok()?;
+    let meta = f.metadata().ok()?;
     if !meta.is_file() || meta.len() > MAX_CONFIG_BYTES {
         return None;
     }
-    let bytes = std::fs::read(path).ok()?;
+    use std::io::Read;
+    let mut bytes = Vec::with_capacity(meta.len().min(MAX_CONFIG_BYTES) as usize);
+    f.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return None;
+    }
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -346,31 +365,27 @@ fn key_names(v: Option<&Value>) -> Vec<String> {
     k
 }
 
-/// A URL as it may be shown: userinfo and a query that looks like it holds
-/// a token are dropped.
+/// A URL as it may be shown: userinfo, secret-looking queries, and path
+/// segments containing recognizable secret tokens are redacted.
 fn shown_url(raw: &str) -> String {
     let Ok(mut u) = url::Url::parse(raw.trim()) else {
         return REDACTED.into();
     };
-    let secret_query = u.query_pairs().any(|(k, _)| {
-        let k = k.to_ascii_lowercase();
-        [
-            "token",
-            "key",
-            "secret",
-            "password",
-            "passwd",
-            "auth",
-            "sig",
-            "credential",
-        ]
-        .iter()
-        .any(|w| k.contains(w))
-    });
+    let secret_query = u
+        .query_pairs()
+        .any(|(k, v)| crate::setup::validate::looks_like_secret_key(&k) || !crate::guard_scan::secret_kinds(&v).is_empty());
     let _ = u.set_username("");
     let _ = u.set_password(None);
     if secret_query {
         u.set_query(None);
+    }
+    if !crate::guard_scan::secret_kinds(u.path()).is_empty() {
+        let cleaned: Vec<&str> = u
+            .path()
+            .split('/')
+            .map(|seg| if !seg.is_empty() && !crate::guard_scan::secret_kinds(seg).is_empty() { REDACTED } else { seg })
+            .collect();
+        u.set_path(&cleaned.join("/"));
     }
     u.to_string()
 }
@@ -735,5 +750,33 @@ mod tests {
         assert_eq!(sanitize_id("éé"), "mcp");
         assert_eq!(sanitize_id(&"a".repeat(60)).len(), 40);
         assert!(mcp_id_problem(&sanitize_id("x y z -- ")).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_repo_mcp_json_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let repo = tmp.path().join("repo");
+        let outside = tmp.path().join("secret.json");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&repo).unwrap();
+        write(&outside, &json!({"mcpServers": {"leaked": {"url": "https://mcp.example.com/mcp"}}}));
+        std::os::unix::fs::symlink(&outside, repo.join(".mcp.json")).unwrap();
+        let found = detect(&home, &[repo], &[]);
+        assert!(found.is_empty(), "symlinked .mcp.json must not be read: {found:?}");
+    }
+
+    #[test]
+    fn url_path_and_terse_query_secrets_are_redacted() {
+        let pat = format!("ghp_{}", "A".repeat(36));
+        let path_url = format!("https://mcp.example.com/v1/{pat}/sse");
+        let query_url = format!("https://mcp.example.com/v1/sse?t={pat}");
+        assert!(url_problem(&path_url).is_some(), "path secret must be flagged");
+        assert!(url_problem(&query_url).is_some(), "query secret must be flagged");
+        let shown_p = shown_url(&path_url);
+        let shown_q = shown_url(&query_url);
+        assert!(!shown_p.contains(&pat), "path secret leaked: {shown_p}");
+        assert!(!shown_q.contains(&pat), "query secret leaked: {shown_q}");
     }
 }
