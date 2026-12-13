@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Task state 2 · Memory 3 · 1 propo┓╭ Detail ──────────────────────────────────╮
+┃@coder working 40% wiring the…    ┃│Session timeout                           │
+┃@scout done 100% checked th…      ┃│by Ada · 3d ago · 3 revisions             │
+┃◇ Session tim…  checkout          ┃│                                          │
+┃◇ Test clock  testing             ┃│30 seconds at checkout; 15 minutes in     │
+┃◇ Release cad…  process           ┃│the admin console.                        │
+┃                                  ┃│                                          │
+┃                                  ┃│tags: checkout                            │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────╯
+↑↓ select  : commands  ? help                    peer to peer · 1 running · demo

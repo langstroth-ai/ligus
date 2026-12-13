@@ -28,12 +28,11 @@ files a page links.
 ## lt
 
 lt renders its screens from its demo backend through ratatui's test
-backend; the script lives in the ligus-term repository:
+backend. lt is the `crates/ligus-term` crate of this repository; run the
+script from the repository root:
 
 ```bash
-git clone https://github.com/langstroth-ai/ligus-term && cd ligus-term
-git checkout v0.5.0
-scripts/capture-screenshots.sh /tmp/lt-shots   # every view, Pollen light and dark: SVG, PNG, WebP
+crates/ligus-term/scripts/capture-screenshots.sh /tmp/lt-shots   # every view, Pollen light and dark: SVG, PNG, WebP
 cp /tmp/lt-shots/png/lt-chats-light.png /tmp/lt-shots/png/lt-chats-dark.png docs-site/docs/ligus/images/
 ```
 

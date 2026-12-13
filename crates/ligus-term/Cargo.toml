@@ -1,0 +1,55 @@
+[package]
+name = "ligus-term"
+version.workspace = true
+# lt is written in the 2024 edition; the rest of the workspace is on 2021.
+edition = "2024"
+rust-version.workspace = true
+description = "lt: a full Ligus client in the terminal (Ligus is short for ligustica)"
+license.workspace = true
+repository = "https://github.com/langstroth-ai/ligus"
+readme = "README.md"
+keywords = ["ligus", "tui", "terminal", "e2ee", "agents"]
+categories = ["command-line-utilities"]
+default-run = "lt"
+
+[[bin]]
+name = "lt"
+path = "src/main.rs"
+
+[lib]
+name = "ligus_term"
+path = "src/lib.rs"
+
+# Direct dependencies are pinned to releases that were at least 7 days old
+# when chosen (see AGENTS.md, "Dependencies").
+[dependencies]
+anyhow = "1.0.102"
+async-trait = "0.1.89"
+clap = { version = "4.6.7", features = ["derive"] }
+crossterm = { version = "0.29.0", features = ["event-stream"] }
+dirs = "6.0.0"
+futures = "0.3.31"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+serde = { version = "1.0.228", features = ["derive"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "io-std", "net"] }
+toml = "1.1.8"
+unicode-width = "0.2.2"
+uuid = { version = "1.29.1", features = ["v4"] }
+serde_json = "1.0.154"
+zeroize = "1.9.1"
+# The Ligus crates (Ligus is short for ligustica), from this workspace.
+# ligus-runtime comes without its default features (no P2P), as the workspace
+# root declares it.
+ligus-core.workspace = true
+ligus-runtime.workspace = true
+
+# poll(2) on stdin for the terminal's background colour (OSC 11).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.191"
+
+[dev-dependencies]
+insta = "1.48.0"
+tempfile = "3.27.0"
+# The in-process mock relay two test devices sync through.
+ligus-runtime = { workspace = true, features = ["test-relay"] }
+axum = "0.8.9"

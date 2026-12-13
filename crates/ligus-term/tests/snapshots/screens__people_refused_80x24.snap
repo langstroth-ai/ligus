@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[DS]+1 │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ People ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃Jo          owner · founder                                                   ┃
+┃Mike (you)  viewer                                                            ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃         ┏ Jo ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓         ┃
+┃         ┃› r        Change role…  no one grants a role above their…┃         ┃
+┃         ┃──────────────────────────────────────────────────────────┃         ┃
+┃         ┃  I        Create an invite  only an Admin or Owner issue…┃         ┃
+┃         ┃  B        Admit a box…  only an Admin or Owner           ┃         ┃
+┃         ┃  unbound  Approval requests…                             ┃         ┃
+┃         ┃  D        Link to my devices…                            ┃         ┃
+┃         ┃──────────────────────────────────────────────────────────┃         ┃
+┃         ┃  X        Remove from the workspace…  nobody cuts the wo…┃         ┃
+┃         ┃                                                          ┃         ┃
+┃         ┃enter choose · or its key · esc close                     ┃         ┃
+┃         ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛         ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+↑↓ select  enter choose  esc close                                ⇅ relay · demo

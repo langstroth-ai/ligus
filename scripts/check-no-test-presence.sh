@@ -6,7 +6,8 @@
 #   - `test-relay`: the in-process mock relay (`ligus_runtime::test_relay`),
 #     which admits any request, for other clients' integration tests.
 # Tests enable them through dev-dependencies only; resolver 2 keeps dev
-# features out of `cargo build` of a binary.
+# features out of `cargo build` of a binary. The shipped binaries are the
+# desktop app, the ligus CLI and lt (ligus-term).
 #
 # Also checks that each feature still exists and shows up when enabled (so
 # this check can't pass vacuously, e.g. if a feature is renamed).
@@ -16,7 +17,7 @@ cd "$(dirname "$0")/.."
 FEATURES=(test-presence test-relay)
 
 fail=0
-for pkg in ligus-desktop ligus-cli; do
+for pkg in ligus-desktop ligus-cli ligus-term; do
   for flags in "" "--no-default-features" "--all-features"; do
     # --all-features would turn on every feature of the *packages selected*;
     # ligus-runtime's own features stay off unless a normal edge enables them.
@@ -40,6 +41,10 @@ done
 # each feature shows up in the tree when it is turned on.
 if ! cargo tree --locked -p ligus-desktop -e features,normal,dev -i ligus-runtime 2>/dev/null | grep -q '"test-presence"'; then
   echo "check-no-test-presence: the control failed (the test graph no longer shows test-presence; update this script)" >&2
+  fail=1
+fi
+if ! cargo tree --locked -p ligus-term -e features,normal,dev -i ligus-runtime 2>/dev/null | grep -q '"test-relay"'; then
+  echo "check-no-test-presence: the control failed (lt's test graph no longer shows test-relay; update this script)" >&2
   fail=1
 fi
 for feat in "${FEATURES[@]}"; do
