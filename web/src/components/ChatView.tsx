@@ -107,7 +107,7 @@ import { threadedIds } from "@/lib/threads";
 import { addressed, readSendTo, routeMentionFor, writeSendTo } from "@/lib/sendTo";
 import { agentMentionCandidates, detectMention, filterMentions, mentionSelectable, type MentionCandidate } from "@/lib/mentions";
 import { editorStore } from "@/state/editorStore";
-import { applyStreamDelta, handleTerminal } from "@/lib/streams";
+import { applyStreamDelta, retireStream, turnSince, type SentTurn } from "@/lib/streams";
 import { pinToBottom, pinAfterScroll, jumpHint } from "@/lib/autoscroll";
 import { detectSlash } from "@/lib/slash";
 import { parseSetupCommand, setupSlashItems } from "@/lib/setup";
@@ -180,6 +180,9 @@ export function ChatView({
   inputLatest.current = input;
   const [sending, setSending] = useState(false);
   const [optimisticUser, setOptimisticUser] = useState<string | null>(null);
+  // The turn this composer started last (what was sent, by whom, and the
+  // transcript's ids just before): only replies to that message are its own.
+  const sentTurnRef = useRef<SentTurn | null>(null);
   // messageId → accumulated text. A Map (not a single slot) because workflow
   // fan-out streams several assistant messages into the chat concurrently.
   const [streams, setStreams] = useState<Map<string, string>>(new Map());
@@ -376,6 +379,8 @@ export function ChatView({
         // false, so this is cheap even at token rate).
         lastActivityRef.current = Date.now();
         setStalled(false);
+        // A stopped or finished stream's late delta must not bring it back.
+        if (retiredIdsRef.current.has(e.messageId)) return;
         setStreams((prev) => applyStreamDelta(prev, e.messageId, e.text));
       } else {
         // completed/error: retire only this message's live stream; others may
@@ -397,8 +402,16 @@ export function ChatView({
         // a sibling turn's state, retires this message's live stream, and reports
         // whether the LAST one is gone (→ clear sending/optimistic). Zero-delta
         // completions still clear when they're the only in-flight turn.
+        // A duplicate terminal is a no-op, so it can't collapse a sibling
+        // turn's state. Whether the turn is over is decided from the
+        // transcript (the settle effect below), never from "no stream left":
+        // between the hops of a cascade no stream is live either.
         if (retiredIdsRef.current.has(mid)) return;
+        retiredIdsRef.current.add(mid);
+        const sid = e.sessionId;
         const retire = () => {
+          // Switched chats meanwhile: the new chat's state isn't this one's.
+          if (sessionRef.current !== sid) return;
           // Drop the ephemeral activity strip — the persisted turn (final prose)
           // now stands in the transcript.
           setActivity((prev) => {
@@ -407,18 +420,11 @@ export function ChatView({
             n.delete(mid);
             return n;
           });
-          setStreams((prev) => {
-            const t = handleTerminal(prev, retiredIdsRef.current, mid);
-            retiredIdsRef.current = t.retired;
-            if (t.cleared) {
-              setSending(false);
-              setOptimisticUser(null);
-            }
-            return t.streams;
-          });
+          setStreams((prev) => (prev.has(mid) ? retireStream(prev, mid) : prev));
+          setTerminals((n) => n + 1);
         };
         void qc
-          .invalidateQueries({ queryKey: ["chat", sessionRef.current] })
+          .invalidateQueries({ queryKey: ["chat", sid] })
           .finally(() => {
             void qc.invalidateQueries({ queryKey: ["chats"] });
             retire();
@@ -439,6 +445,7 @@ export function ChatView({
       if (e.sessionId !== sessionRef.current) return;
       lastActivityRef.current = Date.now();
       setStalled(false);
+      if (retiredIdsRef.current.has(e.messageId)) return;
       setActivity((prev) => {
         const next = new Map(prev);
         const cur = next.get(e.messageId) ?? { calls: [], results: [], thinking: false };
@@ -476,6 +483,8 @@ export function ChatView({
     setStalled(false);
     setQueued(null);
     retiredIdsRef.current = new Set();
+    sentTurnRef.current = null;
+    setTerminals(0);
     setOptimisticUser(null);
     setSending(false);
     setInput("");
@@ -759,11 +768,16 @@ export function ChatView({
     // "Generation failed" message keeps shouting over the new (often successful)
     // regenerated turn as it streams in.
     setStreamError(null);
+    // Busy while it runs (dots, Stop, and a new message queues), like a send.
+    sentTurnRef.current = null;
+    setSending(true);
+    lastActivityRef.current = Date.now();
     try {
       await regenerate(sessionId);
     } catch (e) {
       toast.error(`Couldn't regenerate: ${errMsg(e)}`);
     } finally {
+      if (sessionRef.current === sessionId) setSending(false);
       qc.invalidateQueries({ queryKey: ["chat", sessionId] });
     }
   }, [sessionId, qc]);
@@ -879,14 +893,22 @@ export function ChatView({
     // message and then runs the whole turn, so it can fail long after the
     // message went out (an agent's turn failing after its questions).
     const before = new Set((qc.getQueryData<ChatSessionDto | null>(["chat", sessionId])?.messages ?? []).map((m) => m.id));
+    sentTurnRef.current = { body, author: selfName, before };
+    setTerminals(0);
     sendInFlightRef.current += 1;
+    setSendsInFlight((n) => n + 1);
     try {
       await sendMessage(sessionId, body, runHere || undefined);
       sendInFlightRef.current -= 1;
+      setSendsInFlight((n) => Math.max(0, n - 1));
     } catch (e) {
       sendInFlightRef.current -= 1;
-      setSending(false);
-      setOptimisticUser(null);
+      setSendsInFlight((n) => Math.max(0, n - 1));
+      // Only the chat it was sent in: you may have moved on and sent there.
+      if (sessionRef.current === sessionId) {
+        setSending(false);
+        setOptimisticUser(null);
+      }
       // Posted, and its turn failed: the transcript shows the failure on the
       // reply. The message is sent; never put it back in the composer.
       const posted = await wasPosted(sessionId, body, before);
@@ -1015,15 +1037,43 @@ export function ChatView({
     } catch (e) {
       toast.error(`Couldn't stop: ${errMsg(e)}`);
     } finally {
+      // Retire what was live, so the stopped turn's late delta or terminal
+      // can't touch the next turn's state.
+      for (const id of [...streams.keys(), ...activity.keys()]) retiredIdsRef.current.add(id);
       setStreams(new Map());
       setActivity(new Map());
       setSending(false);
       setOptimisticUser(null);
+      // A queued follow-up goes back in the composer rather than out.
+      takeBackQueued();
       qc.invalidateQueries({ queryKey: ["chat", sessionId] });
     }
   }
-  // A turn is in flight whenever we're sending or a stream is live.
-  const busy = sending || streams.size > 0 || activity.size > 0;
+  function takeBackQueued() {
+    if (queued == null) return;
+    const q = queued;
+    setQueued(null);
+    setInput((cur) => (cur.trim() ? cur : q));
+  }
+  const messages: ChatMessageDto[] = chat.data?.messages ?? [];
+  // Where this composer's own turn stands (`turnSince`): only replies to the
+  // message it sent count.
+  const turn = turnSince(messages, sentTurnRef.current);
+  // Live streams on this device that answer someone else's message (a
+  // teammate's turn that runs here): shown, but not this composer's turn,
+  // so they neither block the composer nor name "who is thinking".
+  const othersLive = useMemo(() => {
+    const byId = new Map(messages.map((m) => [m.id, m]));
+    const ids = new Set<string>();
+    for (const id of [...streams.keys(), ...activity.keys()]) {
+      const to = byId.get(id)?.replyToId;
+      if (to && to !== turn.echoId) ids.add(id);
+    }
+    return ids;
+  }, [messages, streams, activity, turn.echoId]);
+  const ownLive = new Set([...streams.keys(), ...activity.keys()].filter((id) => !othersLive.has(id))).size;
+  // A turn is in flight whenever we're sending or a stream of ours is live.
+  const busy = sending || ownLive > 0;
   // Tell the sidebar (it can't see this view's send-to-first-delta gap).
   useEffect(() => {
     liveTurns.setSending(sessionId, busy);
@@ -1060,6 +1110,10 @@ export function ChatView({
   // Sends whose `send_message` call hasn't returned yet (it returns at once
   // when the turn is another host's, and after the turn when it runs here).
   const sendInFlightRef = useRef(0);
+  // The same count as state, so effects that wait for it to reach 0 re-run.
+  const [sendsInFlight, setSendsInFlight] = useState(0);
+  // Terminal stream events seen since the last send (a local turn ended).
+  const [terminals, setTerminals] = useState(0);
 
   // Stall watchdog: while a turn is in flight, once ~40s pass with no delta,
   // reconcile against the authoritative transcript. If a reply was actually
@@ -1097,44 +1151,49 @@ export function ChatView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [busy, queued]);
 
-  const messages: ChatMessageDto[] = chat.data?.messages ?? [];
   // Fan-out workers' replies live in their coordinator's thread (a strip
   // under its message), not in the main transcript.
   const threaded = useMemo(() => threadedIds(messages), [messages]);
   const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   // Feed the stall watchdog's refs from the authoritative transcript.
-  streamsSizeRef.current = streams.size;
-  anyStreamingRef.current = messages.some((m) => m.isStreaming);
-  {
-    const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
-    replyDeliveredRef.current = messages
-      .slice(lastUserIdx + 1)
-      .some((m) => (m.role === "assistant" || m.role === "agent") && !m.isStreaming);
-  }
-  // A reply from another host (an agent on a box, a teammate's device) has no
-  // local stream to retire: clear "is thinking" as soon as it lands, rather
-  // than when the stall watchdog notices it ~40 s later.
-  const remoteReplyLanded =
-    sending && !optimisticUser && streams.size === 0 && activity.size === 0 && !anyStreamingRef.current && replyDeliveredRef.current;
+  streamsSizeRef.current = ownLive;
+  anyStreamingRef.current = turn.streaming;
+  replyDeliveredRef.current = turn.replyDelivered;
+  // The turn is over once send_message has returned (a local turn returns
+  // after its whole cascade; one deferred to another host returns at once),
+  // nothing of ours is live, and its reply has landed or a local stream
+  // ended. A reply from another host has no local stream to retire, so this
+  // is also what clears "is thinking" for it.
+  const settled =
+    sending && sendsInFlight === 0 && ownLive === 0 && !turn.streaming && (turn.replyDelivered || (terminals > 0 && turn.echoId != null));
   useEffect(() => {
-    if (remoteReplyLanded && sendInFlightRef.current === 0) {
+    if (settled) {
       setSending(false);
       setOptimisticUser(null);
       setStalled(false);
     }
-  }, [remoteReplyLanded]);
+  }, [settled]);
+  // A turn running on another host makes progress here only through sync:
+  // count a change in its replies as activity, so a healthy remote turn
+  // doesn't read as stalled.
+  const remoteProgress = messages
+    .filter((m) => turn.echoId != null && m.replyToId === turn.echoId)
+    .map((m) => `${m.id}:${m.body.length}:${m.isStreaming ? 1 : 0}`)
+    .join("|");
+  useEffect(() => {
+    if (!remoteProgress) return;
+    lastActivityRef.current = Date.now();
+    setStalled(false);
+  }, [remoteProgress]);
   // Retire the optimistic echo the moment the persisted user message lands in
   // the transcript — don't wait for the agent's stream to retire. Waiting made
   // the sent message double-render (persisted copy + optimistic bubble) for the
   // whole turn, and never de-dupe at all when the turn stalled (agent stuck on
-  // "thinking"). The just-sent message is the newest, so match on the tail.
+  // "thinking"). Matched among the messages that arrived since the send, not
+  // on the tail: an older reply still streaming is drawn after it.
   useEffect(() => {
-    if (!optimisticUser) return;
-    const last = messages[messages.length - 1];
-    if (last && last.role === "user" && last.body === optimisticUser) {
-      setOptimisticUser(null);
-    }
-  }, [messages, optimisticUser]);
+    if (optimisticUser && turn.echoId != null) setOptimisticUser(null);
+  }, [turn.echoId, optimisticUser]);
   // Attribution is PER MESSAGE: each turn is stamped with the runtime that
   // produced it (m.runtimeId), so we resolve provenance from the message, not
   // from the chat's currently-selected runtime — otherwise switching the runtime
@@ -1203,7 +1262,9 @@ export function ChatView({
     const hit = m && m !== "primary" && m !== PRIMARY_HANDLE ? mentionCands.find((c) => c.handle.toLowerCase() === m) : undefined;
     return hit && hit.handle !== "all" ? { name: hit.handle, handle: hit.handle } : { name: PRIMARY_NAME, handle: PRIMARY_HANDLE };
   }
-  const liveResponder = busy ? [...messages].reverse().find((m) => m.isStreaming && m.role !== "user")?.responderName : undefined;
+  // Who answers this composer's turn: its own streaming reply, never just
+  // any reply still streaming (an old one stuck, or a teammate's).
+  const liveResponder = busy ? turn.responder ?? undefined : undefined;
   const inFlight = liveResponder ? { name: liveResponder, handle: liveResponder } : busy ? sentTo : null;
   const streamAuthor = inFlight?.name ?? (routeHandle !== "primary" ? routeHandle : PRIMARY_NAME);
   const streamHandle = inFlight?.handle ?? (routeHandle !== "primary" ? routeHandle : PRIMARY_HANDLE);
@@ -1450,7 +1511,7 @@ export function ChatView({
                   }}
                   />
                   {m.role === "user" && m.route && <TurnRouteRow sessionId={sessionId} messageId={m.id} route={m.route} />}
-                  {(m.role === "assistant" || m.role === "agent") && <ReplyOutcomeLine outcome={m.outcome} />}
+                  {(m.role === "assistant" || m.role === "agent") && <ReplyOutcomeLine outcome={m.outcome} interrupted={m.interrupted} />}
                   {routedIds.has(m.id) && (
                     <div role="note" className="py-0.5 pl-11 text-xs text-ink-soft" data-testid="routed-reply">
                       Picked automatically · you didn't name anyone
@@ -1469,12 +1530,15 @@ export function ChatView({
           {optimisticUser && <Bubble role="user" author={selfName} body={optimisticUser} avatarUrl={selfAvatarUrl} />}
           {[...new Set([...streams.keys(), ...activity.keys()])].filter((id) => !threaded.has(id)).map((id) => {
             const act = activity.get(id);
+            // Each live reply under its own agent's name once the transcript
+            // knows it (fan-out stages, a teammate's turn running here).
+            const known = messageById.get(id);
             return (
               <Bubble
                 key={id}
                 role="assistant"
-                author={streamAuthor}
-                handle={streamHandle}
+                author={known?.author ?? streamAuthor}
+                handle={known?.author ?? streamHandle}
                 body={streams.get(id) ?? ""}
                 via={liveProvenance.via}
                 model={liveProvenance.model}
@@ -1512,7 +1576,7 @@ export function ChatView({
               .flatMap(([, list]) => list.filter((a) => a.live))
               .map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />);
           })()}
-          {sending && streams.size === 0 && activity.size === 0 && !stalled && !waitingOnPerson && <TypingDots label={`${streamAuthor} is thinking`} />}
+          {sending && ownLive === 0 && !turn.streaming && !stalled && !waitingOnPerson && <TypingDots label={`${streamAuthor} is thinking`} />}
           {busy && stalled && !waitingOnPerson && (
             <div className="tt-note" role="status">
               <span aria-hidden className="shrink-0" style={{ flex: "0 0 auto" }}>
@@ -1539,9 +1603,13 @@ export function ChatView({
                     void resetChatDispatch(sessionId)
                       .then(() => {
                         setStreams(new Map());
+                        for (const id of [...streams.keys(), ...activity.keys()]) retiredIdsRef.current.add(id);
                         setActivity(new Map());
                         setSending(false);
+                        setOptimisticUser(null);
                         setStalled(false);
+                        takeBackQueued();
+                        liveTurns.stopped(sessionId);
                         toast.success("Chat reset — you can send again.");
                       })
                       .catch((e) => toast.error(`Couldn't reset: ${errMsg(e)}`));

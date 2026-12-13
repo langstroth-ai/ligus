@@ -836,7 +836,7 @@ async fn auto_pickup(app: &AppHandle, state: &State<'_, AppState>) {
     };
     let Some(row) = board(&view, flow::now_ms(), true)
         .into_iter()
-        .find(|r| r.item.claimed_by.is_empty() && r.suggested.as_deref().is_some_and(runs_here) && !busy_chats.contains(&r.item.session_id))
+        .find(|r| r.item.claimed_by.is_empty() && r.suggested.as_deref().is_some_and(runs_here) && !busy_chats.contains_key(&r.item.session_id))
     else {
         return;
     };

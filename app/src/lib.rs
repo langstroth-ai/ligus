@@ -186,7 +186,7 @@ struct AppState {
     settings: Arc<Mutex<LiveSettings>>,
     /// Sessions with an in-flight owner response — guards `maybe_respond`
     /// against double-dispatching the same incoming message.
-    responding: Mutex<std::collections::HashSet<Uuid>>,
+    responding: Mutex<std::collections::HashMap<Uuid, u64>>,
     /// Message ids we've already raised a local "you were mentioned"
     /// notification for, so syncs don't re-notify. Bounded to the most recent
     /// `NOTIFIED_CAP` ids so a long-running session doesn't leak memory.
@@ -2643,6 +2643,8 @@ fn message_dto(m: &ChatMessage, agents: &[WorkspaceAgent], viewer: Viewer) -> Ch
         route: None,
         thread_of: None,
         fan_out: None,
+        reply_to_id: m.reply_to_message_id.map(|r| r.to_string()),
+        interrupted: false,
     }
 }
 
@@ -2687,6 +2689,14 @@ fn message_dto_in(s: &ChatSession, m: &ChatMessage, viewer: Viewer, me: &str) ->
     dto.fan_out = fan_out_dto(s, m.id);
     // A failed reply reads as its plain sentence (the footer says Failed).
     dto.body = ligus_runtime::turn_route::shown_body(m);
+    // A reply whose writer went silent past the whole-turn limit isn't live:
+    // shown canceled and interrupted, with no event written for it (it may
+    // be another account's, which this device never completes).
+    if stream_went_silent(m, ligus_core::Timestamp::now(), whole_turn_limit()) {
+        dto.is_streaming = false;
+        dto.interrupted = true;
+        dto.outcome = Some(ligus_proto::ReplyOutcomeDto { status: "canceled".into(), ..Default::default() });
+    }
     // Shown at when it was posted, never before the message it answers (E1).
     dto.created_at = rfc3339(s.display_at(m));
     if let Some(r) = ligus_runtime::parse_mentions(&m.body, s).you.then(|| ligus_runtime::requester_of(s, m)).flatten() {
@@ -8720,7 +8730,7 @@ fn owns_responder(local_actor_id: &str, responder: &Responder) -> bool {
 #[allow(unused_imports)]
 use ligus_runtime::turn_dispatch::{
     deferred_turn_unanswered, dispatch_target, host_binding, human_member_count, runs_here_linked, synced_user_triggers,
-    turn_runs_here, turn_still_open, user_turn_answered, DispatchTarget, HostBinding, DEFERRED_CLAIM_TIMEOUT,
+    turn_runs_here, turn_still_open_for, user_turn_answered, DispatchTarget, HostBinding, DEFERRED_CLAIM_TIMEOUT,
 };
 
 /// Whether the host `host_id` beat recently on the relay's presence channel
@@ -8766,6 +8776,19 @@ fn provider_needs_key(provider: ModelProviderKind) -> bool {
 /// linked, which is today's behavior.
 fn device_links_of(svc: &ChatService, workspace_id: Uuid) -> ligus_core::DeviceLinks {
     svc.device_links(workspace_id).unwrap_or_default()
+}
+
+/// Who a turn answering `trigger` runs for, as a chat's Stop compares it
+/// (`TurnStops::stop_requested_by`): the nearest person behind the trigger.
+/// `None` (unattributed, any Stop reaches it) when no person is traced.
+fn turn_requester(svc: &ChatService, workspace_id: Uuid, session_id: Uuid, trigger: Option<Uuid>) -> Option<String> {
+    let links = device_links_of(svc, workspace_id);
+    svc.people_behind(workspace_id, session_id, trigger?, &links).ok().flatten().and_then(|p| p.into_iter().next())
+}
+
+/// This device's person in `workspace_id`, as [`turn_requester`] names people.
+fn local_person(svc: &ChatService, workspace_id: Uuid) -> String {
+    device_links_of(svc, workspace_id).person(&svc.author().id).to_string()
 }
 
 
@@ -9835,6 +9858,42 @@ async fn run_turn(
 /// such as the next user message of the same sync batch, addressed to someone
 /// else), and the reply is stamped as answering it. `None` → the whole
 /// transcript, answering its last message.
+/// The hard whole-turn backstop: the stream's own timeout
+/// (`LIGUS_TURN_TIMEOUT_SECS`) plus a margin for setup and teardown. No turn
+/// streams longer than this, so a reply silent for longer is dead.
+fn whole_turn_limit() -> std::time::Duration {
+    ligus_runtime::turn_engine::turn_timeout().saturating_add(std::time::Duration::from_secs(300))
+}
+
+/// A streaming reply whose writer has been silent past the whole-turn
+/// limit: its turn is gone (another account's crashed device, which this
+/// device never sweeps), so it isn't shown as live.
+fn stream_went_silent(m: &ChatMessage, now: ligus_core::Timestamp, limit: std::time::Duration) -> bool {
+    let silent = now.inner().unix_timestamp() - m.last_event_at().inner().unix_timestamp();
+    m.is_streaming && silent > i64::try_from(limit.as_secs()).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod stream_went_silent_tests {
+    use super::*;
+
+    #[test]
+    fn a_stream_silent_past_the_turn_limit_is_not_live() {
+        let mut m = ChatMessage::new(MessageRole::Agent, "coder", "half");
+        m.is_streaming = true;
+        m.created_at = ligus_core::Timestamp::from_unix_seconds(1_800_000_000);
+        let limit = std::time::Duration::from_secs(3900);
+        let at = |s: i64| ligus_core::Timestamp::from_unix_seconds(1_800_000_000 + s);
+        assert!(!stream_went_silent(&m, at(3900), limit), "still within the limit");
+        assert!(stream_went_silent(&m, at(3901), limit));
+        // A chunk restarts the clock.
+        m.last_chunk_at = Some(at(3000));
+        assert!(!stream_went_silent(&m, at(3901), limit));
+        m.is_streaming = false;
+        assert!(!stream_went_silent(&m, at(99_999), limit), "a finished reply is not a stream");
+    }
+}
+
 async fn run_turn_answering(
     app: &AppHandle,
     state: &State<'_, AppState>,
@@ -9855,14 +9914,7 @@ async fn run_turn_answering(
     // kill_on_drop reaps any CLI subprocess) and the guard frees. It's a true
     // backstop — a margin above the stream's own timeout, so it never pre-empts
     // the finer-grained, better-messaged stream timeout on a legitimately long turn.
-    let hard = std::time::Duration::from_secs(
-        ligus_core::names::var("LIGUS_TURN_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|&s| s > 0)
-            .unwrap_or(3600)
-            .saturating_add(300),
-    );
+    let hard = whole_turn_limit();
     let run = async {
         let mut session = {
             let svc = state.service.lock().unwrap();
@@ -9977,8 +10029,17 @@ async fn run_prepared_turn_inner(
         Err(reason) => {
             let note = format!("{} did not run: {reason}", responder.author);
             let mut svc = state.service.lock().unwrap();
-            if let Ok(mid) = svc.begin_assistant_message(session_id, workspace_id, &responder.author, &responder.runtime_id, responder.agent_id, reply_to) {
+            let failed = svc.begin_assistant_message(session_id, workspace_id, &responder.author, &responder.runtime_id, responder.agent_id, reply_to).ok();
+            if let Some(mid) = failed {
                 let _ = svc.complete_assistant_message_as(session_id, workspace_id, mid, &note, ligus_core::outcome::ReplyStatus::Failed);
+            }
+            drop(svc);
+            // The UI hears the turn end, like any engine failure.
+            if let Some(mid) = failed {
+                let _ = app.emit(
+                    ligus_proto::ChatStreamEvent::EVENT,
+                    ligus_proto::ChatStreamEvent { session_id: session_id.to_string(), message_id: mid.to_string(), phase: "error".into(), text: note.clone() },
+                );
             }
             return Err(note);
         }
@@ -10116,8 +10177,10 @@ async fn run_prepared_turn_inner(
     sandbox_policy.denials = child_policy.denials.clone();
     // Honor the Stop button on every dispatch path (send_message,
     // maybe_respond, workflow stages): the engine races the stop signal.
-    // This turn's own signal, registered while it runs.
-    let stop_guard = state.turn_stops.register(session_id);
+    // This turn's own signal, registered while it runs, for the person
+    // behind it (a chat's Stop on this device leaves a teammate's turn be).
+    let requester = turn_requester(&state.service.lock().unwrap(), workspace_id, session_id, reply_to);
+    let stop_guard = state.turn_stops.register_as(session_id, requester);
     let stop = stop_guard.signal();
     let host = crate::turn_host::DesktopHost {
         app,
@@ -10425,10 +10488,22 @@ pub(crate) async fn off_main<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&
 /// discarded; the chat is free to accept a new message immediately. No-op if
 /// nothing is generating.
 #[tauri::command]
-fn stop_turn(state: State<AppState>, session_id: String, message_id: Option<String>) -> Result<(), String> {
+async fn stop_turn(ligus_app: tauri::AppHandle, session_id: String, message_id: Option<String>) -> Result<(), String> {
+    // Off the main thread: finding this device's person takes the service lock.
+    crate::off_main(ligus_app, move |ligus_app| stop_turn_sync(tauri::Manager::state::<AppState>(ligus_app), session_id, message_id)).await
+}
+
+pub(crate) fn stop_turn_sync(state: State<AppState>, session_id: String, message_id: Option<String>) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
     let mid = message_id.as_deref().map(Uuid::parse_str).transpose().map_err(map_err)?;
-    state.turn_stops.stop(sid, mid);
+    // Without a message: only the turns this device's person started, never
+    // a teammate's turn that runs here.
+    let me = {
+        let svc = state.service.lock().unwrap();
+        let ws = svc.load_resolving(sid).ok().flatten().map_or_else(|| state.active_workspace_id(), |c| c.workspace_id);
+        local_person(&svc, ws)
+    };
+    state.turn_stops.stop_requested_by(sid, mid, &me);
     Ok(())
 }
 
@@ -10446,7 +10521,8 @@ async fn reset_chat_dispatch(ligus_app: tauri::AppHandle, session_id: String) ->
 
 pub(crate) fn reset_chat_dispatch_sync(state: State<AppState>, session_id: String) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
-    // 1. Abort any turn still running for this chat.
+    // 1. Abort any turn still running for this chat (whoever started it: a
+    //    wedged teammate's turn holds the slot too).
     state.turn_stops.stop(sid, None);
     // 2. Free the per-chat busy slot — the wedge itself: a stuck turn left this set,
     //    so every later message was rejected as "already responding".
@@ -10454,7 +10530,7 @@ pub(crate) fn reset_chat_dispatch_sync(state: State<AppState>, session_id: Strin
     // 3. Complete any dangling streaming placeholder so the UI drops the perpetual
     //    "generating" bubble (idempotent; only touches our own-device streams).
     if let Ok(mut svc) = state.service.lock() {
-        let _ = svc.clear_stale_streaming();
+        let _ = svc.clear_stale_streaming_in(sid);
     }
     Ok(())
 }
@@ -10570,7 +10646,11 @@ fn arm_dispatch_watch(
 ) {
     let app = app.clone();
     // Registered before the wait, so the chat's Stop reaches it.
-    let guard = app.state::<AppState>().turn_stops.register(session_id);
+    let guard = {
+        let state = app.state::<AppState>();
+        let requester = turn_requester(&state.service.lock().unwrap(), workspace_id, session_id, Some(trigger_id));
+        state.turn_stops.register_as(session_id, requester)
+    };
     tauri::async_runtime::spawn(async move {
         // Stop cancels a pending fallback: the user asked for silence, not for a
         // late answer.
@@ -10611,7 +10691,9 @@ async fn run_dispatch_watch(
         let Some(session) = svc.load_in(workspace_id, session_id).map_err(map_err)? else {
             return Ok(());
         };
-        if !turn_still_open(&session, trigger_id) {
+        // Only this agent's answer closes its turn: another agent
+        // answering the same message doesn't.
+        if !turn_still_open_for(&session, trigger_id, agent) {
             return Ok(());
         }
         let Some(trigger) = session.messages.iter().find(|m| m.id == trigger_id) else {
@@ -10695,7 +10777,12 @@ async fn send_message(
     let local_actor_id = state.local_actor_id();
     // The cascade's stop signal: the chat's Stop button fires it (with each
     // turn's own), breaking the cascade loop below.
-    let cascade = state.turn_stops.register(sid);
+    let me = {
+        let svc = state.service.lock().unwrap();
+        let ws = svc.load_resolving(sid).ok().flatten().map_or_else(|| state.active_workspace_id(), |c| c.workspace_id);
+        local_person(&svc, ws)
+    };
+    let cascade = state.turn_stops.register_as(sid, Some(me));
     let stop = cascade.signal();
 
     // Record the user turn, then decide who (if anyone) answers it.
@@ -10902,15 +10989,7 @@ async fn send_message(
         // Cascade to the one agent the reply hands off to, if it's new
         // (agent→agent only; a reply never re-summons the primary). Same rule
         // as every host's queue (`cascade_target`), so one responder runs.
-        next_target = reloaded
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role != MessageRole::System && !m.superseded)
-            .and_then(|m| ligus_runtime::cascade_target(&reloaded, m))
-            .map(|a| a.id)
-            .filter(|id| !visited.contains(id))
-            .map(DispatchTarget::Agent);
+        next_target = cascade_next(&reloaded, reply_id, &visited).map(DispatchTarget::Agent);
     }
 
     // Auto-title a still-unnamed chat from its opening exchange, using the
@@ -10954,6 +11033,37 @@ async fn send_message(
     Ok(())
 }
 
+/// The agent this turn's own reply `reply_id` hands the cascade to, if it
+/// hasn't answered yet in this cascade: judged on that reply, never on
+/// whatever message synced in last (a teammate's message mid-turn neither
+/// breaks nor redirects the hand-off).
+fn cascade_next(session: &ChatSession, reply_id: Uuid, visited: &[Uuid]) -> Option<Uuid> {
+    let reply = session.messages.iter().find(|m| m.id == reply_id)?;
+    ligus_runtime::cascade_target(session, reply).map(|a| a.id).filter(|id| !visited.contains(id))
+}
+
+#[cfg(test)]
+mod cascade_next_tests {
+    use super::*;
+
+    /// A teammate's message that syncs in after the reply doesn't change
+    /// which agent the reply hands off to.
+    #[test]
+    fn the_cascade_follows_this_turns_reply() {
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let coder = WorkspaceAgent::new("coder", "rt");
+        let reviewer = WorkspaceAgent::new("reviewer", "rt");
+        let (coder_id, reviewer_id) = (coder.id, reviewer.id);
+        s.workspace_agents = vec![coder, reviewer];
+        let reply = ChatMessage::new(MessageRole::Agent, "coder", "Done; @reviewer please check it.");
+        let teammate = ChatMessage::new(MessageRole::User, "Sam", "unrelated, @coder later");
+        let reply_id = reply.id;
+        s.messages = vec![reply, teammate];
+        assert_eq!(cascade_next(&s, reply_id, &[coder_id]), Some(reviewer_id));
+        assert_eq!(cascade_next(&s, reply_id, &[coder_id, reviewer_id]), None, "already answered in this cascade");
+    }
+}
+
 /// Whether this device may take `agent`'s turn in `session` this once, in
 /// place of its pinned host ("Run here this time"): only for the case the
 /// composer offers it (the chat has a repo, and the agent's host says it
@@ -10981,6 +11091,37 @@ fn run_here_once(state: &AppState, session: &ChatSession, agent: Option<&Workspa
     Ok(())
 }
 
+/// The reply Regenerate replaces, and the message it answered: the last
+/// finished reply as the transcript draws it (where each finished), the one
+/// the chat's Regenerate sits on. Never a reply still streaming (the
+/// transcript puts those last) or one another device's answer superseded.
+fn regenerate_target(session: &ChatSession) -> Option<(Uuid, Option<Uuid>)> {
+    session
+        .transcript()
+        .into_iter()
+        .rev()
+        .find(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded && !m.is_streaming)
+        .map(|m| (m.id, m.reply_to_message_id))
+}
+
+#[cfg(test)]
+mod regenerate_target_tests {
+    use super::*;
+
+    #[test]
+    fn regenerate_skips_a_streaming_reply() {
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let ask = ChatMessage::new(MessageRole::User, "Alex", "hi");
+        let mut done = ChatMessage::new(MessageRole::Assistant, "Ligus", "hello");
+        done.reply_to_message_id = Some(ask.id);
+        let mut live = ChatMessage::new(MessageRole::Agent, "coder", "");
+        live.is_streaming = true;
+        let (ask_id, done_id) = (ask.id, done.id);
+        s.messages = vec![ask, done, live];
+        assert_eq!(regenerate_target(&s), Some((done_id, Some(ask_id))));
+    }
+}
+
 /// Replace the last assistant/agent turn with a fresh generation: drop it, then
 /// re-run the responder over the preceding context.
 #[tauri::command]
@@ -11000,15 +11141,7 @@ async fn regenerate(
     // different workspace is active would otherwise mis-scope its events (matches
     // `send_message`, which uses `session.workspace_id`).
     let workspace_id = session.workspace_id;
-    // The last reply as the transcript draws it (where each finished), the
-    // one the chat's Regenerate sits on.
-    let (last_id, answered) = session
-        .transcript()
-        .into_iter()
-        .rev()
-        .find(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded)
-        .map(|m| (m.id, m.reply_to_message_id))
-        .ok_or("nothing to regenerate yet")?;
+    let (last_id, answered) = regenerate_target(&session).ok_or("nothing to regenerate yet")?;
     let responder = responder_for(&state, &session, None);
     {
         let mut svc = state.service.lock().unwrap();
@@ -11114,6 +11247,12 @@ fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>) -> Result<O
                 }
                 owns.then_some((session.workspace_id, responder, m.id))
             }
+            // A message to no one (a teammate's remark) after an agent's
+            // hand-off leaves the hand-off open: the agent reply's, below.
+            None if trigger.is_none() => ligus_runtime::open_cascade(&session).and_then(|(reply, a)| {
+                let responder = responder_for(state, &session, Some(a));
+                runs_here(&responder).then_some((session.workspace_id, responder, reply.id))
+            }),
             None => None,
         },
         // #4: the trailing message is an agent reply that may @mention an
@@ -13914,7 +14053,7 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
         managed_mcp: Mutex::new(managed_mcp),
         db_path,
         settings,
-        responding: Mutex::new(std::collections::HashSet::new()),
+        responding: Mutex::new(std::collections::HashMap::new()),
         notified: Mutex::new(BoundedIdSet::default()),
         run_wakers: Mutex::new(HashMap::new()),
         gate_runs: Mutex::new(HashMap::new()),

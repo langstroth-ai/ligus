@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applyStreamDelta, retireStream, handleTerminal } from "./streams";
+import { applyStreamDelta, retireStream, handleTerminal, turnSince } from "./streams";
 
 describe("stream accumulation", () => {
   it("accumulates interleaved deltas per message id independently", () => {
@@ -69,5 +69,60 @@ describe("terminal handling (the 'thinking' lifecycle contract — P2-10/P2-11)"
     handleTerminal(streams, retired, "a");
     expect(streams.has("a")).toBe(true);
     expect(retired.size).toBe(0);
+  });
+});
+
+describe("turnSince", () => {
+  type M = { id: string; role: string; body: string; isStreaming: boolean; author?: string; replyToId?: string | null };
+  const msg = (id: string, role: string, body: string, extra: Partial<M> = {}): M => ({ id, role, body, isStreaming: false, ...extra });
+  // An older reply left streaming is drawn last, after the new message.
+  const stale = msg("old-reply", "assistant", "", { isStreaming: true, replyToId: "u-old" });
+  const before = new Set(["u0", "old-reply"]);
+  const sent = (body: string, b: ReadonlySet<string> = before) => ({ body, author: "Ana", before: b });
+
+  it("is idle with no turn of ours", () => {
+    expect(turnSince([stale], null)).toEqual({ echoId: null, streaming: false, replyDelivered: false, responder: null });
+  });
+
+  it("finds the echo even when a stale streaming reply is drawn after it", () => {
+    const t = turnSince([msg("u0", "user", "earlier"), msg("u1", "user", "find the version ", { author: "Ana", replyToId: null }), stale], sent("find the version"));
+    expect(t.echoId).toBe("u1");
+    expect(t.streaming).toBe(false);
+    expect(t.replyDelivered).toBe(false);
+  });
+
+  it("counts only replies to the sent message", () => {
+    const ms = [
+      msg("u1", "user", "q", { author: "Ana", replyToId: null }),
+      msg("u2", "user", "other", { author: "Ben", replyToId: null }),
+      msg("r2", "assistant", "for Ben", { author: "scout", replyToId: "u2" }),
+      msg("r1", "assistant", "partial", { author: "lab", isStreaming: true, replyToId: "u1" }),
+      stale,
+    ];
+    expect(turnSince(ms, sent("q"))).toEqual({ echoId: "u1", streaming: true, replyDelivered: false, responder: "lab" });
+  });
+
+  it("a note that ends the turn counts as delivered", () => {
+    const ms = [msg("u1", "user", "q", { replyToId: null }), msg("n1", "system", "@lab did not run", { replyToId: "u1" })];
+    expect(turnSince(ms, sent("q")).replyDelivered).toBe(true);
+  });
+
+  it("a reply that was already there before the send is not this turn's", () => {
+    // The cache behind `before` can lag: an old reply that lands late still
+    // doesn't answer the new message.
+    const ms = [msg("u0", "user", "q", { replyToId: null }), msg("r0", "assistant", "old", { replyToId: "u0" }), msg("u1", "user", "q", { replyToId: null })];
+    const t = turnSince(ms, sent("q", new Set(["u0"])));
+    expect(t.echoId).toBe("u1");
+    expect(t.replyDelivered).toBe(false);
+  });
+
+  it("a teammate's message with the same text is not the echo", () => {
+    const t = turnSince([msg("u9", "user", "thanks", { author: "Ben", replyToId: null })], { body: "thanks", author: "Ana", before: new Set() });
+    expect(t.echoId).toBe(null);
+  });
+
+  it("without replyToId, any new reply counts (older DTOs)", () => {
+    const t = turnSince([msg("u1", "user", "q"), msg("r1", "assistant", "v1.1.0")], sent("q"));
+    expect(t.replyDelivered).toBe(true);
   });
 });

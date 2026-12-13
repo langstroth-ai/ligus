@@ -162,6 +162,10 @@ pub struct ChatMessage {
     /// streams, and on a message seeded from a snapshot.
     #[serde(skip)]
     pub posted_seq: Option<u64>,
+    /// Fold state, never serialized: the latest signed time of a chunk of
+    /// this streamed reply. Read it through [`ChatMessage::last_event_at`].
+    #[serde(skip)]
+    pub last_chunk_at: Option<Timestamp>,
     #[serde(default)]
     pub tool_calls: Vec<ChatToolCall>,
     #[serde(default)]
@@ -199,6 +203,7 @@ impl ChatMessage {
             outcome: None,
             appended_by: None,
             posted_seq: None,
+            last_chunk_at: None,
             tool_calls: Vec::new(),
             tool_results: Vec::new(),
             reactions: Vec::new(),
@@ -218,6 +223,13 @@ impl ChatMessage {
     /// snapshot seed).
     pub fn appended_at(&self) -> Timestamp {
         self.appended_at.unwrap_or(self.created_at)
+    }
+
+    /// When this message last heard from its writer: its latest chunk's
+    /// signed time, else when it was appended. How long a streamed reply
+    /// has been silent is read from it.
+    pub fn last_event_at(&self) -> Timestamp {
+        self.last_chunk_at.filter(|c| *c > self.appended_at()).unwrap_or_else(|| self.appended_at())
     }
 }
 

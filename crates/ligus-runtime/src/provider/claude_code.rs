@@ -561,7 +561,9 @@ pub async fn stream_reply(
     let mut result_fallback: Option<String> = None;
     let mut plain_tail = String::new();
     loop {
-        let line = match tokio::time::timeout(idle, reader.next_line()).await {
+        // `idle_timeout`, not a plain timeout: the window doesn't run out while
+        // the turn waits on a person (an open card pauses it).
+        let line = match crate::agent_turn::idle_timeout(idle, reader.next_line()).await {
             Ok(Ok(Some(line))) => line,
             Ok(Ok(None)) => break, // clean EOF
             Ok(Err(e)) => return Err(ProviderError::Subprocess(format!("claude: {e}"))),

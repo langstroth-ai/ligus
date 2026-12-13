@@ -66,4 +66,9 @@ describe("ReplyOutcomeLine", () => {
     rerender(<ReplyOutcomeLine outcome={{ status: "failed", harness: "claudeCode", model: "opus", host: "build-1" }} />);
     expect(screen.getByRole("note").textContent).toBe("Failed · opus on build-1");
   });
+
+  it("says a reply was interrupted when its device went silent", () => {
+    render(<ReplyOutcomeLine outcome={{ status: "canceled", harness: null, model: null, host: null }} interrupted />);
+    expect(screen.getByRole("note").textContent).toMatch(/Interrupted/);
+  });
 });

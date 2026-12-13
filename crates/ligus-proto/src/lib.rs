@@ -129,6 +129,15 @@ pub struct ChatMessageDto {
     /// On a coordinator's message that fanned out: its workers.
     #[serde(default)]
     pub fan_out: Option<FanOutDto>,
+    /// The id of the message a reply answers (its `reply_to_message_id`),
+    /// so the UI can tie a send to its own reply. None on other messages.
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
+    /// A streamed reply whose writer went silent past the whole-turn limit
+    /// (its turn died on another device): shown not streaming, with a
+    /// `canceled` outcome. The log still has it streaming.
+    #[serde(default)]
+    pub interrupted: bool,
 }
 
 /// The workers a coordinator's message started (`ligus_fan_out`).
