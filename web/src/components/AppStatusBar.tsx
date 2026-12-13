@@ -10,6 +10,7 @@ import { listQueuedWork, syncStatus } from "@/lib/ipc";
 import { deriveSyncPill } from "@/lib/syncState";
 import { needsYouLabel } from "@/lib/needsYou";
 import { useLiveTurns } from "@/state/liveTurns";
+import { UnsandboxedPill } from "@/components/settings/UnsandboxedSwitch";
 
 /// How many chats have an agent working right now.
 export function workingCount(live: ReadonlyMap<string, { live: boolean }>): number {
@@ -117,6 +118,7 @@ export function AppStatusBar({
               Guarded mode
             </StatusBarItem>
           )}
+          <UnsandboxedPill onOpen={() => onOpenSettings("sandbox")} />
           <GrowthSuggestions onOpen={(kind) => onOpenSettings(kind === "agent" ? "models" : "team-sync")} onShown={setTip} />
         </>
       }

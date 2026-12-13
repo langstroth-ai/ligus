@@ -61,6 +61,9 @@ mod memory_ui;
 mod repos_ui;
 mod scratch_ui;
 mod setup_checklist_ui;
+mod sandbox_off_ui;
+#[cfg(target_os = "macos")]
+mod local_auth;
 mod setup_ui;
 mod first_run_ui;
 mod link_code_ui;
@@ -8741,7 +8744,7 @@ fn owns_responder(local_actor_id: &str, responder: &Responder) -> bool {
 /// relay-sync gate (`maybe_respond`) and every other client decide alike.
 #[allow(unused_imports)]
 use ligus_runtime::turn_dispatch::{
-    deferred_turn_unanswered, dispatch_target, host_binding, human_member_count, runs_here_linked, synced_user_triggers,
+    claim_receiver_of, deferred_turn_unanswered, dispatch_target, dispatch_targets, host_binding, human_member_count, runs_here_linked, synced_user_triggers,
     turn_runs_here, turn_still_open_for, user_turn_answered, DispatchTarget, HostBinding, DEFERRED_CLAIM_TIMEOUT,
 };
 
@@ -10123,9 +10126,22 @@ async fn run_prepared_turn_inner(
             return Err(reason);
         }
     }
+    // This device's person may have turned the sandbox off for their own
+    // agents: it covers this turn only when it is their own agent and only
+    // they are behind it, where the workspace allows it
+    // (`sandbox_off::decide`). A lockdown or Guarded mode keeps it on, with
+    // a note once per chat.
+    let off = state.service.lock().unwrap().unsandboxed_turn(workspace_id, session_id, reply_to, responder.agent_id);
+    if let ligus_runtime::sandbox_off::Decision::SandboxBack(note) = &off {
+        if ligus_runtime::sandbox_off::note_once(session_id) {
+            let _ = state.service.lock().unwrap().post_system_note(session_id, workspace_id, note.clone());
+        }
+    }
+    let unsandboxed = off.guard();
     // No OS sandbox on this host: a CLI agent turn is refused at any tier
-    // (its own tools would read this device's data unconfined).
-    if let Err(reason) = ligus_runtime::executor::turn_allowed(responder.runtime.provider) {
+    // (its own tools would read this device's data unconfined), unless its
+    // person cleared it to run without one, above.
+    if let Err(reason) = ligus_runtime::executor::turn_allowed_for(responder.runtime.provider, unsandboxed) {
         let mut svc = state.service.lock().unwrap();
         let _ = svc.post_system_note(session_id, workspace_id, format!("A {:?} turn was not run: {reason}", responder.runtime.provider));
         return Err(reason);
@@ -10187,6 +10203,7 @@ async fn run_prepared_turn_inner(
     let mut sandbox_policy =
         crate::guards::turn_child_policy(state, session, &envelope, &gate_plan, false, &scope.catalog.mcp, shell_allowed, grants.paths_for(responder.agent_id));
     sandbox_policy.denials = child_policy.denials.clone();
+    sandbox_policy.unsandboxed = unsandboxed;
     // Honor the Stop button on every dispatch path (send_message,
     // maybe_respond, workflow stages): the engine races the stop signal.
     // This turn's own signal, registered while it runs, for the person
@@ -10554,6 +10571,34 @@ pub(crate) fn reset_chat_dispatch_sync(state: State<AppState>, session_id: Strin
     Ok(())
 }
 
+/// A turn this process is running, by its claim key
+/// ([`ligus_core::turn_claim_key`]); freed on drop. The dispatcher answers
+/// `Run` to every path on the device that holds a claim, so two paths here
+/// that start the same turn (a hand-off and an @mention of the same agent in
+/// one reply, both keyed (reply, agent)) would both run it between the claim
+/// and its placeholder. Only the first to take the key runs.
+pub(crate) struct RunningTurn(Uuid);
+
+static RUNNING_TURNS: std::sync::OnceLock<Mutex<std::collections::HashSet<Uuid>>> = std::sync::OnceLock::new();
+
+impl RunningTurn {
+    /// Take the turn `trigger` started for `receiver`, or `None` when this
+    /// process already runs it.
+    pub(crate) fn start(trigger: Uuid, receiver: Option<Uuid>) -> Option<Self> {
+        let key = ligus_core::turn_claim_key(trigger, receiver);
+        // `then`, not `then_some`: a `Self` built and dropped on refusal
+        // would free the running turn's key (under this lock).
+        let taken = RUNNING_TURNS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+        taken.then(|| Self(key))
+    }
+}
+
+impl Drop for RunningTurn {
+    fn drop(&mut self) {
+        RUNNING_TURNS.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
 /// Ask the dispatcher what this desktop does about a turn (design
 /// repos-and-checkouts 11.5): this host's coverage of the chat's repo (its
 /// own gate's check, read-only), which devices beat on the presence channel
@@ -10748,11 +10793,6 @@ async fn run_dispatch_watch(
         let Some(session) = svc.load_in(workspace_id, session_id).map_err(map_err)? else {
             return Ok(());
         };
-        // Only this agent's answer closes its turn: another agent
-        // answering the same message doesn't.
-        if !turn_still_open_for(&session, trigger_id, agent) {
-            return Ok(());
-        }
         let Some(trigger) = session.messages.iter().find(|m| m.id == trigger_id) else {
             return Ok(());
         };
@@ -10770,6 +10810,13 @@ async fn run_dispatch_watch(
                 None => None,
             },
         };
+        // Only this agent's answer closes its turn: another agent
+        // answering the same message doesn't (the plain key is a message's
+        // first mentioned agent's turn).
+        let answering = responder.as_ref().and_then(|r| r.agent_id).or(agent);
+        if !turn_still_open_for(&session, trigger_id, answering) {
+            return Ok(());
+        }
         // Only a device both gates put the turn on watches it and takes it
         // over (a silent holder is handed over among eligible devices). Any
         // other device never answers it here, however long it waits: no
@@ -10780,9 +10827,10 @@ async fn run_dispatch_watch(
             let binding = crate::dispatch_outcome::binding_for(&here, &me, &links, &r.owner_actor_id, &r.host_id);
             r.unrunnable.is_none() && runs_here_linked(local_only, &links, &session, &me, &r.owner_actor_id, binding)
         });
-        responder.filter(|_| eligible)
+        // A person's message, to any agent it mentions, is direct work.
+        responder.filter(|_| eligible).map(|r| (r, trigger.role == MessageRole::User))
     };
-    let Some(responder) = responder else { return Ok(()) };
+    let Some((responder, direct)) = responder else { return Ok(()) };
 
     // Same double-dispatch guard `maybe_respond` takes — a sync tick may be
     // dispatching this very chat right now: look again shortly.
@@ -10796,7 +10844,7 @@ async fn run_dispatch_watch(
     // Agent access: the fallback would run the agent on this device, for
     // whoever asked; a personal agent of someone else is refused here like
     // anywhere else (never run on the sender's device on its owner's behalf).
-    if !agent_turn_allowed(&state, session_id, workspace_id, trigger_id, &responder, agent.is_none()) {
+    if !agent_turn_allowed(&state, session_id, workspace_id, trigger_id, &responder, direct) {
         return Ok(());
     }
     // The fallback asks as an eligible device: that is what it is for (an
@@ -10819,6 +10867,7 @@ async fn run_dispatch_watch(
         after_secs = waited.as_secs(),
         "taking over a turn its holder left silent"
     );
+    let Some(_running) = RunningTurn::start(trigger_id, agent) else { return Ok(()) };
     run_turn_answering(app, &state, session_id, workspace_id, &responder, Some(trigger_id)).await.map(|_| ())
 }
 
@@ -10849,7 +10898,7 @@ async fn send_message(
     if ws_of_chat.is_some_and(|w| people::is_archived_dm(&state, w)) {
         return Err("This conversation was archived: two DMs were opened at once and the other one was kept. Write there.".into());
     }
-    let (workspace_id, trigger_id, mut next_target) = {
+    let (workspace_id, trigger_id, targets) = {
         let mut svc = state.service.lock().unwrap();
         let session = svc.load_resolving(sid).map_err(map_err)?.ok_or("unknown session")?;
         let workspace_id = session.workspace_id;
@@ -10863,134 +10912,154 @@ async fn send_message(
         let Some(session) = svc.load_in(workspace_id, sid).map_err(map_err)? else { return Ok(()) };
         let links = device_links_of(&svc, workspace_id);
         // Un-addressed messages may be routed (shadow mode logs the pick only).
-        let (target, decision) = flow::routed_target(&state, &svc, &session, posted.id, &body, local_only, &links);
+        let (targets, decision) = flow::routed_targets(&state, &svc, &session, posted.id, &body, local_only, &links);
         if let Some(d) = decision {
             let _ = svc.record_flow(sid, workspace_id, ligus_core::flow::FlowRecord::RouteDecision(d));
         }
-        (workspace_id, posted.id, target)
+        (workspace_id, posted.id, targets)
     };
 
-    // Turn loop: a reply that mentions another (distinct) agent cascades a
-    // follow-up turn, bounded by MAX_CASCADE_DEPTH and a visited set. A `None`
-    // target means the message was human-to-human — no runtime runs.
-    let mut visited: Vec<Uuid> = Vec::new();
+    // Each agent the message mentions is its own turn (`Turn::of`, keyed by
+    // (trigger, agent)): they run here one after another, each with its own
+    // cascade. A message to no one (human-to-human) runs nothing.
+    //
+    // Deliberately not under the chat's busy guard (`SessionBusyGuard`): a
+    // person's message is never refused or held behind another turn (a
+    // workflow holds the guard for its whole run, a teammate's turn on this
+    // device for minutes). What runs alongside it is kept apart by keys
+    // instead: every turn claims (trigger, agent) through the dispatcher and
+    // runs once in this process (`RunningTurn`); a hand-off waits for its
+    // handing reply to complete and shares the (reply, agent) key with an
+    // @mention cascade of that reply (`handoff_turn`); and the cascade's
+    // no-revisit rule is read from the transcript (`cascade_target`), so a
+    // sync-triggered turn applies it too.
     let mut first_reply: Option<String> = None;
-    // The reply the next cascade hop answers (the previous hop's own reply,
-    // never whatever synced in last).
-    let mut cascade_from: Option<Uuid> = None;
-    for depth in 0..MAX_CASCADE_DEPTH {
-        let Some(target) = next_target else { break };
-        let session = {
-            let svc = state.service.lock().unwrap();
-            svc.load_in(workspace_id, sid).map_err(map_err)?.ok_or("unknown session")?
-        };
-        let agent = match target {
-            DispatchTarget::Agent(id) => {
-                session.workspace_agents.iter().find(|a| a.id == id).cloned()
+    for target in targets {
+        let mut next_target = Some(target);
+        // Turn loop: a reply that mentions another (distinct) agent cascades a
+        // follow-up turn, bounded by MAX_CASCADE_DEPTH and a visited set.
+        let mut visited: Vec<Uuid> = Vec::new();
+        // The reply the next cascade hop answers (the previous hop's own reply,
+        // never whatever synced in last).
+        let mut cascade_from: Option<Uuid> = None;
+        for depth in 0..MAX_CASCADE_DEPTH {
+            let Some(target) = next_target else { break };
+            let session = {
+                let svc = state.service.lock().unwrap();
+                svc.load_in(workspace_id, sid).map_err(map_err)?.ok_or("unknown session")?
+            };
+            let agent = match target {
+                DispatchTarget::Agent(id) => {
+                    session.workspace_agents.iter().find(|a| a.id == id).cloned()
+                }
+                DispatchTarget::Primary => None,
+            };
+            if let Some(a) = &agent {
+                visited.push(a.id);
             }
-            DispatchTarget::Primary => None,
-        };
-        if let Some(a) = &agent {
-            visited.push(a.id);
-        }
-        let responder = responder_for(&state, &session, agent.as_ref());
+            let responder = responder_for(&state, &session, agent.as_ref());
 
-        // Protect the brood: the person's own turn (depth 0) always runs. An
-        // agent-to-agent hand-off is workflow-tier work and pauses when the
-        // runtime's plan window is past this agent's staggered threshold.
-        if depth > 0 {
-            let key = responder.agent_id.map(|a| a.to_string()).unwrap_or_else(|| responder.author.clone());
-            if let Some(note) = crate::guards::cascade_paused(&state, workspace_id, sid, responder.runtime.provider, &key, &responder.author) {
-                let mut svc = state.service.lock().unwrap();
-                let _ = svc.post_system_note(sid, workspace_id, note);
+            // Protect the brood: the person's own turn (depth 0) always runs. An
+            // agent-to-agent hand-off is workflow-tier work and pauses when the
+            // runtime's plan window is past this agent's staggered threshold.
+            if depth > 0 {
+                let key = responder.agent_id.map(|a| a.to_string()).unwrap_or_else(|| responder.author.clone());
+                if let Some(note) = crate::guards::cascade_paused(&state, workspace_id, sid, responder.runtime.provider, &key, &responder.author) {
+                    let mut svc = state.service.lock().unwrap();
+                    let _ = svc.post_system_note(sid, workspace_id, note);
+                    break;
+                }
+            }
+
+            // Cross-device dispatch: only the device that owns this responder runs
+            // the turn. If it's owned elsewhere, we've already recorded the user
+            // message (it syncs); the owner's device picks it up via `maybe_respond`.
+            // A relay-less (local) workspace, or a solo one, always answers here —
+            // there's no other device to defer to. Without this, identity churn (a
+            // churned self hoisted into the roster as a 2nd human under a new account
+            // id) makes the workspace look multi-human and the primary defers to a
+            // stale self-identity no live device owns → "thinking…" forever, no
+            // dispatch. Mirrors `maybe_respond`; both gates must use `turn_runs_here`.
+            let local_only = state.is_local_only_ws(workspace_id);
+            let links = device_links_of(&state.service.lock().unwrap(), workspace_id);
+            let mut binding = crate::dispatch_outcome::binding_for(&state.local_host_id(), &local_actor_id, &links, &responder.owner_actor_id, &responder.host_id);
+            let mut run_here_delegated = false;
+            // "Run here this time" (6.1): the person's own message to an agent
+            // pinned to a host without the chat's repo runs on this device
+            // instead, once. Like an idle-host offer, the claim below decides:
+            // the host backs off when it sees it. Refused (and left to the host)
+            // unless this device has the repo, can run the agent's runtime, and
+            // the agent is this person's.
+            if depth == 0 && run_here == Some(true) && binding == HostBinding::Elsewhere {
+                let delegated = run_here_once(&state, &session, agent.as_ref(), &local_actor_id).and_then(|()| match responder.agent_id {
+                    // Rules 4: a signed one-turn delegation (G14).
+                    Some(aid) => state.service.lock().unwrap().delegate_turn(sid, workspace_id, trigger_id, aid).map(|_| ()).map_err(map_err),
+                    None => Ok(()),
+                });
+                match delegated {
+                    Ok(()) => {
+                        binding = HostBinding::ThisDevice;
+                        run_here_delegated = true;
+                    }
+                    Err(why) => {
+                        let mut svc = state.service.lock().unwrap();
+                        let _ = svc.post_system_note(sid, workspace_id, format!("Couldn't run {} here this time: {why}. It stays with its host.", responder.author));
+                    }
+                }
+            }
+            if !runs_here_linked(local_only, &links, &session, &local_actor_id, &responder.owner_actor_id, binding) {
+                tracing::info!(
+                    target: "dispatch",
+                    responder = %responder.author,
+                    owner = %responder.owner_actor_id,
+                    host = %responder.host_id,
+                    local = %local_actor_id,
+                    "send_message: responder runs on another device or host — deferring"
+                );
+                // Never answered here after a wait (workspace model v3, 5.4): the
+                // turn is its host's or its owner's devices'. The chat shows where
+                // it waits, or why it can't run, under the message (a local row,
+                // not a log line), with "Run here this time" when this device
+                // may; `get_chat` computes it.
                 break;
             }
-        }
-
-        // Cross-device dispatch: only the device that owns this responder runs
-        // the turn. If it's owned elsewhere, we've already recorded the user
-        // message (it syncs); the owner's device picks it up via `maybe_respond`.
-        // A relay-less (local) workspace, or a solo one, always answers here —
-        // there's no other device to defer to. Without this, identity churn (a
-        // churned self hoisted into the roster as a 2nd human under a new account
-        // id) makes the workspace look multi-human and the primary defers to a
-        // stale self-identity no live device owns → "thinking…" forever, no
-        // dispatch. Mirrors `maybe_respond`; both gates must use `turn_runs_here`.
-        let local_only = state.is_local_only_ws(workspace_id);
-        let links = device_links_of(&state.service.lock().unwrap(), workspace_id);
-        let mut binding = crate::dispatch_outcome::binding_for(&state.local_host_id(), &local_actor_id, &links, &responder.owner_actor_id, &responder.host_id);
-        let mut run_here_delegated = false;
-        // "Run here this time" (6.1): the person's own message to an agent
-        // pinned to a host without the chat's repo runs on this device
-        // instead, once. Like an idle-host offer, the claim below decides:
-        // the host backs off when it sees it. Refused (and left to the host)
-        // unless this device has the repo, can run the agent's runtime, and
-        // the agent is this person's.
-        if depth == 0 && run_here == Some(true) && binding == HostBinding::Elsewhere {
-            let delegated = run_here_once(&state, &session, agent.as_ref(), &local_actor_id).and_then(|()| match responder.agent_id {
-                // Rules 4: a signed one-turn delegation (G14).
-                Some(aid) => state.service.lock().unwrap().delegate_turn(sid, workspace_id, trigger_id, aid).map(|_| ()).map_err(map_err),
-                None => Ok(()),
-            });
-            match delegated {
-                Ok(()) => {
-                    binding = HostBinding::ThisDevice;
-                    run_here_delegated = true;
-                }
-                Err(why) => {
-                    let mut svc = state.service.lock().unwrap();
-                    let _ = svc.post_system_note(sid, workspace_id, format!("Couldn't run {} here this time: {why}. It stays with its host.", responder.author));
-                }
+            // This device would run it but doesn't have the agent's runtime, or
+            // its key: no silent stand-in. The row says why, with "Use Claude
+            // Code instead" for this one turn.
+            if let Some(why) = &responder.unrunnable {
+                tracing::info!(target: "dispatch", responder = %responder.author, reason = why.code(), "send_message: can't run here");
+                break;
             }
-        }
-        if !runs_here_linked(local_only, &links, &session, &local_actor_id, &responder.owner_actor_id, binding) {
-            tracing::info!(
-                target: "dispatch",
-                responder = %responder.author,
-                owner = %responder.owner_actor_id,
-                host = %responder.host_id,
-                local = %local_actor_id,
-                "send_message: responder runs on another device or host — deferring"
-            );
-            // Never answered here after a wait (workspace model v3, 5.4): the
-            // turn is its host's or its owner's devices'. The chat shows where
-            // it waits, or why it can't run, under the message (a local row,
-            // not a log line), with "Run here this time" when this device
-            // may; `get_chat` computes it.
-            break;
-        }
-        // This device would run it but doesn't have the agent's runtime, or
-        // its key: no silent stand-in. The row says why, with "Use Claude
-        // Code instead" for this one turn.
-        if let Some(why) = &responder.unrunnable {
-            tracing::info!(target: "dispatch", responder = %responder.author, reason = why.code(), "send_message: can't run here");
-            break;
-        }
 
-        // Agent access controls: this device runs the agent, so it decides
-        // who may use it (every person behind the turn), its budgets and the
-        // throttle, before claiming or running anything. A cascade is
-        // checked at every hop.
-        let trigger_here = if depth == 0 { trigger_id } else { cascade_from.unwrap_or(trigger_id) };
-        if !agent_turn_allowed(&state, sid, workspace_id, trigger_here, &responder, depth == 0) {
-            break;
-        }
+            // Agent access controls: this device runs the agent, so it decides
+            // who may use it (every person behind the turn), its budgets and the
+            // throttle, before claiming or running anything. A cascade is
+            // checked at every hop.
+            let trigger_here = if depth == 0 { trigger_id } else { cascade_from.unwrap_or(trigger_id) };
+            if !agent_turn_allowed(&state, sid, workspace_id, trigger_here, &responder, depth == 0) {
+                break;
+            }
 
-        // Claim the initial (user-message) turn so only one of the owner's
-        // devices answers it; back off if another device won. Cascaded turns
-        // (depth > 0) are single-device continuations and aren't claimed.
-        // The device-keyed dispatcher (design repos-and-checkouts 11): this
-        // device is eligible (the gate above); it claims with its signed
-        // coverage of the chat's repo, waits while a covering host claims
-        // first, or watches a holder that won the claim so a silent one is
-        // handed over.
-        if depth == 0 {
+            // Claim the turn so only one of the owner's devices answers it;
+            // back off if another device won. Keyed by (trigger, agent): a
+            // later agent the person mentions, and every cascade hop (keyed by
+            // the reply it answers, as a hand-off of that reply is), so a
+            // hand-off and an @mention of one agent in one reply run once.
+            // The device-keyed dispatcher (design repos-and-checkouts 11): this
+            // device is eligible (the gate above); it claims with its signed
+            // coverage of the chat's repo, waits while a covering host claims
+            // first, or watches a holder that won the claim so a silent one is
+            // handed over.
+            let receiver = match depth {
+                0 => session.messages.iter().find(|m| m.id == trigger_id).and_then(|m| claim_receiver_of(&session, m, responder.agent_id)),
+                _ => responder.agent_id,
+            };
             // Run here this time: the host may hold a claim that hasn't
             // synced yet, so this claim runs once it has settled.
-            let step = if run_here_delegated {
-                dispatch_here_settled(&state, sid, workspace_id, trigger_id, None).await?
+            let step = if depth == 0 && run_here_delegated {
+                dispatch_here_settled(&state, sid, workspace_id, trigger_here, receiver).await?
             } else {
-                dispatch_here(&state, sid, workspace_id, trigger_id, None, true, std::time::Duration::ZERO)?
+                dispatch_here(&state, sid, workspace_id, trigger_here, receiver, true, std::time::Duration::ZERO)?
             };
             match step {
                 ligus_core::dispatch::Step::Run => {
@@ -10999,74 +11068,80 @@ async fn send_message(
                 ligus_core::dispatch::Step::Wait(d) => {
                     tracing::info!(target: "dispatch", session = %sid, "send_message: another device holds the turn, or a covering host goes first; watching");
                     if !stop.is_stopped() {
-                        arm_dispatch_watch(&app, sid, workspace_id, trigger_id, None, d, std::time::Duration::ZERO);
+                        arm_dispatch_watch(&app, sid, workspace_id, trigger_here, receiver, d, std::time::Duration::ZERO);
                     }
                     break;
                 }
                 _ => break,
             }
-        }
+            // Another path here already runs it (a hand-off of the same reply).
+            let Some(_running) = RunningTurn::start(trigger_here, receiver) else { break };
 
-        // Race the turn against the Stop signal. On stop we break out of the
-        // cascade loop; dropping the `run_turn` future aborts generation and
-        // (via kill_on_drop) kills any CLI subprocess mid-flight.
-        let reply = tokio::select! {
-            biased;
-            _ = stop.stopped() => break,
-            // Answering the turn's own trigger: a teammate's message that
-            // syncs in meanwhile is neither the reply's target nor what the
-            // engine's access check judges.
-            r = run_turn_answering(&app, &state, sid, workspace_id, &responder, Some(trigger_here)) => match r {
-                Ok(r) => r,
-                // That turn alone was stopped (by its reply): the cascade ends.
-                Err(e) if e == ligus_runtime::turn_engine::STOPPED => break,
-                // A later hop failed: the person's own turn succeeded, so
-                // their send did too (and the chat still gets its title).
-                // The failure shows on that hop's reply, which the engine
-                // completes with it, or as a note when it never began one.
-                Err(e) if depth > 0 => {
-                    tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
-                    note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, &e);
-                    break;
-                }
-                Err(e) => return Err(e),
-            },
-        };
-        let (reply_id, reply) = (reply.message_id, reply.body);
-        cascade_from = Some(reply_id);
-        if first_reply.is_none() {
-            first_reply = Some(reply.clone());
-        }
+            // Race the turn against the Stop signal. On stop we break out of the
+            // cascade loop; dropping the `run_turn` future aborts generation and
+            // (via kill_on_drop) kills any CLI subprocess mid-flight.
+            let reply = tokio::select! {
+                biased;
+                _ = stop.stopped() => break,
+                // Answering the turn's own trigger: a teammate's message that
+                // syncs in meanwhile is neither the reply's target nor what the
+                // engine's access check judges.
+                r = run_turn_answering(&app, &state, sid, workspace_id, &responder, Some(trigger_here)) => match r {
+                    Ok(r) => r,
+                    // That turn alone was stopped (by its reply): the cascade ends.
+                    Err(e) if e == ligus_runtime::turn_engine::STOPPED => break,
+                    // A later hop failed: the person's own turn succeeded, so
+                    // their send did too (and the chat still gets its title).
+                    // The failure shows on that hop's reply, which the engine
+                    // completes with it, or as a note when it never began one.
+                    Err(e) if depth > 0 => {
+                        tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
+                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, &e);
+                        break;
+                    }
+                    Err(e) => return Err(e),
+                },
+            };
+            let (reply_id, reply) = (reply.message_id, reply.body);
+            cascade_from = Some(reply_id);
+            if first_reply.is_none() {
+                first_reply = Some(reply.clone());
+            }
 
-        // Notify humans if the reply pings them.
-        let reloaded = {
-            let svc = state.service.lock().unwrap();
-            // Session deleted mid-stream: bail without `.unwrap()`, which would
-            // poison the `service` mutex while held and brick the whole app.
-            let Some(reloaded) = svc.load_in(workspace_id, sid).map_err(map_err)? else { return Ok(()) };
-            reloaded
-        };
-        // Only notify when THIS device's user is actually the mentioned human —
-        // not any human (which pinged the wrong user), and don't double up with
-        // the sync-side `notify_mentions` that fires on other devices.
-        let my_role = reloaded
-            .members
-            .iter()
-            .find(|m| m.id == local_actor_id)
-            .map(|m| m.role);
-        let pinged = reloaded
-            .messages
-            .iter()
-            .find(|m| m.id == reply_id)
-            .is_some_and(|m| !m.superseded && message_mentions_me(m, &reloaded, &local_actor_id, my_role));
-        if pinged {
-            notices::post(&app, notices::Notice::new(notices::NoticeKind::NeedsYou, Some(sid), format!("{} mentioned you", shown(&responder.author))));
-        }
+            // Notify humans if the reply pings them.
+            let reloaded = {
+                let svc = state.service.lock().unwrap();
+                // Session deleted mid-stream: bail without `.unwrap()`, which would
+                // poison the `service` mutex while held and brick the whole app.
+                let Some(reloaded) = svc.load_in(workspace_id, sid).map_err(map_err)? else { return Ok(()) };
+                reloaded
+            };
+            // Only notify when THIS device's user is actually the mentioned human —
+            // not any human (which pinged the wrong user), and don't double up with
+            // the sync-side `notify_mentions` that fires on other devices.
+            let my_role = reloaded
+                .members
+                .iter()
+                .find(|m| m.id == local_actor_id)
+                .map(|m| m.role);
+            let pinged = reloaded
+                .messages
+                .iter()
+                .find(|m| m.id == reply_id)
+                .is_some_and(|m| !m.superseded && message_mentions_me(m, &reloaded, &local_actor_id, my_role));
+            if pinged {
+                notices::post(&app, notices::Notice::new(notices::NoticeKind::NeedsYou, Some(sid), format!("{} mentioned you", shown(&responder.author))));
+            }
 
-        // Cascade to the one agent the reply hands off to, if it's new
-        // (agent→agent only; a reply never re-summons the primary). Same rule
-        // as every host's queue (`cascade_target`), so one responder runs.
-        next_target = cascade_next(&reloaded, reply_id, &visited).map(DispatchTarget::Agent);
+            // Cascade to the one agent the reply hands off to, if it's new
+            // (agent→agent only; a reply never re-summons the primary). Same rule
+            // as every host's queue (`cascade_target`), so one responder runs.
+            next_target = cascade_next(&reloaded, reply_id, &visited).map(DispatchTarget::Agent);
+        }
+        // Stop ends every turn this message started.
+        if stop.is_stopped() {
+            break;
+        }
     }
 
     // Auto-title a still-unnamed chat from its opening exchange, using the
@@ -11155,6 +11230,18 @@ mod cascade_next_tests {
         s.messages = vec![reply, teammate];
         assert_eq!(cascade_next(&s, reply_id, &[coder_id]), Some(reviewer_id));
         assert_eq!(cascade_next(&s, reply_id, &[coder_id, reviewer_id]), None, "already answered in this cascade");
+    }
+
+    /// A hand-off and an @mention of the same agent in one reply share the
+    /// (reply, agent) key: only the first path to start it runs it here.
+    #[test]
+    fn one_turn_per_reply_and_agent_runs_here() {
+        let (reply, agent) = (Uuid::new_v4(), Uuid::new_v4());
+        let first = RunningTurn::start(reply, Some(agent)).expect("free");
+        assert!(RunningTurn::start(reply, Some(agent)).is_none(), "the hand-off backs off");
+        let other = RunningTurn::start(reply, Some(Uuid::new_v4())).expect("another receiver is its own turn");
+        drop((first, other));
+        assert!(RunningTurn::start(reply, Some(agent)).is_some(), "freed when the turn ends");
     }
 
     /// A later hop that failed is said in the chat once: on its own reply
@@ -11321,13 +11408,16 @@ async fn maybe_respond(
 
 
 /// What [`respond_once`] would run: the session's workspace, the responder,
-/// and the message it answers.
-type ResponsePlan = (Uuid, Responder, Uuid);
+/// the message it answers, and the receiver its claim is keyed by
+/// ([`claim_receiver_of`]).
+type ResponsePlan = (Uuid, Responder, Uuid, Option<Uuid>);
 
 /// Decide whether this device answers `trigger` (a user message) — or, with
 /// `None`, the chat's trailing message (an unanswered user turn, or an agent
-/// reply handing off to an agent this device runs).
-fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>) -> Result<Option<ResponsePlan>, String> {
+/// reply handing off to an agent this device runs). A user message that
+/// mentions several agents plans the first of their turns still open that
+/// runs here and isn't in `skip` ((trigger, agent) pairs already tried).
+fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>, skip: &[(Uuid, Option<Uuid>)]) -> Result<Option<ResponsePlan>, String> {
     let local_actor_id = state.local_actor_id();
     let local_host_id = state.local_host_id();
     let svc = state.service.lock().unwrap();
@@ -11367,12 +11457,17 @@ fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>) -> Result<O
     };
     Ok(match m.role {
         // Same routing as `send_message` (see `flow::route_target`).
-        MessageRole::User => match flow::routed_target(state, &svc, &session, m.id, &m.body, local_only, &links).0 {
-            Some(target) => {
+        MessageRole::User => match flow::routed_targets(state, &svc, &session, m.id, &m.body, local_only, &links).0 {
+            // Each agent the message mentions is its own turn.
+            targets if !targets.is_empty() => targets.into_iter().find_map(|target| {
                 let agent = match target {
                     DispatchTarget::Agent(id) => session.workspace_agents.iter().find(|a| a.id == id).cloned(),
                     DispatchTarget::Primary => None,
                 };
+                let agent_id = agent.as_ref().map(|a| a.id);
+                if skip.contains(&(m.id, agent_id)) || !turn_still_open_for(&session, m.id, agent_id) {
+                    return None;
+                }
                 let responder = responder_for(state, &session, agent.as_ref());
                 let owns = runs_here(&responder);
                 if !owns {
@@ -11384,15 +11479,15 @@ fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>) -> Result<O
                         "skipping turn: responder runs on another device or host"
                     );
                 }
-                owns.then_some((session.workspace_id, responder, m.id))
-            }
+                owns.then(|| (session.workspace_id, responder, m.id, claim_receiver_of(&session, m, agent_id)))
+            }),
             // A message to no one (a teammate's remark) after an agent's
             // hand-off leaves the hand-off open: the agent reply's, below.
-            None if trigger.is_none() => ligus_runtime::open_cascade(&session).and_then(|(reply, a)| {
+            _ if trigger.is_none() => ligus_runtime::open_cascade(&session).and_then(|(reply, a)| {
                 let responder = responder_for(state, &session, Some(a));
-                runs_here(&responder).then_some((session.workspace_id, responder, reply.id))
+                runs_here(&responder).then_some((session.workspace_id, responder, reply.id, Some(a.id)))
             }),
-            None => None,
+            _ => None,
         },
         // #4: the trailing message is an agent reply that may @mention an
         // agent THIS device owns (a cross-device cascade the inline loop on
@@ -11403,13 +11498,15 @@ fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>) -> Result<O
         // every host's queue uses); it runs here only if it's ours.
         MessageRole::Assistant | MessageRole::Agent => ligus_runtime::cascade_target(&session, m).and_then(|a| {
             let responder = responder_for(state, &session, Some(a));
-            runs_here(&responder).then_some((session.workspace_id, responder, m.id))
+            runs_here(&responder).then_some((session.workspace_id, responder, m.id, Some(a.id)))
         }),
         _ => None,
     })
 }
 
-/// Answer one turn if this device owns it ([`plan_response`]). `wait` (the
+/// Answer one turn if this device owns it ([`plan_response`]), and then, for
+/// a person's message that mentions several agents, each other agent's turn
+/// this device owns, one after another. `wait` (the
 /// sync path, answering a batch in order) waits out a turn already running
 /// in the chat and then re-checks, instead of giving up — the earlier turn of
 /// the batch holds the chat while it runs.
@@ -11421,7 +11518,7 @@ async fn respond_once(
     wait: bool,
 ) -> Result<(), String> {
     let started = std::time::Instant::now();
-    let Some(mut plan) = plan_response(state, sid, trigger)? else {
+    let Some(mut plan) = plan_response(state, sid, trigger, &[])? else {
         return Ok(());
     };
 
@@ -11441,54 +11538,94 @@ async fn respond_once(
             Err(_) => return Ok(()),
         }
     };
+    // The (trigger, agent) turns tried so far.
+    let mut tried: Vec<(Uuid, Option<Uuid>)> = Vec::new();
     if wait && started.elapsed() > std::time::Duration::from_millis(500) {
         // The chat moved on while we waited (the trigger may be answered now).
-        match plan_response(state, sid, trigger)? {
+        match plan_response(state, sid, trigger, &tried)? {
             Some(p) => plan = p,
             None => return Ok(()),
         }
     }
-    let (workspace_id, responder, trigger_id) = plan;
-    // Cross-device single-answer: ownership is account-scoped, so all of the
-    // owner's online devices would otherwise answer. The dispatcher (design
-    // repos-and-checkouts 11) claims the turn with this host's signed
-    // coverage, or says to watch the device that holds it (a silent holder
-    // is handed over). An agent reply hands the turn to an agent: that claim
-    // is per receiver (a reply can start several, on several devices), the
-    // same key `handoff_turn` claims.
-    let receiver = {
-        let svc = state.service.lock().unwrap();
-        let from_agent = svc
-            .load_in(workspace_id, sid)
-            .map_err(map_err)?
-            .and_then(|s| s.messages.iter().find(|m| m.id == trigger_id).map(|m| m.role != MessageRole::User))
-            .unwrap_or(false);
-        if from_agent { responder.agent_id } else { None }
-    };
-    if !agent_turn_allowed(state, sid, workspace_id, trigger_id, &responder, receiver.is_none()) {
-        return Ok(());
-    }
-    match dispatch_here(state, sid, workspace_id, trigger_id, receiver, true, std::time::Duration::ZERO)? {
-        ligus_core::dispatch::Step::Run => {}
-        ligus_core::dispatch::Step::Wait(d) => {
-            arm_dispatch_watch(app, sid, workspace_id, trigger_id, receiver, d, std::time::Duration::ZERO);
-            return Ok(());
+    let mut outcome = Ok(());
+    loop {
+        let (workspace_id, responder, trigger_id, receiver) = plan;
+        tried.push((trigger_id, responder.agent_id));
+        // A person's message is direct work for every agent it mentions; an
+        // agent's reply hands the turn on.
+        let direct = {
+            let svc = state.service.lock().unwrap();
+            svc.load_in(workspace_id, sid)
+                .map_err(map_err)?
+                .and_then(|s| s.messages.iter().find(|m| m.id == trigger_id).map(|m| m.role == MessageRole::User))
+                .unwrap_or(false)
+        };
+        // Cross-device single-answer: ownership is account-scoped, so all of the
+        // owner's online devices would otherwise answer. The dispatcher (design
+        // repos-and-checkouts 11) claims the turn with this host's signed
+        // coverage, or says to watch the device that holds it (a silent holder
+        // is handed over). The claim is per receiver (a message or reply can
+        // start several agents, on several devices), the same key
+        // `send_message` and `handoff_turn` claim.
+        if agent_turn_allowed(state, sid, workspace_id, trigger_id, &responder, direct) {
+            match dispatch_here(state, sid, workspace_id, trigger_id, receiver, true, std::time::Duration::ZERO)? {
+                ligus_core::dispatch::Step::Run => {
+                    // Not when another path here already runs this turn.
+                    if let Some(_running) = RunningTurn::start(trigger_id, receiver) {
+                        tracing::info!(target: "dispatch", session = %sid, ms = started.elapsed().as_millis() as u64, "claimed turn");
+                        flow::record_route_if_missing(state, sid, trigger_id);
+                        if let Err(e) = run_turn_answering(app, state, sid, workspace_id, &responder, Some(trigger_id)).await {
+                            outcome = Err(e);
+                        }
+                    }
+                }
+                ligus_core::dispatch::Step::Wait(d) => {
+                    arm_dispatch_watch(app, sid, workspace_id, trigger_id, receiver, d, std::time::Duration::ZERO);
+                }
+                _ => {}
+            }
         }
-        _ => return Ok(()),
+        // Every agent a person's message mentions is its own turn: answer
+        // the next one this device runs.
+        if !direct {
+            break;
+        }
+        match plan_response(state, sid, Some(trigger_id), &tried)? {
+            Some(p) => plan = p,
+            None => break,
+        }
     }
-    tracing::info!(target: "dispatch", session = %sid, ms = started.elapsed().as_millis() as u64, "claimed turn");
-    flow::record_route_if_missing(state, sid, trigger_id);
-    run_turn_answering(app, state, sid, workspace_id, &responder, Some(trigger_id)).await.map(|_| ())
+    outcome
 }
 
 /// A hand-off made with `ligus_handoff` (or a `[[handoff: {"to": …}]]`
 /// directive) starts its receiver here when this device runs that agent
-/// (D.4.1). It waits out the handing turn (which holds the chat), then runs
-/// once: the turn claim and `pending_turns` (cleared by the receiver's reply)
-/// make a duplicate delivery or a concurrent @mention cascade a no-op.
+/// (D.4.1). The hand-off is made mid-turn, from the handing reply's tool
+/// call, and that turn may not hold the chat (`send_message` doesn't take
+/// the busy guard), so it first waits for the handing reply to complete:
+/// the receiver reads it whole. Then it runs once: the (reply, agent) claim
+/// that an @mention cascade of the same reply also takes, [`RunningTurn`],
+/// and `pending_turns` (cleared by the receiver's reply to it) make a
+/// duplicate delivery or that cascade a no-op.
 pub(crate) async fn handoff_turn(app: &AppHandle, sid: Uuid, agent_id: Uuid, trigger: Uuid) -> Result<(), String> {
     let state = app.state::<AppState>();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4 * 3600);
+    loop {
+        let streaming = {
+            let svc = state.service.lock().unwrap();
+            let Some(session) = svc.load_resolving(sid).map_err(map_err)? else { return Ok(()) };
+            // Gone (removed): nothing to hand on.
+            let Some(m) = session.messages.iter().find(|m| m.id == trigger) else { return Ok(()) };
+            m.is_streaming
+        };
+        if !streaming {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     let _guard = loop {
         match crate::workflows::SessionBusyGuard::acquire(app, sid) {
             Ok(g) => break g,
@@ -11530,6 +11667,8 @@ pub(crate) async fn handoff_turn(app: &AppHandle, sid: Uuid, agent_id: Uuid, tri
         }
         _ => return Ok(()),
     }
+    // An @mention cascade of the same reply already runs it here.
+    let Some(_running) = RunningTurn::start(trigger, Some(agent_id)) else { return Ok(()) };
     let ran = run_turn_answering(app, &state, sid, workspace_id, &responder, Some(trigger)).await.map(|_| ());
     // A fan-out worker that ran here may have been the last one.
     start_ready_joins(app, sid);
@@ -13884,6 +14023,10 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
     // Agent processes never read this device's data dir (keys, settings,
     // the database).
     ligus_runtime::executor::configure_host(&data_dir, &[], &[]);
+    // "Run my agents without the sandbox on this device": a setting from
+    // before this start ("until I quit Ligus") is over, and one that doesn't
+    // verify is removed.
+    sandbox_off_ui::configure(&data_dir, stored.device.id);
     // This computer's host.toml: whether it lists its tools, its local
     // model servers (workspace model v3, 5.1).
     if let Err(e) = ligus_runtime::host_config::init_host(&data_dir) {
@@ -17656,6 +17799,10 @@ pub fn run() {
             guards::hand_over_workflow_run,
             guards::list_guard_signals,
             guards::get_dearth_state,
+            sandbox_off_ui::get_sandbox_switch,
+            sandbox_off_ui::set_sandbox_switch,
+            sandbox_off_ui::ack_sandbox_reminder,
+            sandbox_off_ui::set_unsandboxed_turns_rule,
             guards::get_egress_presets,
             guards::get_sandbox_policy,
             guards::set_sandbox_grants,
