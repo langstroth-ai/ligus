@@ -3922,10 +3922,24 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
             continue;
         }
         let targets = crate::mentions::parse_mentions(&m.body, session);
+        let first = targets.agents.first().copied();
         for aid in &targets.agents {
             let Some(agent) = session.workspace_agents.iter().find(|a| &a.id == aid) else {
                 continue;
             };
+            let by_agent = |l: &ligus_core::ChatMessage| {
+                matches!(l.role, MessageRole::Assistant | MessageRole::Agent)
+                    && !l.superseded
+                    && (l.responder_id == Some(*aid) || (l.responder_id.is_none() && l.author == agent.name))
+            };
+            // A later-mentioned agent's turn is new: older devices answered
+            // only the first agent a message named. Once the chat has moved
+            // on (a person wrote again, or the agent has spoken since), that
+            // mention is history, so an upgraded host doesn't answer old
+            // "@a @b" messages across every chat.
+            if first != Some(*aid) && session.messages[i + 1..].iter().any(|l| l.role == MessageRole::User || by_agent(l)) {
+                continue;
+            }
             let answered = session.messages[i + 1..].iter().any(|later| {
                 if !matches!(later.role, MessageRole::Assistant | MessageRole::Agent) || later.superseded {
                     return false;
@@ -4771,6 +4785,40 @@ mod tests {
         svc.post_user_message(chat.id, wid, "@reviewer another").unwrap();
         let s = svc.load(chat.id).unwrap().unwrap();
         assert_eq!(pending_mentions(&s).len(), 1, "a new unanswered mention re-queues");
+    }
+
+    #[test]
+    fn a_later_mentioned_agent_skips_a_mention_the_chat_has_moved_past() {
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let chat = svc.create_chat("A", wid, "anthropic").unwrap();
+        svc.add_agent(chat.id, wid, WorkspaceAgent::new("coder", "ws-claude")).unwrap();
+        svc.add_agent(chat.id, wid, WorkspaceAgent::new("reviewer", "ws-claude")).unwrap();
+
+        // Both are pending while the message is the latest thing in the chat.
+        let old = svc.post_user_message(chat.id, wid, "@coder @reviewer look at this").unwrap().id;
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert_eq!(pending_mentions(&s).len(), 2);
+        let order = crate::mentions::parse_mentions("@coder @reviewer look at this", &s).agents;
+        let name = |id: Uuid| s.workspace_agents.iter().find(|a| a.id == id).unwrap().name.clone();
+        let (first, later) = (order[0], order[1]);
+        let (first_name, later_name) = (name(first), name(later));
+
+        // An older device answered only the first agent; then the person moved on.
+        let r = svc.begin_assistant_message(chat.id, wid, &first_name, "ws-claude", Some(first), Some(old)).unwrap();
+        svc.complete_assistant_message(chat.id, wid, r, "done").unwrap();
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert!(pending_mentions(&s).iter().any(|p| p.agent_id == later && p.message_id == old), "still current");
+        svc.post_user_message(chat.id, wid, "thanks").unwrap();
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert!(pending_mentions(&s).is_empty(), "{:?}", pending_mentions(&s));
+
+        // The agent having spoken since also retires it.
+        let m = svc.post_user_message(chat.id, wid, "@coder @reviewer again").unwrap().id;
+        let r = svc.begin_assistant_message(chat.id, wid, &later_name, "ws-claude", Some(later), None).unwrap();
+        svc.complete_assistant_message(chat.id, wid, r, "on something else").unwrap();
+        let s = svc.load(chat.id).unwrap().unwrap();
+        assert!(!pending_mentions(&s).iter().any(|p| p.agent_id == later && p.message_id == m));
     }
 
     #[test]
