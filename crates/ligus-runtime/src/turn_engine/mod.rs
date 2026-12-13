@@ -986,7 +986,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
                 && full.trim().is_empty()
                 && captured.is_none()
                 && effects.as_ref().is_none_or(|m| m.is_empty());
-            let full = if empty { crate::empty_reply_notice(&responder.effect_author) } else { full };
+            let full = if empty { empty_notice(&locked(host), workspace_id, &responder.effect_author, box_host) } else { full };
             let body = {
                 let mut s = locked(host);
                 host.finalize(
@@ -1092,6 +1092,20 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
             Err(fail(shown))
         }
     }
+}
+
+/// [`crate::empty_reply_notice`] as this host says it. A box's reader is on
+/// another device, where Settings > Models > Test checks their own runtime,
+/// not this one: the notice names the box when the workspace knows it.
+fn empty_notice(svc: &ChatService, workspace_id: Uuid, author: &str, box_host: bool) -> String {
+    let notice = crate::empty_reply_notice(author);
+    if !box_host {
+        return notice;
+    }
+    let me = svc.device_id().to_string();
+    let label = svc.list_hosts(workspace_id).ok().and_then(|h| h.into_iter().find(|h| h.id == me)).map(|h| h.label).filter(|l| !l.trim().is_empty());
+    let place = label.map_or_else(|| "on the host that ran it".to_string(), |l| format!("on {}", l.trim()));
+    notice.replace("(Settings, Models, Test)", &place)
 }
 
 /// Lock the chat down for every infection signal the turn showed.

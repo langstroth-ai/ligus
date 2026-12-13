@@ -244,6 +244,10 @@ pub async fn run_with_messages<M: MessagesApi, E: ToolExecutor>(
         }
         messages.push(json!({ "role": "user", "content": results }));
     }
+    // Out of rounds with nothing written: say so, not "an empty reply".
+    if last_text.trim().is_empty() {
+        return Err(ProviderError::Subprocess(format!("the model used all its tool rounds ({max_iters}) without a final answer")));
+    }
     Ok(last_text)
 }
 
@@ -409,5 +413,26 @@ mod tests {
         let out = run_tool_loop(&LoopingModel, &exec, "go", vec![], 3).await.unwrap();
         assert_eq!(out, "still working");
         assert_eq!(exec.calls.borrow().len(), 3, "executed once per bounded iteration");
+    }
+
+    /// Calls tools every round and never writes a word.
+    struct SilentLoopingModel;
+    impl MessagesApi for SilentLoopingModel {
+        async fn run(&self, _messages: &[Value], _tools: &[Value]) -> Result<AnthropicResponse, ProviderError> {
+            Ok(AnthropicResponse {
+                content: json!([{ "type": "tool_use", "id": "t", "name": "x", "input": {} }]),
+                text: String::new(),
+                tool_uses: vec![ToolUse { id: "t".into(), name: "x".into(), input: json!({}) }],
+                stop_reason: Some("tool_use".into()),
+            })
+        }
+    }
+
+    /// Out of rounds with no text: an error that says so, not an empty reply.
+    #[tokio::test]
+    async fn an_exhausted_budget_with_no_text_says_why() {
+        let exec = FakeExecutor { calls: RefCell::new(vec![]) };
+        let err = run_tool_loop(&SilentLoopingModel, &exec, "go", vec![], 2).await.unwrap_err().to_string();
+        assert!(err.contains("used all its tool rounds (2) without a final answer"), "{err}");
     }
 }

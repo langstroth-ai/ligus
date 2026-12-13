@@ -933,3 +933,18 @@ async fn a_change_touching_someone_elses_working_note_is_flagged() {
     assert_eq!(note.body, "Touches hello.txt, which Ana is working on.");
     assert!(!note.body.chars().any(|c| (c as u32) > 0x2000 && !"—’".contains(c)), "no emoji: {}", note.body);
 }
+
+/// The empty-reply notice points a desktop at its own Settings, and a box's
+/// reader at the box (by name when the workspace lists it).
+#[test]
+fn the_empty_reply_notice_names_where_the_runtime_ran() {
+    let w = world(vec![]);
+    let mut svc = w.host.inner.svc.lock().unwrap();
+    assert!(empty_notice(&svc, w.ws, "@coder", false).contains("(Settings, Models, Test)"));
+    let generic = empty_notice(&svc, w.ws, "@coder", true);
+    assert!(generic.contains("check that runtime on the host that ran it.") && !generic.contains("Settings"), "{generic}");
+    let me = svc.device_id().to_string();
+    svc.register_host(w.ws, ligus_core::WorkspaceHost::new(me, ligus_core::HostKind::Worker, "lab-box")).unwrap();
+    let named = empty_notice(&svc, w.ws, "@coder", true);
+    assert!(named.starts_with("[error] @coder returned an empty reply.") && named.ends_with("check that runtime on lab-box."), "{named}");
+}
