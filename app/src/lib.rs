@@ -10943,15 +10943,7 @@ async fn send_message(
         // Cascade to the one agent the reply hands off to, if it's new
         // (agent→agent only; a reply never re-summons the primary). Same rule
         // as every host's queue (`cascade_target`), so one responder runs.
-        next_target = reloaded
-            .messages
-            .iter()
-            .rev()
-            .find(|m| m.role != MessageRole::System && !m.superseded)
-            .and_then(|m| ligus_runtime::cascade_target(&reloaded, m))
-            .map(|a| a.id)
-            .filter(|id| !visited.contains(id))
-            .map(DispatchTarget::Agent);
+        next_target = cascade_next(&reloaded, reply_id, &visited).map(DispatchTarget::Agent);
     }
 
     // Auto-title a still-unnamed chat from its opening exchange, using the
@@ -10993,6 +10985,37 @@ async fn send_message(
     }
 
     Ok(())
+}
+
+/// The agent this turn's own reply `reply_id` hands the cascade to, if it
+/// hasn't answered yet in this cascade: judged on that reply, never on
+/// whatever message synced in last (a teammate's message mid-turn neither
+/// breaks nor redirects the hand-off).
+fn cascade_next(session: &ChatSession, reply_id: Uuid, visited: &[Uuid]) -> Option<Uuid> {
+    let reply = session.messages.iter().find(|m| m.id == reply_id)?;
+    ligus_runtime::cascade_target(session, reply).map(|a| a.id).filter(|id| !visited.contains(id))
+}
+
+#[cfg(test)]
+mod cascade_next_tests {
+    use super::*;
+
+    /// A teammate's message that syncs in after the reply doesn't change
+    /// which agent the reply hands off to.
+    #[test]
+    fn the_cascade_follows_this_turns_reply() {
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let coder = WorkspaceAgent::new("coder", "rt");
+        let reviewer = WorkspaceAgent::new("reviewer", "rt");
+        let (coder_id, reviewer_id) = (coder.id, reviewer.id);
+        s.workspace_agents = vec![coder, reviewer];
+        let reply = ChatMessage::new(MessageRole::Agent, "coder", "Done; @reviewer please check it.");
+        let teammate = ChatMessage::new(MessageRole::User, "Sam", "unrelated, @coder later");
+        let reply_id = reply.id;
+        s.messages = vec![reply, teammate];
+        assert_eq!(cascade_next(&s, reply_id, &[coder_id]), Some(reviewer_id));
+        assert_eq!(cascade_next(&s, reply_id, &[coder_id, reviewer_id]), None, "already answered in this cascade");
+    }
 }
 
 /// Whether this device may take `agent`'s turn in `session` this once, in
@@ -11178,6 +11201,12 @@ fn plan_response(state: &AppState, sid: Uuid, trigger: Option<Uuid>) -> Result<O
                 }
                 owns.then_some((session.workspace_id, responder, m.id))
             }
+            // A message to no one (a teammate's remark) after an agent's
+            // hand-off leaves the hand-off open: the agent reply's, below.
+            None if trigger.is_none() => ligus_runtime::open_cascade(&session).and_then(|(reply, a)| {
+                let responder = responder_for(state, &session, Some(a));
+                runs_here(&responder).then_some((session.workspace_id, responder, reply.id))
+            }),
             None => None,
         },
         // #4: the trailing message is an agent reply that may @mention an

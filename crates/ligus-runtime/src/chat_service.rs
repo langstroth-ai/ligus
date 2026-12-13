@@ -3953,12 +3953,13 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
             }
         }
     }
-    // Cross-device cascade: the trailing message is an agent reply that @mentions
-    // another agent (not itself). It's actionable work for that agent's worker,
-    // which — unlike the desktop's inline loop — otherwise never sees it. Bound by
-    // cascade depth so an A↔B chain across devices/workers can't loop forever.
-    if let Some(last) = session.messages.iter().rev().find(|m| m.role != MessageRole::System && !m.superseded) {
-        if let Some(agent) = cascade_target(session, last) {
+    // Cross-device cascade: the latest agent reply @mentions another agent (not
+    // itself) that hasn't answered it. It's actionable work for that agent's
+    // worker, which — unlike the desktop's inline loop — otherwise never sees
+    // it. Bound by cascade depth so an A↔B chain across devices/workers can't
+    // loop forever.
+    {
+        if let Some((last, agent)) = open_cascade(session) {
             out.retain(|p| p.agent_id != agent.id);
             out.push(PendingMention {
                 session_id: session.id,
@@ -4054,6 +4055,19 @@ pub fn empty_reply_notice(runtime_label: &str) -> String {
     format!(
         "[error] {who} returned an empty reply. Ask again; if it keeps happening, check that runtime (Settings, Models, Test)."
     )
+}
+
+/// The hand-off the latest agent reply makes ([`cascade_target`]) while its
+/// receiver hasn't replied after it: judged on that reply, not on whatever
+/// message is last, so a teammate's message that syncs in after it neither
+/// drops nor redirects the hand-off.
+pub fn open_cascade(session: &ChatSession) -> Option<(&ChatMessage, &ligus_core::WorkspaceAgent)> {
+    let is_reply = |m: &ChatMessage| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded;
+    let at = session.messages.iter().rposition(|m| is_reply(m) && !m.is_streaming)?;
+    let reply = &session.messages[at];
+    let agent = cascade_target(session, reply)?;
+    let answered = session.messages[at + 1..].iter().any(|m| is_reply(m) && (m.responder_id == Some(agent.id) || m.author == agent.name));
+    (!answered).then_some((reply, agent))
 }
 
 /// The one agent an agent's reply hands the conversation to: the first
@@ -4771,6 +4785,30 @@ mod tests {
             !pend.iter().any(|p| p.agent_name == "Scout"),
             "an agent's self-mention never re-triggers itself"
         );
+    }
+
+    /// A teammate's message that lands after an agent's hand-off doesn't
+    /// drop it; the receiver's reply does.
+    #[test]
+    fn a_handoff_survives_a_later_teammate_message() {
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let sid = svc.create_chat("c", wid, "anthropic").unwrap().id;
+        let nova = WorkspaceAgent::new("Nova", "r");
+        let nova_id = nova.id;
+        svc.add_agent(sid, wid, WorkspaceAgent::new("Scout", "r")).unwrap();
+        svc.add_agent(sid, wid, nova).unwrap();
+        svc.post_user_message(sid, wid, "kick off").unwrap();
+        let m = svc.begin_assistant_message(sid, wid, "Scout", "r", None, None).unwrap();
+        svc.complete_assistant_message(sid, wid, m, "@Nova your turn").unwrap();
+        svc.post_user_message(sid, wid, "meanwhile, lunch?").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert_eq!(open_cascade(&s).map(|(r, a)| (r.id, a.id)), Some((m, nova_id)));
+        assert!(pending_mentions(&s).iter().any(|p| p.agent_id == nova_id && p.message_id == m));
+        let r = svc.begin_assistant_message(sid, wid, "Nova", "r", Some(nova_id), Some(m)).unwrap();
+        svc.complete_assistant_message(sid, wid, r, "on it").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert!(open_cascade(&s).is_none(), "answered");
     }
 
     /// Regression (an untagged "Hello"): the primary's greeting listed the
