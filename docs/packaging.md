@@ -73,7 +73,10 @@ the structure below.
 Cut releases from GitHub with **`cut-release.yml`**, never by tagging on a laptop.
 
 1. Bump every version (the app in `app/tauri.conf.json`, every `ligus-*` crate,
-   `web/package.json`) in a PR and merge it through the queue.
+   `web/package.json`, `version` and `appVersion` in `deploy/helm/ligus/Chart.yaml`,
+   and the default image tag `${IMG_TAG:-X.Y.Z}` in `deploy/kubernetes/ligus-k8s`)
+   in a PR and merge it through the queue. `scripts/check-release-config.sh vX.Y.Z`
+   checks them all and names any that were missed.
 2. A repository admin runs:
 
    ```bash

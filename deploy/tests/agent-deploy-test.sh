@@ -902,6 +902,11 @@ if [ "$RC" != 2 ]; then
 else
   fail "ligus-k8s --image rejected @sha256: digest: $(cat "$TMP/kimg2")"
 fi
+# An --image with an empty part is a usage error, never the default tag.
+for bad in "ghcr.io/langstroth-ai/ligus@" "@sha256:$(printf 'a%.0s' {1..64})" "ghcr.io/langstroth-ai/ligus:" ":0.8.2"; do
+  run "$TMP/kimg-bad" env KUBECONFIG="$TMP/empty-kubeconfig" "$K8S" preflight --json --context test-ctx --image "$bad"
+  check_json "ligus-k8s --image refuses $bad" "$TMP/kimg-bad" 2 "$RC" usage
+done
 
 if [ $fails -gt 0 ]; then printf '%d failed\n' "$fails"; exit 1; fi
 printf 'all passed\n'

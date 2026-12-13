@@ -9,8 +9,10 @@
 # - The updater endpoint must be this repo's latest.json.
 # - The tag must be a plain release tag, v<version>, matching the app version
 #   (for example v0.1.0 for version 0.1.0), and every ligus crate in
-#   Cargo.lock and web/package.json must carry that same version.
-#   LIGUS_RELEASE_ROOT (default: the repo) is where those two files live.
+#   Cargo.lock and web/package.json must carry that same version, as must
+#   version and appVersion in deploy/helm/ligus/Chart.yaml and the default
+#   image tag in deploy/kubernetes/ligus-k8s (when those files exist).
+#   LIGUS_RELEASE_ROOT (default: the repo) is where these files live.
 # - The desktop app's main binary (mainBinaryName) must not equal the CLI's
 #   `ligus` binary ignoring case: on macOS's case-insensitive filesystem they
 #   would be the same file in target/release, and one build overwrites the

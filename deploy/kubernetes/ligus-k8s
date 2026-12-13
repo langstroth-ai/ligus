@@ -468,6 +468,8 @@ while [ $# -gt 0 ]; do
           IMG_REPO=${2%%@*}
           IMG_DIGEST=${2#*@}
           IMG_TAG=""
+          [ -n "$IMG_REPO" ] && [ -n "$IMG_DIGEST" ] ||
+            ac_usage_error "--image $2: expected REPO@DIGEST with both parts (for example ghcr.io/acme/ligus@sha256:...)"
           ;;
         *)
           # Only treat a trailing `:tag` as a tag when there is no `/` after the
@@ -476,6 +478,8 @@ while [ $# -gt 0 ]; do
           if [ "${_img_last#*:}" != "$_img_last" ]; then
             IMG_REPO=${2%:*}
             IMG_TAG=${2##*:}
+            [ -n "$IMG_REPO" ] && [ -n "$IMG_TAG" ] ||
+              ac_usage_error "--image $2: expected REPO:TAG with both parts (for example ghcr.io/acme/ligus:0.8.2)"
           else
             IMG_REPO=$2
             IMG_TAG=""
