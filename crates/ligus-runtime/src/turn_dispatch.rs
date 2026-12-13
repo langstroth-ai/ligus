@@ -118,15 +118,41 @@ pub enum DispatchTarget {
 /// every roster member was necessarily created here and *is this user*: the
 /// workspace is solo by definition however many members a churned roster
 /// shows. A relay-backed room uses the real human count.
+///
+/// With several agents mentioned this is the first ([`dispatch_targets`]
+/// has them all).
 pub fn dispatch_target(body: &str, session: &ChatSession, local_only: bool, links: &DeviceLinks) -> Option<DispatchTarget> {
+    dispatch_targets(body, session, local_only, links).into_iter().next()
+}
+
+/// Every runtime a message triggers: each `@agent` it mentions (each its own
+/// turn, keyed by (trigger, agent) as `Turn::of` reads it), else the primary
+/// on the rules of [`dispatch_target`]. `@all` addresses people only, never
+/// an agent.
+pub fn dispatch_targets(body: &str, session: &ChatSession, local_only: bool, links: &DeviceLinks) -> Vec<DispatchTarget> {
     let mentions = parse_mentions(body, session);
-    if let Some(id) = mentions.agents.first().copied() {
-        return Some(DispatchTarget::Agent(id));
+    if !mentions.agents.is_empty() {
+        return mentions.agents.into_iter().map(DispatchTarget::Agent).collect();
     }
-    if mentions.primary {
-        return Some(DispatchTarget::Primary);
+    if mentions.primary || local_only || human_member_count(session, links) <= 1 {
+        return vec![DispatchTarget::Primary];
     }
-    (local_only || human_member_count(session, links) <= 1).then_some(DispatchTarget::Primary)
+    Vec::new()
+}
+
+/// The receiver the turn of `agent` answering `trigger` is claimed under
+/// ([`ligus_core::turn_claim_key`]), the same on every host: `None` for the
+/// primary, a routed agent, or a person's message's first mentioned agent
+/// (what older devices claim), and the agent itself for every later agent
+/// the message mentions and for any turn an agent's message starts (a
+/// hand-off or cascade).
+pub fn claim_receiver_of(session: &ChatSession, trigger: &ligus_core::ChatMessage, agent: Option<Uuid>) -> Option<Uuid> {
+    let a = agent?;
+    if trigger.role != MessageRole::User {
+        return Some(a);
+    }
+    let first = parse_mentions(&trigger.body, session).agents.first().copied();
+    (first.is_some() && first != Some(a)).then_some(a)
 }
 
 /// How long a deferred turn waits for its owner's device to pick it up before
@@ -221,9 +247,15 @@ fn answered_by(session: &ChatSession, trigger: Uuid, agent: Option<Uuid>) -> boo
 /// the last non-streaming row, which is a System row when one trails the
 /// user turn, so a reply to a System row directly after `trigger` counts too.
 /// Deliberately exact otherwise: a reply to a *later* user message does not
-/// answer this one.
+/// answer this one. A message that mentions several agents is answered once
+/// each of them has answered it (each is its own turn).
 pub fn user_turn_answered(session: &ChatSession, trigger: Uuid) -> bool {
-    answered_by(session, trigger, None)
+    let Some(m) = session.messages.iter().find(|m| m.id == trigger) else { return true };
+    let agents = parse_mentions(&m.body, session).agents;
+    if agents.is_empty() {
+        return answered_by(session, trigger, None);
+    }
+    agents.into_iter().all(|a| answered_by(session, trigger, Some(a)))
 }
 
 /// The user messages among `arrived` (what one sync pull brought into this
@@ -308,6 +340,40 @@ mod tests {
         let agent = WorkspaceAgent::new("coder", "rt");
         room.workspace_agents.push(agent.clone());
         assert_eq!(dispatch_target("@coder fix it", &room, false, &links), Some(DispatchTarget::Agent(agent.id)));
+    }
+
+    /// "@coder @reviewer …" starts both agents, each claimed under its own
+    /// key, and the message stays open until both have answered.
+    #[test]
+    fn every_mentioned_agent_is_a_turn() {
+        let links = DeviceLinks::default();
+        let mut s = session(&["me", "you"]);
+        let (coder, reviewer) = (WorkspaceAgent::new("coder", "rt"), WorkspaceAgent::new("reviewer", "rt"));
+        s.workspace_agents = vec![coder.clone(), reviewer.clone()];
+        let mut user = msg(MessageRole::User, None);
+        user.body = "@coder @reviewer have a look, @all".into();
+        let trigger = user.id;
+        s.messages.push(user.clone());
+        let targets = dispatch_targets(&user.body, &s, false, &links);
+        assert_eq!(targets.len(), 2, "{targets:?}");
+        assert!(targets.contains(&DispatchTarget::Agent(coder.id)) && targets.contains(&DispatchTarget::Agent(reviewer.id)));
+        // The first is claimed under the plain key (as older devices do),
+        // the other under its own.
+        let DispatchTarget::Agent(first) = targets[0] else { panic!() };
+        let DispatchTarget::Agent(other) = targets[1] else { panic!() };
+        assert_eq!(claim_receiver_of(&s, &user, Some(first)), None);
+        assert_eq!(claim_receiver_of(&s, &user, Some(other)), Some(other));
+        // `@all` alone addresses people, never an agent.
+        assert!(dispatch_targets("@all heads up", &s, false, &links).is_empty());
+        let mut answer = msg(MessageRole::Agent, Some(trigger));
+        answer.responder_id = Some(first);
+        s.messages.push(answer);
+        assert!(!user_turn_answered(&s, trigger), "one agent's reply doesn't answer the other's turn");
+        assert_eq!(synced_user_triggers(&s, &[trigger]), vec![trigger]);
+        let mut answer = msg(MessageRole::Agent, Some(trigger));
+        answer.responder_id = Some(other);
+        s.messages.push(answer);
+        assert!(user_turn_answered(&s, trigger));
     }
 
     #[test]

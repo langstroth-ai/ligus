@@ -256,18 +256,27 @@ pub fn pending_route(
     if crate::turn_dispatch::user_turn_answered(session, trigger.id) {
         return None;
     }
-    let agent = match crate::turn_dispatch::dispatch_target(&trigger.body, session, local_only, links)? {
-        crate::turn_dispatch::DispatchTarget::Agent(id) => Some(session.workspace_agents.iter().find(|a| a.id == id)?.clone()),
-        crate::turn_dispatch::DispatchTarget::Primary => None,
-    };
-    if session.turn(trigger.id, None).is_some_and(|t| t.state != ligus_core::turn::TurnState::Queued) {
-        return None;
-    }
-    let at = trigger.appended_at();
-    let claimed = |key| session.turn_claims.contains_key(&key);
-    let taken = claimed(trigger.id) || agent.as_ref().is_some_and(|a| claimed(ligus_core::turn_claim_key(trigger.id, Some(a.id))));
-    let route = not_picked_up(route(agent.as_ref(), &here(agent.as_ref()), hosts, at, now), taken, at, now);
-    row_due(&route, at, now).then_some(PendingRoute { agent, route })
+    // Each agent the message mentions is its own turn: the row is the first
+    // one still waiting.
+    crate::turn_dispatch::dispatch_targets(&trigger.body, session, local_only, links).into_iter().find_map(|t| {
+        let agent = match t {
+            crate::turn_dispatch::DispatchTarget::Agent(id) => Some(session.workspace_agents.iter().find(|a| a.id == id)?.clone()),
+            crate::turn_dispatch::DispatchTarget::Primary => None,
+        };
+        let agent_id = agent.as_ref().map(|a| a.id);
+        if !crate::turn_dispatch::turn_still_open_for(session, trigger.id, agent_id) {
+            return None;
+        }
+        let receiver = crate::turn_dispatch::claim_receiver_of(session, trigger, agent_id);
+        if session.turn(trigger.id, receiver).is_some_and(|t| t.state != ligus_core::turn::TurnState::Queued) {
+            return None;
+        }
+        let at = trigger.appended_at();
+        let claimed = |key| session.turn_claims.contains_key(&key);
+        let taken = claimed(ligus_core::turn_claim_key(trigger.id, receiver)) || agent.as_ref().is_some_and(|a| claimed(ligus_core::turn_claim_key(trigger.id, Some(a.id))));
+        let route = not_picked_up(route(agent.as_ref(), &here(agent.as_ref()), hosts, at, now), taken, at, now);
+        row_due(&route, at, now).then_some(PendingRoute { agent, route })
+    })
 }
 
 /// A turn whose host is online but that nobody has claimed past the claim
@@ -364,6 +373,7 @@ pub fn outcome_dto(m: &ligus_core::ChatMessage, host_label: &dyn Fn(&str) -> Str
         harness: some(&o.harness),
         model: some(&o.model),
         host: some(&o.host).map(|h| host_label(&h)),
+        sandbox: some(&o.sandbox),
     })
 }
 
@@ -416,6 +426,36 @@ mod tests {
         a.owner_actor_id = "ana".into();
         a.place(host_id);
         a
+    }
+
+    /// "@coder @reviewer": each agent is its own turn, so once @coder has
+    /// answered, the row is @reviewer's (it used to vanish with the first
+    /// answer).
+    #[test]
+    fn the_row_follows_each_mentioned_agents_own_turn() {
+        let w = World::new(&Uuid::new_v4().to_string());
+        let (mut coder, mut reviewer) = (agent_on(&w.hosts[0].id), agent_on(&w.hosts[0].id));
+        coder.name = "coder".into();
+        reviewer.name = "reviewer".into();
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        s.workspace_agents = vec![coder.clone(), reviewer.clone()];
+        let trigger = ligus_core::ChatMessage::new(ligus_core::MessageRole::User, "ana", "@coder @reviewer have a look");
+        s.messages.push(trigger.clone());
+        let online = |_: &WorkspaceHost| false;
+        let status = |_: &str| None;
+        let view = HostsView { all: &w.hosts, revoked: &w.revoked, members: &w.members, online: &online, status: &status };
+        let here = |_: Option<&WorkspaceAgent>| away();
+        let now = Timestamp::from_unix_seconds(trigger.appended_at().inner().unix_timestamp() + 5);
+        let links = ligus_core::DeviceLinks::default();
+        let row = |s: &ligus_core::ChatSession| pending_route(s, &trigger, &links, false, &here, &view, now).and_then(|p| p.agent).map(|a| a.id);
+        let first = row(&s).expect("a row");
+        let mut answer = ligus_core::ChatMessage::new(ligus_core::MessageRole::Agent, "x", "done");
+        answer.reply_to_message_id = Some(trigger.id);
+        answer.responder_id = Some(first);
+        s.messages.push(answer);
+        let second = row(&s).expect("the other agent still waits");
+        assert_ne!(first, second);
+        assert!([coder.id, reviewer.id].contains(&second));
     }
 
     /// H3: an agent on an offline host is queued, then the host reads as

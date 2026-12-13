@@ -1425,8 +1425,10 @@ mod tests {
     async fn a_stop_mid_command_ends_its_process_group() {
         let (_tmp, root) = setup();
         let t = with_commands(&root, |_| {});
-        let input = json!({"command": "trap '' TERM; sleep 300 & echo $! > bg.pid; wait", "timeout_secs": 120});
-        let pidfile = root.join("bg.pid");
+        // In a subdirectory: the Linux Landlock tier can't add entries to
+        // the worktree's top level.
+        let input = json!({"command": "trap '' TERM; sleep 300 & echo $! > src/bg.pid; wait", "timeout_secs": 120});
+        let pidfile = root.join("src/bg.pid");
         let pid: libc::pid_t = {
             let call = t.call(RUN_COMMAND, &input);
             tokio::pin!(call);

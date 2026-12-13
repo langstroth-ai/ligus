@@ -70,6 +70,7 @@ const FOLD_ENV_DENYLIST: &[(&str, &str, &str)] = &[
     ("name", "LIGUS_AGENT_MAX_LINE_BYTES", "cap on one line of an agent's output"),
     ("name", "LIGUS_AGENT_MAX_OUTPUT_BYTES", "cap on an agent turn's output"),
     ("GRANTS_ENV", "LIGUS_SANDBOX_GRANTS", "whether this host applies the workspace's signed sandbox grants (device-local)"),
+    ("\"LIGUS_REQUIRE_SANDBOX\"", "LIGUS_REQUIRE_SANDBOX", "whether this host refuses the device-local sandbox off-switch (host policy, never the fold)"),
 ];
 
 fn rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
