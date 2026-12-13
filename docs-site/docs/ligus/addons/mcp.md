@@ -213,9 +213,19 @@ per-server status.
 - **aider as a tool.** `addons/aider-mcp` in the Ligus repository is a
   stdio server that lets an agent hand code edits to
   [aider](https://github.com/paul-gauthier/aider). Each aider run gets no
-  stdin and is stopped, with anything it started, after 600 s
-  (`AIDER_MCP_TIMEOUT_SECONDS` on the device that runs it). Its README has
-  the setup.
+  stdin and is stopped, with anything it started, after 600 s. Its README
+  has the setup.
+
+  Ligus starts a stdio server with an allow-listed environment, so
+  variables you export in your shell or service (such as
+  `AIDER_MCP_TIMEOUT_SECONDS` or a model API key) don't reach it. Set
+  them in the server's command instead, for example
+  `command = "env"` with
+  `args = ["AIDER_MCP_TIMEOUT_SECONDS=1200", "aider-mcp"]`, or a wrapper
+  script on that device. A longer aider limit also needs a longer Ligus
+  limit: one tool call may take `LIGUS_MCP_CALL_TIMEOUT_SECS` (600 s by
+  default, see [Stdio servers during a turn](#stdio-sessions)), so raise
+  that above aider's.
 
 - [Anthropic's reference servers](https://github.com/modelcontextprotocol/servers)
   — filesystem, github, gitlab, postgres, etc.
