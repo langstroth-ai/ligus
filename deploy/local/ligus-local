@@ -658,11 +658,13 @@ cmd_preflight() {
   if [ -z "$BIN" ]; then
     ac_check cli.binary fail "ligus CLI not found (PATH, ~/.local/bin, LIGUS_BIN)" "ligus-local install-cli (or set LIGUS_BIN)"; ac_raise 3
   else
-    local v; v=$("$BIN" --version 2>/dev/null || true)
-    case $v in
-      "ligus 0."[1-9]*|"ligus "[2-9]*) ac_check cli.binary pass "$BIN: $v" ;;
-      *) ac_check cli.binary fail "$BIN: ${v:-no version} (0.1.0 or later needed)" "ligus-local install-cli --version v0.1.0"; ac_raise 3 ;;
-    esac
+    local v ver; v=$("$BIN" --version 2>/dev/null || true)
+    ver=${v#ligus }; ver=${ver%% *}
+    if [ "${v#ligus }" != "$v" ] && [ -n "$ver" ] && ac_version_ge "$ver" 0.1.0; then
+      ac_check cli.binary pass "$BIN: $v"
+    else
+      ac_check cli.binary fail "$BIN: ${v:-no version} (0.1.0 or later needed)" "ligus-local install-cli"; ac_raise 3
+    fi
   fi
   if ac_have curl; then ac_check tool.curl pass "curl present"; else ac_check tool.curl fail "curl not found" "install curl"; ac_raise 3; fi
 
@@ -724,7 +726,7 @@ cmd_install_cli() {
   if [ $FROM_SOURCE = 1 ]; then
     ac_have cargo || { ac_check cargo fail "cargo not found" "install Rust (https://rustup.rs), or drop --from-source"; ac_raise 3; ac_finish "$AC_TOOL" install-cli; }
     local dir=${BIN_DIR:-$HOME/.local/bin}
-    if (cd "$ROOT" && cargo build --release -p ligus-cli >&2); then
+    if (cd "$ROOT" && cargo build --release --locked -p ligus-cli >&2); then
       mkdir -p "$dir"
       install -m 0755 "${CARGO_TARGET_DIR:-$ROOT/target}/release/ligus" "$dir/ligus"
       ac_check install pass "built and installed $dir/ligus"
@@ -733,8 +735,10 @@ cmd_install_cli() {
     fi
   else
     if LIGUS_VERSION="${VERSION:-latest}" LIGUS_INSTALL_DIR="${BIN_DIR:-$HOME/.local/bin}" sh "$ROOT/install.sh" >&2; then
-      ac_check install pass "installed ${BIN_DIR:-$HOME/.local/bin}/ligus (${VERSION:-latest})"
-      ac_check install.integrity warn "the release binary was downloaded over https without a published checksum or signature to verify it against${VERSION:+}${VERSION:- (and 'latest' is not pinned)}" "pin --version, or install the Homebrew formula (its sha256 is pinned): brew install langstroth-ai/ligus/ligus"
+      ac_check install pass "installed ${BIN_DIR:-$HOME/.local/bin}/ligus (${VERSION:-latest}, sha256 verified by install.sh)"
+      if [ -z "${VERSION:-}" ]; then
+        ac_check install.integrity warn "'latest' is not pinned to a specific release version" "pass --version vX.Y.Z, or install the Homebrew formula: brew install langstroth-ai/ligus/ligus"
+      fi
     else
       ac_check install fail "install.sh failed" "check the release exists for this platform, or use --from-source"
     fi
@@ -894,6 +898,7 @@ render_unit() {
   exec="$exec $ROLE"
   if [ "$ROLE" = worker ]; then
     label=$(env_get LIGUS_WORKER_LABEL)
+    label=${label:-worker}
     exec="$exec --label $(sd_quote "$label")" || return 1
   fi
   envf="EnvironmentFile=$(sd_path "$ENVF")" || return 1

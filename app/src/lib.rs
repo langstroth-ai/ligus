@@ -11097,7 +11097,7 @@ async fn send_message(
                     // completes with it, or as a note when it never began one.
                     Err(e) if depth > 0 => {
                         tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
-                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, &e);
+                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, responder.agent_id, &e);
                         break;
                     }
                     Err(e) => return Err(e),
@@ -11186,15 +11186,33 @@ async fn send_message(
     Ok(())
 }
 
-/// A cascade hop answering `trigger` failed with `error`: unless a reply to
-/// `trigger` already carries it (the engine completes its placeholder with
-/// the failure), say so in a note. Returns whether a note was posted.
-fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger: Uuid, author: &str, error: &str) -> bool {
-    let answered = svc.load_in(workspace_id, sid).ok().flatten().is_some_and(|s| s.messages.iter().any(|m| m.reply_to_message_id == Some(trigger)));
+/// A cascade hop by `author` (`agent`; `None`: the primary) answering
+/// `trigger` failed with `error`: unless its own reply to `trigger` already
+/// carries it (the engine completes its placeholder with the failure), or
+/// its refusal was silenced on purpose (rate limited), say so in a note.
+/// The note gives a plain reason only: like a worker's, the error's detail
+/// stays in this device's log, never in the synced chat. Returns whether a
+/// note was posted.
+fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger: Uuid, author: &str, agent: Option<Uuid>, error: &str) -> bool {
+    if svc.turn_refusal_hushed(trigger, agent) {
+        return false;
+    }
+    let answered = svc.load_in(workspace_id, sid).ok().flatten().is_some_and(|s| {
+        s.messages.iter().any(|m| {
+            m.reply_to_message_id == Some(trigger)
+                && !m.superseded
+                && matches!(m.role, MessageRole::Assistant | MessageRole::Agent)
+                && match agent {
+                    Some(a) => m.responder_id == Some(a) || (m.responder_id.is_none() && m.author == author),
+                    None => m.responder_id.is_none(),
+                }
+        })
+    });
     if answered {
         return false;
     }
-    match svc.post_system_note(sid, workspace_id, format!("{} couldn't answer: {error}", shown(author))) {
+    tracing::warn!(target: "dispatch", responder = %author, "cascade hop failed without a reply: {error}");
+    match svc.post_system_note(sid, workspace_id, format!("{} couldn't answer this time.", shown(author))) {
         Ok(()) => true,
         Err(e) => {
             tracing::warn!(target: "dispatch", "couldn't note the failed hop: {e}");
@@ -11246,7 +11264,10 @@ mod cascade_next_tests {
     }
 
     /// A later hop that failed is said in the chat once: on its own reply
-    /// when it began one, else in a note (the person's send succeeded).
+    /// when it began one, else in a note with a plain reason (the error's
+    /// detail stays in the log). Another agent's reply to the same message
+    /// doesn't count as its own, and a refusal silenced on purpose (rate
+    /// limited) gets no note either.
     #[test]
     fn a_failed_hop_is_noted_once() {
         let mut svc = ChatService::new(
@@ -11257,13 +11278,26 @@ mod cascade_next_tests {
         );
         let ws = Uuid::new_v4();
         let sid = svc.create_chat("c", ws, "rt").unwrap().id;
+        let reviewer = WorkspaceAgent::new("reviewer", "rt");
         let first = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
-        assert!(note_failed_hop(&mut svc, ws, sid, first, "reviewer", "boom"), "nothing answered the hop");
+        assert!(note_failed_hop(&mut svc, ws, sid, first, "reviewer", Some(reviewer.id), "boom: /home/mara/secret.txt"), "nothing answered the hop");
         let s = svc.load_in(ws, sid).unwrap().unwrap();
-        assert!(s.messages.iter().any(|m| m.body.contains("reviewer couldn't answer: boom")));
+        assert!(s.messages.iter().any(|m| m.body.contains("reviewer couldn't answer this time.")));
+        assert!(!s.messages.iter().any(|m| m.body.contains("boom")), "the error's detail stays out of the chat");
+
         let second = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
-        svc.begin_assistant_message(sid, ws, "reviewer", "rt", None, Some(second)).unwrap();
-        assert!(!note_failed_hop(&mut svc, ws, sid, second, "reviewer", "boom"), "its reply carries the failure");
+        svc.begin_assistant_message(sid, ws, "tester", "rt", Some(Uuid::new_v4()), Some(second)).unwrap();
+        assert!(note_failed_hop(&mut svc, ws, sid, second, "reviewer", Some(reviewer.id), "boom"), "another agent's reply isn't this one's");
+        let third = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
+        svc.begin_assistant_message(sid, ws, "reviewer", "rt", Some(reviewer.id), Some(third)).unwrap();
+        assert!(!note_failed_hop(&mut svc, ws, sid, third, "reviewer", Some(reviewer.id), "boom"), "its reply carries the failure");
+
+        // The person was told once; a second refusal within the window is
+        // silent, and the failed hop says nothing for it either.
+        let (a, b) = (svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap(), svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap());
+        assert!(svc.note_refusal(sid, ws, a, Some(&reviewer), "u1", "not for you").unwrap());
+        assert!(!svc.note_refusal(sid, ws, b, Some(&reviewer), "u1", "not for you").unwrap());
+        assert!(!note_failed_hop(&mut svc, ws, sid, b, "reviewer", Some(reviewer.id), "not for you"), "a silenced refusal stays silent");
     }
 }
 
@@ -14666,6 +14700,12 @@ async fn sync_pull_once(
                 let closed = state.service.lock().unwrap().close_settled_admissions(active);
                 if let Err(e) = closed {
                     tracing::warn!(target: "sync", "closing settled box admissions: {e}");
+                }
+                // Replies whose completion couldn't be written when their
+                // turn ended (a storage error): completed now.
+                let finished = state.service.lock().unwrap().finish_deferred_completions();
+                if finished > 0 {
+                    tracing::info!(target: "sync", "completed {finished} reply(s) whose completion failed earlier");
                 }
                 fulfil_apply_requests(app);
                 mirror_agent_run_fields(app, active);

@@ -52,6 +52,11 @@ jobs:
           tool: cargo-nextest@${{ env.NEXTEST_VERSION }}
       - name: Tests (nextest, 4096 proptest cases)
         run: cargo nextest run --locked --workspace --profile ci-nightly
+      - name: Compatibility suites (v0.3, v0.4, v0.5)
+        run: |
+          for v in v03 v04 v05; do
+            cargo test --locked --manifest-path "compat/$v/Cargo.toml"
+          done
 
   windows-full:
     runs-on: windows-latest

@@ -468,3 +468,15 @@ fn a_signer_at_its_share_never_evicts_anothers_slot() {
     assert!(f.tasks.iter().any(|s| s.writer == u(8) && s.update.agent_key == "theirs"), "another signer's slot was evicted");
     assert_eq!(f.tasks.iter().filter(|s| s.writer == u(7)).count(), MAX_TASK_SLOTS_PER_WRITER);
 }
+
+/// A title with U+206A (a deprecated format character outside the table the
+/// fold used before rules 6) folds as before; a writer refuses it, and so
+/// does rules 6 (`title_refusal`).
+#[test]
+fn title_table_before_and_from_rules_6() {
+    let title = "plan\u{206A}b";
+    assert!(fold_content_ok(title, "body", &[]).is_ok());
+    assert!(content_ok(title, "body", &[]).is_err());
+    assert!(fold_content_ok("plan\u{202E}b", "body", &[]).is_err(), "bidi overrides stay refused everywhere");
+    assert!(content_ok("ok \u{1F44D}\u{FE0F}", "body", &[]).is_ok(), "an emoji's own presentation selector is fine");
+}

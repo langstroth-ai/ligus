@@ -100,6 +100,9 @@ pub async fn run_with(
     let mut child = cmd
         .spawn()
         .map_err(|e| ProviderError::Subprocess(format!("spawn {program}: {e}")))?;
+    // Dropped on Stop, the timeout or any return: ends what the agent
+    // started too, not only the agent.
+    let mut group = crate::executor::ProcessGroup::of(&child);
 
     // Always close stdin so a tool that waits on EOF can proceed. When the
     // prompt is a positional arg we just drop the handle.
@@ -153,6 +156,7 @@ pub async fn run_with(
         Err(_elapsed) => {
             // The inner future (and its borrow of `child`) is dropped here, so
             // we can reclaim the handle to terminate the process.
+            group.end();
             let _ = child.start_kill();
             let _ = child.wait().await;
             return Err(ProviderError::Subprocess(format!(
@@ -162,8 +166,11 @@ pub async fn run_with(
         }
     };
 
+    // The agent is done: end what it left running, which may hold stderr
+    // open, and wait for the rest of stderr only briefly.
+    group.end();
     let stderr = match stderr_handle {
-        Some(h) => h.await.unwrap_or_default(),
+        Some(h) => tokio::time::timeout(crate::executor::GROUP_KILL_GRACE, h).await.ok().and_then(Result::ok).unwrap_or_default(),
         None => String::new(),
     };
 
@@ -345,6 +352,53 @@ mod tests {
             .unwrap_err();
         std::env::remove_var("LIGUS_AGENT_TIMEOUT_SECS");
         assert!(format!("{err}").contains("timed out"), "{err}");
+    }
+
+    /// Wait for `pid` to be gone within the group kill's grace (plus slack).
+    async fn gone_after_the_grace(pid: libc::pid_t) {
+        let deadline = std::time::Instant::now() + crate::executor::GROUP_KILL_GRACE + Duration::from_secs(5);
+        // SAFETY: probes a pid with signal 0.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if std::time::Instant::now() > deadline {
+                // SAFETY: as above; don't leave it behind on failure.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                panic!("{pid} outlived the agent's process group");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// A Stop (the turn's future dropped) ends what the agent started, even
+    /// a child that ignores SIGTERM, not only the agent's own pid.
+    #[tokio::test]
+    async fn a_stop_ends_the_agents_process_group() {
+        if crate::executor::skip_without_sandbox("a_stop_ends_the_agents_process_group") {
+            return;
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let args: [String; 2] = ["-c".into(), "trap '' TERM; sleep 300 & echo $!; wait".into()];
+        let turn = run("sh", &args, None, "", move |t| {
+            let _ = tx.send(t);
+        });
+        let pid: libc::pid_t = tokio::select! {
+            _ = turn => panic!("the agent ended on its own"),
+            t = tokio::time::timeout(Duration::from_secs(20), rx.recv()) => {
+                t.expect("the pid in time").expect("a delta").trim().parse().expect("a pid")
+            }
+        };
+        gone_after_the_grace(pid).await;
+    }
+
+    /// An agent that exits ends its turn's process group: what it left
+    /// running in the background doesn't outlive the turn.
+    #[tokio::test]
+    async fn an_agents_leftovers_end_with_its_turn() {
+        if crate::executor::skip_without_sandbox("an_agents_leftovers_end_with_its_turn") {
+            return;
+        }
+        let script = "sleep 300 > /dev/null 2>&1 & echo $!";
+        let out = run("sh", &["-c".into(), script.into()], None, "", |_| {}).await.unwrap();
+        gone_after_the_grace(out.trim().parse().expect("a pid")).await;
     }
 
     /// A CLI that exits non-zero shows its last stderr lines, else what it
