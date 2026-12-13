@@ -65,7 +65,9 @@ impl ChatService {
         let Some(reply) = session.messages.iter().find(|m| m.id == req.message_id) else { return false };
         let links = self.device_links(ws).unwrap_or_default();
         let person = links.person(&req.requester).to_string();
-        if let Some(trigger) = reply.reply_to_message_id.or(req.trigger_id) {
+        // The trigger comes from the reply itself, never from the request:
+        // a requester could otherwise name a message of their own.
+        if let Some(trigger) = reply.reply_to_message_id {
             if self.people_behind(ws, chat, trigger, &links).ok().flatten().is_some_and(|p| p.contains(&person)) {
                 return true;
             }

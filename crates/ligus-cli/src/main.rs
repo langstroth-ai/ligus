@@ -2105,7 +2105,11 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
         tokio::pin!(shutdown);
         // While a turn runs, keep syncing so a Stop pressed on a desktop
         // (a signed stop request) reaches it.
+        // The sync is polled as its own branch, never awaited in a handler:
+        // the turn keeps running while a slow relay answers.
         let mut in_turn_sync = tokio::time::interval_at(tokio::time::Instant::now() + WORKER_TURN_SYNC, WORKER_TURN_SYNC);
+        in_turn_sync.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut syncing = None;
         let ticked = loop {
             tokio::select! {
                 r = &mut tick => break r,
@@ -2118,8 +2122,12 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
                     }
                     return Ok(());
                 }
-                _ = in_turn_sync.tick(), if cfg.relay_url.is_some() => {
-                    if sync_once(cfg).await.is_ok() {
+                _ = in_turn_sync.tick(), if cfg.relay_url.is_some() && syncing.is_none() => {
+                    syncing = Some(Box::pin(sync_once(cfg)));
+                }
+                synced = async { syncing.as_mut().expect("guarded by is_some").await }, if syncing.is_some() => {
+                    syncing = None;
+                    if synced.is_ok() {
                         let stopped = svc.lock().unwrap_or_else(|e| e.into_inner()).honour_stop_requests(&stops);
                         if stopped > 0 {
                             println!("worker: stopped {stopped} turn(s) on a stop request");
