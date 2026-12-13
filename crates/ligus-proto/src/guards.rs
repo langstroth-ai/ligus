@@ -300,13 +300,15 @@ pub struct SandboxSwitchDto {
     pub warning: String,
     /// A workspace on this device has other human members.
     pub device_has_shared_workspace: bool,
-    /// Why the switch can't apply anywhere now (an unguarded device holding
-    /// a shared workspace); empty otherwise.
+    /// Why the switch can't apply anywhere now (the host requires the
+    /// sandbox, `LIGUS_REQUIRE_SANDBOX`, or an unguarded device holds a
+    /// shared workspace); empty otherwise.
     pub limit: String,
     /// How this device confirms it's you: "touch-id" (Touch ID or the login
     /// password) or "passkey".
     pub presence: String,
-    /// The active workspace's rule: "allowed" or "forbidden".
+    /// The active workspace's rule in force: "allowed" or "forbidden" (the
+    /// Owner's, or unset: allowed only in a one-person workspace).
     pub workspace_rule: String,
     /// You are the active workspace's Owner (you set the rule).
     pub can_set_rule: bool,

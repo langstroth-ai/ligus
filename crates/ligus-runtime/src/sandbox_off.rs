@@ -6,8 +6,9 @@
 //!
 //! - Set by the device's own person with local presence (Touch ID or the
 //!   OS password on a Mac desktop, a passkey elsewhere, the person's
-//!   passkey or recovery key from a terminal for `ligus sandbox off`). No
-//!   workspace role: the device isn't the workspace's. The host verifies
+//!   passkey or recovery key from a terminal for `ligus sandbox off`). On a
+//!   person's own device no workspace role: the device isn't the
+//!   workspace's (a box is different, below). The host verifies
 //!   the presence before it calls [`turn_off`]; an agent has no way to ask
 //!   for it (it is not an item any tool offers).
 //! - Until Ligus quits (the default: the setting names the moment it was
@@ -21,12 +22,27 @@
 //!   can read Ligus's secret store could forge it (a residual the docs
 //!   name). Under the data-dir guard a turn can't reach the file at all.
 //!
+//! - Never on a host started with `LIGUS_REQUIRE_SANDBOX` (the Kubernetes
+//!   chart sets it): [`required`]. Then no switch applies, whatever the data
+//!   dir holds, and `ligus sandbox off` and Settings refuse to set one.
+//! - On a box (a service member, which has no person of its own), only an
+//!   Admin or Owner of every workspace it would apply to may turn it off, and
+//!   it covers their turns in a workspace only while they still are one there
+//!   ([`crate::ChatService::verify_local_presence`]).
+//! - Where nothing guards the data dir ([`OffGuard::Unguarded`]), only "until
+//!   I quit Ligus": a turn there can reach the data dir and the MAC key, so
+//!   it could re-sign the file with `keep: true`; such a host refuses to set
+//!   a kept switch and reads one as ended at its next start
+//!   ([`one_off_only`]). That stops the switch outliving the session, not an
+//!   unconfined agent: it can leave other programs behind (the docs say so).
+//!
 //! ## Which turns
 //!
 //! [`decide`]: only when the turn's agent is this device's person's own, every
 //! person behind the turn is that person (a teammate's message, hand-off or
 //! workflow run keeps the turn sandboxed), the workspace's rule allows it
-//! (`WorkspaceSandboxSet.unsandboxedTurns`, the Owner's), a workspace with
+//! (`WorkspaceSandboxSet.unsandboxedTurns`, the Owner's; unset, allowed only
+//! in a one-person workspace), a workspace with
 //! other human members also has the device's "also in shared workspaces"
 //! tick, and the chat isn't locked down and the workspace isn't in Guarded
 //! mode (then: sandboxed, with a note). Turns started outside a turn (the
@@ -66,6 +82,76 @@ pub const REMIND_EVERY_MS: i64 = 7 * 86_400_000;
 pub const MAC_SECRET: (&str, &str) = ("device", "sandbox-off-mac");
 /// The presence challenge's domain.
 const CHALLENGE_CONTEXT: &[u8] = b"ligus.sandbox-off.v1\0";
+
+/// `LIGUS_REQUIRE_SANDBOX` is on for this process: the host must run every
+/// agent turn in the sandbox, so the off-switch never applies here. Fail
+/// closed: any value but empty or an explicit off (`0`, `false`, `no`, `off`,
+/// any case) requires it. In this crate's own tests it is off unless a test
+/// sets it ([`set_required_for_tests`]), so CI's `LIGUS_REQUIRE_SANDBOX=1`
+/// doesn't change what the unit tests exercise.
+pub fn required() -> bool {
+    #[cfg(test)]
+    {
+        REQUIRED_FOR_TESTS.with(|c| c.get())
+    }
+    #[cfg(not(test))]
+    {
+        require_value(ligus_core::names::env_opt("LIGUS_REQUIRE_SANDBOX").as_deref())
+    }
+}
+
+/// How `LIGUS_REQUIRE_SANDBOX`'s value reads ([`required`]).
+pub fn require_value(v: Option<&str>) -> bool {
+    let Some(v) = v.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    !matches!(v.as_str(), "0" | "false" | "no" | "off")
+}
+
+#[cfg(test)]
+thread_local! {
+    static REQUIRED_FOR_TESTS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Set [`required`] for this test thread.
+#[cfg(test)]
+pub fn set_required_for_tests(on: bool) {
+    REQUIRED_FOR_TESTS.with(|c| c.set(on));
+}
+
+/// Why the switch isn't available on a host with `LIGUS_REQUIRE_SANDBOX`
+/// (Settings, `ligus sandbox`, `ligus doctor`).
+pub const REQUIRED_REASON: &str =
+    "this host was started with LIGUS_REQUIRE_SANDBOX, which requires the sandbox for every agent turn (on Kubernetes, the chart's agentSandbox.require)";
+
+/// Whether a host with `guard` allows only a one-off switch ("until I quit
+/// Ligus", never "Keep it off"). Where nothing guards the data dir, an
+/// unsandboxed turn could re-sign the setting with `keep: true`; a host that
+/// never honours a kept switch makes that pointless past a restart.
+pub fn one_off_only(guard: OffGuard) -> bool {
+    guard == OffGuard::Unguarded
+}
+
+/// Why "Keep it off" is refused on a host with `guard`, if it is.
+pub fn keep_refusal(guard: OffGuard) -> Option<&'static str> {
+    one_off_only(guard).then_some(
+        "\"Keep it off\" isn't available on this device: nothing keeps an unsandboxed agent away from Ligus's own data here, so the \
+         switch is only ever until Ligus quits",
+    )
+}
+
+/// `loaded` as a host with `guard`, started at `started_ms`, honours it: on
+/// a one-off-only host a kept switch set before this start has ended.
+pub fn as_honoured(loaded: Loaded, guard: OffGuard, started_ms: i64) -> Loaded {
+    match loaded {
+        Loaded::On(sw) if one_off_only(guard) && sw.keep && sw.set_at_ms < started_ms => Loaded::Ended,
+        l => l,
+    }
+}
+
+/// How far ahead of this clock a setting's time may be (clock skew between
+/// the process that wrote it and this one).
+const FUTURE_SKEW_MS: i64 = 10 * 60_000;
 
 /// The switch, as its person set it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +238,11 @@ pub fn read(data_dir: &Path, key: Option<&[u8]>, device_id: Uuid, started_ms: i6
     let sw = stored.switch;
     if sw.v != 1 || sw.device_id != device_id {
         return Loaded::Tampered(format!("{FILE} was set on another device"));
+    }
+    // Set in the future: it would outlive every restart ("until I quit
+    // Ligus" ends only for a process started after it was set).
+    if sw.set_at_ms > now_ms().saturating_add(FUTURE_SKEW_MS) {
+        return Loaded::Tampered(format!("{FILE} says it was set in the future"));
     }
     if !sw.keep && sw.set_at_ms < started_ms {
         return Loaded::Ended;
@@ -289,7 +380,8 @@ fn load_with(data_dir: &Path, store: &dyn SecretStore, device_id: Uuid, started_
 pub fn current() -> Option<OffSwitch> {
     let g = slot().read().unwrap_or_else(|e| e.into_inner());
     let h = g.as_ref()?;
-    match load_with(&h.data_dir, h.store.as_ref(), h.device_id, h.started_ms) {
+    let loaded = load_with(&h.data_dir, h.store.as_ref(), h.device_id, h.started_ms);
+    match as_honoured(loaded, crate::executor::off_guard(), h.started_ms) {
         Loaded::On(sw) => Some(sw),
         Loaded::Absent => None,
         Loaded::Ended => {
@@ -307,8 +399,16 @@ pub fn current() -> Option<OffSwitch> {
 /// Turn the sandbox off on this host, after the host verified its person's
 /// presence (`via` says how). Returns the switch now in force.
 pub fn turn_off(opts: OffOptions, via: &str) -> Result<OffSwitch, String> {
+    if required() {
+        return Err(format!("the sandbox can't be turned off here: {REQUIRED_REASON}"));
+    }
     let g = slot().read().unwrap_or_else(|e| e.into_inner());
     let h = g.as_ref().ok_or("this process has no sandbox switch")?;
+    if opts.keep {
+        if let Some(why) = keep_refusal(crate::executor::off_guard()) {
+            return Err(why.to_string());
+        }
+    }
     turn_off_in(&h.data_dir, h.store.as_ref(), h.device_id, opts, via, None, now_ms())
 }
 
@@ -468,6 +568,9 @@ pub struct TurnFacts {
     /// Some workspace on this device has another human member (or the list
     /// couldn't be read).
     pub device_has_shared_workspace: bool,
+    /// The host runs with `LIGUS_REQUIRE_SANDBOX` ([`required`]): no switch
+    /// applies.
+    pub sandbox_required: bool,
 }
 
 /// What a host does with a turn.
@@ -504,6 +607,10 @@ pub fn sandbox_back_note(by: TightenedBy) -> String {
 /// the host's guard. Pure.
 pub fn decide(switch: Option<&OffSwitch>, f: &TurnFacts, guard: OffGuard) -> Decision {
     let Some(sw) = switch else { return Decision::Sandboxed };
+    // LIGUS_REQUIRE_SANDBOX: the switch never applies on this host.
+    if f.sandbox_required {
+        return Decision::Sandboxed;
+    }
     // Never another person's agent, and never a turn anyone else started.
     if !f.agent_is_mine || !f.people_all_me {
         return Decision::Sandboxed;

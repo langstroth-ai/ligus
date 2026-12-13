@@ -2067,14 +2067,54 @@ fn unconfined_runs_only_a_turn_cleared_to_run_unsandboxed() {
     let policy = TurnPolicy { unsandboxed: Some(OffGuard::Unguarded), ..isolated() };
     let p = with_turn_sync(policy, || prepare_with(&Unconfined, spec())).expect("cleared: runs");
     assert_eq!(p.guard.unsandboxed(), Some(OffGuard::Unguarded));
-    // The env is still the plan's allow-list, with no proxy variables.
+    // The env is still the plan's allow-list, plus the same proxy variables
+    // a sandboxed turn gets when the plan goes through the proxy.
     let env: Vec<String> = p.command.get_envs().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
-    assert!(!env.iter().any(|k| k.eq_ignore_ascii_case("https_proxy")), "{env:?}");
+    let proxied = matches!(p.guard.plan().egress, EgressPlan::Proxy { .. });
+    assert_eq!(env.iter().any(|k| k.eq_ignore_ascii_case("https_proxy")), proxied, "{env:?}");
     assert!(turn_allowed_for(ModelProviderKind::ClaudeCode, Some(OffGuard::Unguarded)).is_ok());
     // Outside a turn (the summarizer, a title), never.
     let outside = with_turn_sync(TurnPolicy::outside_turn(HostKind::Desktop), || prepare_with(&Unconfined, spec()).err());
     assert!(outside.is_some());
     assert_eq!(TurnPolicy::outside_turn(HostKind::Desktop).unsandboxed, None);
+}
+
+/// An unsandboxed turn still starts the egress proxy and gets the same proxy
+/// environment as a sandboxed one, so linked hosts, an access card's grants
+/// (and this device's GitHub login) keep working. Without OS confinement the
+/// proxy is cooperative: the child is pointed at it, nothing more.
+#[test]
+fn an_unsandboxed_turn_keeps_the_egress_proxy_and_its_settings() {
+    let wt = tempfile::tempdir().unwrap();
+    let live = crate::egress::LiveGrants::new();
+    let mut policy = isolated();
+    policy.linked_hosts = vec!["docs.example.org".into()];
+    policy.access = Some(live.clone());
+    let spec = || SpawnSpec::new(Purpose::Agent(ModelProviderKind::ClaudeCode), "/bin/sh", ["-c", "true"]).cwd(Some(wt.path()));
+    let env_of = |p: &Prepared| -> std::collections::BTreeMap<String, String> {
+        p.command
+            .get_envs()
+            .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), v?.to_string_lossy().into_owned())))
+            .collect()
+    };
+    let unsandboxed = TurnPolicy { unsandboxed: Some(OffGuard::Unguarded), ..policy.clone() };
+    let p = with_turn_sync(unsandboxed, || prepare_with(&Unconfined, spec())).expect("cleared: runs");
+    assert_eq!(p.guard.unsandboxed(), Some(OffGuard::Unguarded));
+    let plan = p.guard.plan();
+    assert!(matches!(plan.egress, EgressPlan::Proxy { .. }), "{:?}", plan.egress);
+    assert!(plan.granted, "the access card's grants still apply");
+    assert!(!plan.linked.is_empty(), "the linked hosts still apply: {:?}", plan.linked);
+    assert!(p.guard.proxy.is_some(), "the proxy runs for an unsandboxed turn");
+    let env = env_of(&p);
+    let url = env.get("HTTPS_PROXY").expect("HTTPS_PROXY set");
+    assert!(url.contains("127.0.0.1"), "{url}");
+    for k in ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY"] {
+        assert!(env.contains_key(k), "{k} missing: {env:?}");
+    }
+    // The same proxy variables a sandboxed turn's plan gets (plan_env).
+    let sandboxed_keys: std::collections::BTreeSet<String> = plan_env(plan, p.guard.proxy.as_ref()).into_iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+    let keys: std::collections::BTreeSet<String> = env.keys().cloned().collect();
+    assert_eq!(keys, sandboxed_keys);
 }
 
 /// The guard lists Ligus's data dirs and token files and opens only the

@@ -9,7 +9,7 @@ fn switch(shared: bool) -> OffSwitch {
 }
 
 fn facts() -> TurnFacts {
-    TurnFacts { agent_is_mine: true, people_all_me: true, solo: true, rule_allows: true, tightened: None, device_has_shared_workspace: false }
+    TurnFacts { agent_is_mine: true, people_all_me: true, solo: true, rule_allows: true, tightened: None, device_has_shared_workspace: false, sandbox_required: false }
 }
 
 /// Every combination of the facts, the shared tick and the host's guard:
@@ -32,6 +32,7 @@ fn the_switch_covers_only_this_persons_own_turns() {
                     rule_allows: b(3),
                     tightened: t,
                     device_has_shared_workspace: b(4) || !b(2),
+                    sandbox_required: false,
                 };
                 let sw = switch(b(5));
                 let on = b(6);
@@ -227,4 +228,81 @@ fn turning_it_back_on_remembers_when_it_was_off() {
     turn_on_in(d.path(), 9_000).unwrap();
     assert!(!d.path().join(FILE).exists());
     assert_eq!(last_off(d.path()), Some(LastOff { set_at_ms: 5_000, ended_at_ms: 9_000 }));
+}
+
+// ---------------------------------------------------------------------------
+// LIGUS_REQUIRE_SANDBOX
+// ---------------------------------------------------------------------------
+
+/// A host that requires the sandbox never runs a turn without it, whatever
+/// the switch and the facts say: every combination decides Sandboxed.
+#[test]
+fn a_host_that_requires_the_sandbox_ignores_the_switch() {
+    for tight in [None, Some(TightenedBy::Lockdown)] {
+        for guard in [OffGuard::DataDirGuard, OffGuard::Unguarded] {
+            for shared in [false, true] {
+                let f = TurnFacts { sandbox_required: true, tightened: tight, ..facts() };
+                assert_eq!(decide(Some(&switch(shared)), &f, guard), Decision::Sandboxed, "{f:?} {guard:?}");
+            }
+        }
+    }
+    // The same facts without it: unsandboxed (the switch file is honoured).
+    assert_eq!(decide(Some(&switch(false)), &facts(), OffGuard::DataDirGuard), Decision::Unsandboxed(OffGuard::DataDirGuard));
+}
+
+/// LIGUS_REQUIRE_SANDBOX reads fail closed: anything but empty or an
+/// explicit off requires the sandbox.
+#[test]
+fn the_require_sandbox_value_fails_closed() {
+    for on in ["1", "true", "TRUE", "yes", "on", "typo", " 1 "] {
+        assert!(require_value(Some(on)), "{on}");
+    }
+    for off in ["0", "false", "No", "OFF", "", "  "] {
+        assert!(!require_value(Some(off)), "{off:?}");
+    }
+    assert!(!require_value(None));
+}
+
+/// With LIGUS_REQUIRE_SANDBOX a host refuses to turn the switch off, even
+/// with a configured switch and its person's confirmation, and the
+/// executor's pre-check judges a cleared turn as a sandboxed one.
+#[test]
+fn turning_it_off_is_refused_when_the_sandbox_is_required() {
+    set_required_for_tests(true);
+    let err = turn_off(OffOptions::default(), "touch-id").unwrap_err();
+    assert!(err.contains("LIGUS_REQUIRE_SANDBOX"), "{err}");
+    let cli = crate::executor::turn_allowed_for(ligus_core::ModelProviderKind::ClaudeCode, Some(OffGuard::DataDirGuard));
+    assert_eq!(cli, crate::executor::turn_allowed(ligus_core::ModelProviderKind::ClaudeCode), "judged as sandboxed");
+    set_required_for_tests(false);
+}
+
+// ---------------------------------------------------------------------------
+// Where nothing guards the data dir: one-off only
+// ---------------------------------------------------------------------------
+
+/// An unguarded host (Landlock tier, native Windows) never honours a kept
+/// switch past a restart: one an agent re-signed with `keep: true` ends at
+/// the next start, just like "until I quit Ligus". A guarded host keeps it.
+#[test]
+fn an_unguarded_host_honours_a_kept_switch_only_until_restart() {
+    let (d, s) = store();
+    let dev = Uuid::from_u128(7);
+    let kept = turn_off_in(d.path(), &s, dev, OffOptions { keep: true, shared_workspaces: false }, "touch-id", None, 5_000).unwrap();
+    let key = mac_key(&s, false).unwrap().unwrap();
+    let after_restart = || read(d.path(), Some(&key), dev, 6_000);
+    assert_eq!(as_honoured(after_restart(), OffGuard::DataDirGuard, 6_000), Loaded::On(kept.clone()));
+    assert_eq!(as_honoured(after_restart(), OffGuard::Unguarded, 6_000), Loaded::Ended);
+    // The process that set it still sees it on (until it quits).
+    assert_eq!(as_honoured(read(d.path(), Some(&key), dev, 4_000), OffGuard::Unguarded, 4_000), Loaded::On(kept));
+    assert!(keep_refusal(OffGuard::Unguarded).is_some() && keep_refusal(OffGuard::DataDirGuard).is_none());
+}
+
+/// A setting dated in the future would outlive every restart: tampered.
+#[test]
+fn a_setting_dated_in_the_future_is_tampered() {
+    let (d, s) = store();
+    let dev = Uuid::from_u128(7);
+    turn_off_in(d.path(), &s, dev, OffOptions::default(), "touch-id", None, now_ms() + 86_400_000).unwrap();
+    let key = mac_key(&s, false).unwrap().unwrap();
+    assert!(matches!(read(d.path(), Some(&key), dev, now_ms()), Loaded::Tampered(_)));
 }

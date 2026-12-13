@@ -43,14 +43,28 @@ fn presence_kind() -> &'static str {
     }
 }
 
+/// Why the switch isn't available on this device now (Settings shows it in
+/// place of the button): the host requires the sandbox, or nothing guards
+/// Ligus's data here and a shared workspace is on it. Empty: available.
+fn limit(required: bool, guard: ligus_runtime::executor::OffGuard, device_has_shared_workspace: bool) -> String {
+    if required {
+        return ligus_runtime::sandbox_off::REQUIRED_REASON.to_string();
+    }
+    ligus_runtime::sandbox_off::unguarded_limit(guard, device_has_shared_workspace).unwrap_or_default().to_string()
+}
+
 /// The switch as Settings shows it, for the active workspace.
 pub(crate) fn switch_dto(state: &AppState) -> ligus_proto::SandboxSwitchDto {
     let guard = ligus_runtime::executor::off_guard();
-    let sw = ligus_runtime::sandbox_off::current();
+    // LIGUS_REQUIRE_SANDBOX: no switch applies here (whatever the data dir
+    // holds), and Settings says why.
+    let required = ligus_runtime::sandbox_off::required();
+    let sw = ligus_runtime::sandbox_off::current().filter(|_| !required);
     let ws = state.active_workspace_id();
     let svc = state.service.lock().unwrap();
     let shared = svc.device_has_shared_workspace();
     let rule = svc.unsandboxed_turns_rule(ws);
+    let ws_solo = svc.workspace_is_solo(ws);
     let config = svc.load_in(ws, ligus_core::workspace_config_session_id(ws)).ok().flatten();
     let me = svc.author().id.clone();
     let local = svc.is_local_workspace(ws);
@@ -71,9 +85,9 @@ pub(crate) fn switch_dto(state: &AppState) -> ligus_proto::SandboxSwitchDto {
         tier: ligus_runtime::executor::sandbox_status().tier().to_string(),
         warning: ligus_runtime::sandbox_off::warning(guard, ligus_runtime::sandbox_off::device_word()),
         device_has_shared_workspace: shared,
-        limit: ligus_runtime::sandbox_off::unguarded_limit(guard, shared).unwrap_or_default().to_string(),
+        limit: limit(required, guard, shared),
         presence: presence_kind().into(),
-        workspace_rule: if ligus_core::sandbox::UnsandboxedTurns::allows(rule) { "allowed".into() } else { "forbidden".into() },
+        workspace_rule: if ligus_core::sandbox::UnsandboxedTurns::allows(rule, ws_solo) { "allowed".into() } else { "forbidden".into() },
         can_set_rule,
         solo,
         reminder_due: sw.as_ref().is_some_and(|s| ligus_runtime::sandbox_off::reminder_due(s, now_ms())),
@@ -105,10 +119,18 @@ pub(crate) async fn set_sandbox_switch(
             let _ = tauri::Emitter::emit(app, "sandbox://changed", ());
             return Ok(switch_dto(&state));
         }
+        if ligus_runtime::sandbox_off::required() {
+            return Err(format!("The sandbox can't be turned off on this device: {}.", ligus_runtime::sandbox_off::REQUIRED_REASON));
+        }
         if keep && !confirm_keep {
             return Err("\"Keep it off\" needs its second confirmation".into());
         }
         let guard = ligus_runtime::executor::off_guard();
+        if keep {
+            if let Some(why) = ligus_runtime::sandbox_off::keep_refusal(guard) {
+                return Err(why.to_string());
+            }
+        }
         if guard == ligus_runtime::executor::OffGuard::Unguarded && state.service.lock().unwrap().device_has_shared_workspace() {
             return Err(ligus_runtime::sandbox_off::unguarded_limit(guard, true).unwrap_or_default().to_string());
         }
@@ -176,6 +198,21 @@ fn confirm_its_you(app: &AppHandle, state: &AppState, opts: ligus_runtime::sandb
 
 #[cfg(test)]
 mod tests {
+    /// LIGUS_REQUIRE_SANDBOX: Settings shows the switch as unavailable, and
+    /// why, on every tier.
+    #[test]
+    fn settings_shows_the_switch_unavailable_when_the_sandbox_is_required() {
+        use ligus_runtime::executor::OffGuard;
+        for guard in [OffGuard::DataDirGuard, OffGuard::Unguarded] {
+            for shared in [false, true] {
+                let l = super::limit(true, guard, shared);
+                assert!(l.contains("LIGUS_REQUIRE_SANDBOX"), "{l}");
+            }
+        }
+        assert_eq!(super::limit(false, OffGuard::DataDirGuard, true), "");
+        assert!(!super::limit(false, OffGuard::Unguarded, true).is_empty());
+    }
+
     #[test]
     fn the_settings_presence_matches_the_platform() {
         let p = super::presence_kind();

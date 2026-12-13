@@ -221,11 +221,14 @@ pub struct AgentGrant {
 
 /// A workspace's rule for turns a device's person runs without the sandbox
 /// (the device-local "Run my agents without the sandbox on this device"
-/// switch). The Owner's, set with a passkey on `WorkspaceSandboxSet`; absent
-/// means [`UnsandboxedTurns::Allowed`]. Even where allowed, a device applies
-/// it only to its own person's agents in turns only that person started, a
-/// workspace with other human members also needs the device's own "also in
-/// shared workspaces" tick, and Guarded mode or a chat lockdown always wins.
+/// switch). The Owner's, set with a passkey on `WorkspaceSandboxSet`. Absent,
+/// the default depends on the workspace: allowed where its person is the only
+/// human member, forbidden as soon as there is more than one
+/// ([`UnsandboxedTurns::allows`]); an explicit Owner-set value wins either
+/// way. Even where allowed, a device applies it only to its own person's
+/// agents in turns only that person started, a workspace with other human
+/// members also needs the device's own "also in shared workspaces" tick, and
+/// Guarded mode or a chat lockdown always wins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum UnsandboxedTurns {
@@ -238,9 +241,17 @@ pub enum UnsandboxedTurns {
 
 impl UnsandboxedTurns {
     /// Whether devices may run their person's own turns unsandboxed in a
-    /// workspace with this rule (`None`: the default, allowed).
-    pub fn allows(rule: Option<UnsandboxedTurns>) -> bool {
-        matches!(rule, None | Some(UnsandboxedTurns::Allowed))
+    /// workspace with this rule. `None` (no Owner has set it) is the default:
+    /// allowed only in a one-person workspace (`solo`: at most one human
+    /// member), forbidden in any workspace with more than one. An explicit
+    /// `Allowed` or `Forbidden` wins either way; a value this build doesn't
+    /// know reads as forbidden.
+    pub fn allows(rule: Option<UnsandboxedTurns>, solo: bool) -> bool {
+        match rule {
+            None => solo,
+            Some(UnsandboxedTurns::Allowed) => true,
+            Some(UnsandboxedTurns::Forbidden | UnsandboxedTurns::Unknown) => false,
+        }
     }
 }
 

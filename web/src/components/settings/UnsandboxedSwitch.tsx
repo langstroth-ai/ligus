@@ -27,6 +27,7 @@ export function useSandboxSwitch() {
 
 /// One line saying what the switch is doing now.
 export function switchLine(s: SandboxSwitchDto): string {
+  if (!s.unsandboxed && s.limit) return `Not available on this device: ${s.limit}.`;
   if (!s.unsandboxed) return "Off: your agents run in the sandbox.";
   const how = s.keep ? `Kept off since ${new Date(s.setAt).toLocaleDateString()}` : "On until you quit Ligus";
   const guard = s.guard === "data-dir-guard" ? "Ligus's own data stays guarded" : "no protection at all on this device";
@@ -71,6 +72,9 @@ export function UnsandboxedSheet({ s, onClose }: { s: SandboxSwitchDto; onClose:
     onError: (e) => toast.error(`Couldn't change the workspace rule: ${errMsg(e)}`),
   });
   const blocked = s.limit !== "";
+  // Nothing guards Ligus's own data here: an unsandboxed agent could re-sign
+  // a kept switch, so this device offers only "until I quit Ligus".
+  const oneOffOnly = s.guard === "off";
   const ready = !blocked && (!keep || keepConfirmed) && !off.isPending;
   return (
     <Modal
@@ -108,11 +112,18 @@ export function UnsandboxedSheet({ s, onClose }: { s: SandboxSwitchDto; onClose:
               <input type="radio" name="unsandboxed-duration" checked={!keep} onChange={() => (setKeep(false), setKeepConfirmed(false))} />
               Until I quit Ligus
             </label>
-            <label className="flex items-center gap-2">
-              <input type="radio" name="unsandboxed-duration" checked={keep} onChange={() => setKeep(true)} />
-              Keep it off
-            </label>
-            {keep && (
+            {oneOffOnly ? (
+              <p className="text-[12px] text-ink-soft" data-testid="unsandboxed-one-off">
+                Keep it off isn't available on this device: nothing keeps an agent away from Ligus's own data here, so it is only ever until you
+                quit Ligus.
+              </p>
+            ) : (
+              <label className="flex items-center gap-2">
+                <input type="radio" name="unsandboxed-duration" checked={keep} onChange={() => setKeep(true)} />
+                Keep it off
+              </label>
+            )}
+            {keep && !oneOffOnly && (
               <label className="ml-6 flex items-center gap-2">
                 <input type="checkbox" checked={keepConfirmed} onChange={(e) => setKeepConfirmed(e.target.checked)} />
                 Yes, keep it off after Ligus restarts. Remind me every 7 days.
@@ -147,8 +158,8 @@ export function UnsandboxedSheet({ s, onClose }: { s: SandboxSwitchDto; onClose:
             />
           </div>
           <p className="mt-1 text-[12px] text-ink-soft">
-            {s.canSetRule ? "Your call as the Owner, with your passkey." : "The workspace Owner decides this."} Guarded mode and a locked-down
-            chat always keep the sandbox on.
+            {s.canSetRule ? "Your call as the Owner, with your passkey." : "The workspace Owner decides this."} Off unless the Owner turns it on
+            in a workspace with more than one person. Guarded mode and a locked-down chat always keep the sandbox on.
           </p>
         </div>
       )}
@@ -176,7 +187,7 @@ export function UnsandboxedRow() {
           on={s.unsandboxed}
           onChange={(v) => (v ? setOpen(true) : on.mutate())}
           label="Run my agents without the sandbox on this device"
-          disabled={on.isPending}
+          disabled={on.isPending || (!s.unsandboxed && s.limit !== "")}
         />
       </div>
       <p className="text-[12px] text-ink-soft">

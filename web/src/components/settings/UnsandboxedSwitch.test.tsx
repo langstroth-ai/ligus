@@ -76,6 +76,20 @@ describe("UnsandboxedSheet", () => {
     expect(screen.getByRole("button", { name: "Turn the sandbox off" })).toBeDisabled();
   });
 
+  it("says why when this host requires the sandbox (LIGUS_REQUIRE_SANDBOX)", () => {
+    const limit = "this host was started with LIGUS_REQUIRE_SANDBOX, which requires the sandbox for every agent turn";
+    sheet({ ...base, limit });
+    expect(screen.getByRole("alert").textContent).toContain("LIGUS_REQUIRE_SANDBOX");
+    expect(screen.getByRole("button", { name: "Turn the sandbox off" })).toBeDisabled();
+    expect(switchLine({ ...base, limit })).toBe(`Not available on this device: ${limit}.`);
+  });
+
+  it("offers only until quit where nothing guards Ligus's data", () => {
+    sheet({ ...base, guard: "off", deviceHasSharedWorkspace: false });
+    expect(screen.queryByRole("radio", { name: "Keep it off" })).toBeNull();
+    expect(screen.getByTestId("unsandboxed-one-off").textContent).toContain("only ever until you quit Ligus");
+  });
+
   it("leaves the workspace rule to its Owner", async () => {
     sheet(base);
     expect(screen.getByRole("switch", { name: /Members may run their own agents/ })).toBeDisabled();

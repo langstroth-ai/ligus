@@ -330,9 +330,12 @@ impl ChatService {
             agent_is_mine: false,
             people_all_me: false,
             solo: false,
-            rule_allows: ligus_core::sandbox::UnsandboxedTurns::allows(self.unsandboxed_turns_rule(workspace_id)),
+            // Judged below, once it is known whether the workspace is solo
+            // (the rule's default depends on it).
+            rule_allows: false,
             tightened: None,
             device_has_shared_workspace: self.device_has_shared_workspace(),
+            sandbox_required: crate::sandbox_off::required(),
         };
         let Some(session) = self.load_in(workspace_id, session_id)? else { return Ok(f) };
         let envelope = ligus_core::sandbox::envelope_for_session(&session);
@@ -348,6 +351,7 @@ impl ChatService {
             f.agent_is_mine = person.is_none();
             f.people_all_me = person.is_none();
             f.solo = true;
+            f.rule_allows = true;
             return Ok(f);
         }
         let links = self.device_links(session.workspace_id).unwrap_or_default();
@@ -356,6 +360,8 @@ impl ChatService {
             None => links.person(&self.author().id).to_string(),
         };
         f.solo = crate::turn_dispatch::human_member_count(&session, &links) <= 1;
+        // The Owner's rule; unset, allowed only in a one-person workspace.
+        f.rule_allows = ligus_core::sandbox::UnsandboxedTurns::allows(self.unsandboxed_turns_rule(workspace_id), f.solo);
         f.agent_is_mine = match agent_id {
             // This device's own `@ligus` runs on its person's credentials (a
             // box's `@ligus` is no person's).
@@ -382,6 +388,23 @@ impl ChatService {
         Ok(f)
     }
 
+    /// Whether `workspace_id` has at most one human member (this device's
+    /// local workspace always does). Fail closed: `false` when its roster
+    /// can't be read, so the unsandboxed-turns rule's default reads as
+    /// forbidden ([`ligus_core::sandbox::UnsandboxedTurns::allows`]).
+    pub fn workspace_is_solo(&self, workspace_id: Uuid) -> bool {
+        if self.is_local_workspace(workspace_id) {
+            return true;
+        }
+        match self.load_in(workspace_id, ligus_core::workspace_config_session_id(workspace_id)) {
+            Ok(Some(cfg)) => {
+                let links = self.device_links(workspace_id).unwrap_or_default();
+                crate::turn_dispatch::human_member_count(&cfg, &links) <= 1
+            }
+            _ => false,
+        }
+    }
+
     /// Whether any workspace on this device has a human member other than
     /// this device's person (fail closed: `true` when it can't tell).
     pub fn device_has_shared_workspace(&self) -> bool {
@@ -402,14 +425,20 @@ impl ChatService {
     /// switch covers the turn ([`crate::sandbox_off::decide`]). No trigger
     /// (a turn with no message behind it): sandboxed.
     pub fn unsandboxed_turn(&self, workspace_id: Uuid, session_id: Uuid, trigger: Option<Uuid>, agent_id: Option<Uuid>) -> crate::sandbox_off::Decision {
+        // LIGUS_REQUIRE_SANDBOX: no switch applies on this host, whatever
+        // the data dir holds.
+        if crate::sandbox_off::required() {
+            return crate::sandbox_off::Decision::Sandboxed;
+        }
         let Some(switch) = crate::sandbox_off::current() else { return crate::sandbox_off::Decision::Sandboxed };
         let Some(trigger) = trigger else { return crate::sandbox_off::Decision::Sandboxed };
-        // A box's switch is for the person who turned it off; one who isn't
-        // a member here covers nothing here.
+        // A box's switch is for the person who turned it off, and only while
+        // they are an Admin or Owner here (the current roster): one who isn't
+        // a member here, or was demoted, covers nothing here.
         let person = match switch.person {
             Some(account) => match self.member_of_account(workspace_id, account) {
-                Some(m) => Some(m),
-                None => return crate::sandbox_off::Decision::Sandboxed,
+                Some(m) if self.account_may_unsandbox_a_box(workspace_id, account) => Some(m),
+                _ => return crate::sandbox_off::Decision::Sandboxed,
             },
             None => None,
         };

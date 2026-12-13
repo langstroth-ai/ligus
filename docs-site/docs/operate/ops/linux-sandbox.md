@@ -98,7 +98,17 @@ What stays confined depends on the tier:
   and database stay out of reach.
 - **landlock** and **unconfined**: nothing. Landlock rules can only allow,
   so "everything except the data dir" can't be expressed safely. The switch
-  is then refused while any workspace on the host has another member.
+  is then refused while any workspace on the host has another member, and
+  it is one-off only (no `--keep`): an unconfined turn can reach the data
+  dir and could re-sign the setting, so a kept one reads as ended at the
+  next start.
+
+On any tier the turn still goes through the egress proxy's environment
+(`HTTPS_PROXY`), but without confinement that is cooperative, not enforced.
+A host started with `LIGUS_REQUIRE_SANDBOX=1` never runs a turn without the
+sandbox: `ligus sandbox off` exits 6 there and an existing setting is
+ignored. On a box only an Admin or Owner of every workspace on it may turn
+the sandbox off.
 
 So a box meant to run agents unsandboxed in a shared workspace needs the
 bwrap tier (on Ubuntu 24.04, the profile below).

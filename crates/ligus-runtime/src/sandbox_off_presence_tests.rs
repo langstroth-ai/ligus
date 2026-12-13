@@ -96,23 +96,32 @@ async fn only_this_devices_person_turns_the_sandbox_off_from_a_terminal() {
     assert!(mac.svc.verify_local_presence(&c, &stranger.assert(&c)).is_err());
 
     // A box (a service member) has no person: the switch there is for
-    // whichever member proves their presence at its terminal.
+    // the member who proves their presence at its terminal, and only an
+    // Admin or Owner of every workspace it would apply to may.
     let mut store = EventStore::open(tmp.path().join("box.db")).unwrap();
     let mut engine = SyncEngine::new(RelayClient::new(&relay), ws.to_string()).with_room_workspace(ws).with_key(ligus_core::derive_workspace_key(PASSPHRASE));
     engine.pull(&mut store).await.unwrap();
-    let a_box = ChatService::new(
-        store,
-        ligus_core::crypto::SigningKeypair::generate().unwrap(),
-        ligus_core::crypto::SigningKeypair::generate().unwrap(),
-        ligus_core::ActorIdentity::new("box-1", "build-1", ligus_core::ActorKind::Service),
-    );
-    let t = a_box.verify_local_presence(&c, &taylor.key().assert(&c)).unwrap();
-    assert_eq!(Some(t.account), taylor.svc.author().account_id);
-    assert_eq!(a_box.member_of_account(ws, t.account).as_deref(), Some(taylor.svc.author().id.as_str()));
+    let open_box = |store: EventStore| {
+        ChatService::new(
+            store,
+            ligus_core::crypto::SigningKeypair::generate().unwrap(),
+            ligus_core::crypto::SigningKeypair::generate().unwrap(),
+            ligus_core::ActorIdentity::new("box-1", "build-1", ligus_core::ActorKind::Service),
+        )
+    };
+    let a_box = open_box(store);
+    let taylor_account = taylor.svc.author().account_id.unwrap();
+    // Taylor is a member, not an Admin: refused at the box.
+    let err = a_box.verify_local_presence(&c, &taylor.key().assert(&c)).unwrap_err().to_string();
+    assert!(err.contains("needs an Admin or Owner of every workspace"), "{err}");
+    assert!(!a_box.account_may_unsandbox_a_box(ws, taylor_account));
+    // The Owner may.
+    let o = a_box.verify_local_presence(&c, &mac.key().assert(&c)).unwrap();
+    assert_eq!(Some(o.account), mac.svc.author().account_id);
+    assert!(a_box.account_may_unsandbox_a_box(ws, o.account));
     assert!(a_box.verify_local_presence(&c, &stranger.assert(&c)).is_err());
     drop(a_box);
-    // A member who was removed is nobody at the box, even though their
-    // passkey stays on the log.
+    // Made an Admin, Taylor may too.
     struct Key(Uuid);
     impl crate::chat_service::PresenceProvider for Key {
         fn assert(&self, req: &crate::chat_service::PresenceRequest) -> Result<ligus_core::presence::PresenceAssertion, String> {
@@ -121,16 +130,33 @@ async fn only_this_devices_person_turns_the_sandbox_off_from_a_terminal() {
     }
     mac.svc.set_presence_provider(Some(std::sync::Arc::new(Key(mac.svc.author().account_id.unwrap()))));
     let taylor_id = taylor.svc.author().id.clone();
+    mac.svc.set_member_role(cfg, ws, taylor_id.clone(), ligus_core::WorkspaceRole::Admin).unwrap();
+    mac.sync().await;
+    let mut store = EventStore::open(tmp.path().join("box.db")).unwrap();
+    engine.pull(&mut store).await.unwrap();
+    let a_box = open_box(store);
+    let t = a_box.verify_local_presence(&c, &taylor.key().assert(&c)).unwrap();
+    assert_eq!(Some(t.account), taylor.svc.author().account_id);
+    assert_eq!(a_box.member_of_account(ws, t.account).as_deref(), Some(taylor.svc.author().id.as_str()));
+    assert!(a_box.account_may_unsandbox_a_box(ws, t.account));
+    drop(a_box);
+    // Demoted again, the switch Taylor set no longer covers their turns
+    // here (checked at the current roster, every turn).
+    mac.svc.set_member_role(cfg, ws, taylor_id.clone(), ligus_core::WorkspaceRole::Contributor).unwrap();
+    mac.sync().await;
+    let mut store = EventStore::open(tmp.path().join("box.db")).unwrap();
+    engine.pull(&mut store).await.unwrap();
+    let a_box = open_box(store);
+    assert!(!a_box.account_may_unsandbox_a_box(ws, taylor_account));
+    drop(a_box);
+    // A member who was removed is nobody at the box, even though their
+    // passkey stays on the log.
     mac.svc.remove_member(cfg, ws, taylor_id).unwrap();
     mac.sync().await;
     let mut store = EventStore::open(tmp.path().join("box.db")).unwrap();
     engine.pull(&mut store).await.unwrap();
-    let a_box = ChatService::new(
-        store,
-        ligus_core::crypto::SigningKeypair::generate().unwrap(),
-        ligus_core::crypto::SigningKeypair::generate().unwrap(),
-        ligus_core::ActorIdentity::new("box-1", "build-1", ligus_core::ActorKind::Service),
-    );
+    let a_box = open_box(store);
     let err = a_box.verify_local_presence(&c, &taylor.key().assert(&c)).unwrap_err().to_string();
     assert!(err.contains("isn't a current member's"), "{err}");
+    assert!(!a_box.account_may_unsandbox_a_box(ws, taylor_account));
 }

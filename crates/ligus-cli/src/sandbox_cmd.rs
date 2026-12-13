@@ -7,6 +7,9 @@
 //!   workspace role, and `--keep` a second confirmation. It covers only that
 //!   person's own agents in turns only they started; teammates' turns stay
 //!   sandboxed.
+//!   On a box (a service member, which has no person of its own) the person
+//!   must be an Admin or Owner of every workspace on it they are a member
+//!   of. A host started with `LIGUS_REQUIRE_SANDBOX` refuses it (exit 6).
 //! - `on` needs nothing: it only tightens.
 //! - `rule allowed|forbidden` is the workspace Owner's, with a passkey (the
 //!   hand-off to their desktop or phone, or their recovery key).
@@ -78,11 +81,15 @@ fn read_switch(cfg: &Config, device_id: uuid::Uuid) -> Loaded {
 /// The status lines and checks (`ligus sandbox status`, `ligus doctor`).
 pub fn status_checks(cfg: &Config, svc: Option<&ligus_runtime::ChatService>, r: &mut Report) -> Option<OffSwitch> {
     let guard = ligus_runtime::executor::off_guard();
+    if sandbox_off::required() {
+        r.add(required_check(svc.is_some_and(|s| matches!(read_switch(cfg, s.device_id()), Loaded::On(_)))));
+        return None;
+    }
     let Some(svc) = svc else {
         r.add(Check::ok("sandbox.switch", "off-switch", "sandboxed (no workspace on this data dir)"));
         return None;
     };
-    let sw = match read_switch(cfg, svc.device_id()) {
+    let sw = match sandbox_off::as_honoured(read_switch(cfg, svc.device_id()), guard, i64::MIN) {
         Loaded::On(sw) => sw,
         Loaded::Tampered(why) => {
             r.add(Check::warn("sandbox.switch", "off-switch", format!("sandboxed: the setting didn't verify ({why}) and is removed at the next start")));
@@ -120,14 +127,31 @@ pub fn status_checks(cfg: &Config, svc: Option<&ligus_runtime::ChatService>, r: 
     r.add(c.notes(notes).fix("ligus sandbox on"));
     if !cfg.room.is_empty() {
         let ws = uuid_of_room(&cfg.room);
-        let allows = ligus_core::sandbox::UnsandboxedTurns::allows(svc.unsandboxed_turns_rule(ws));
-        r.add(if allows {
-            Check::ok("sandbox.rule", "workspace rule", format!("{}: the Owner allows members to run their own agents without the sandbox", cfg.room))
-        } else {
-            Check::ok("sandbox.rule", "workspace rule", format!("{}: the Owner forbids it; this box's turns there stay sandboxed", cfg.room))
-        });
+        let rule = svc.unsandboxed_turns_rule(ws);
+        let allows = ligus_core::sandbox::UnsandboxedTurns::allows(rule, svc.workspace_is_solo(ws));
+        let detail = match (rule.is_some(), allows) {
+            (true, true) => format!("{}: the Owner allows members to run their own agents without the sandbox", cfg.room),
+            (true, false) => format!("{}: the Owner forbids it; this box's turns there stay sandboxed", cfg.room),
+            (false, true) => format!("{}: allowed (the default for a one-person workspace)", cfg.room),
+            (false, false) => format!("{}: forbidden (the default with more than one person; the Owner can allow it)", cfg.room),
+        };
+        r.add(Check::ok("sandbox.rule", "workspace rule", detail));
     }
     Some(sw)
+}
+
+/// The off-switch's check on a host with `LIGUS_REQUIRE_SANDBOX` (`ligus
+/// doctor`, `ligus sandbox status`): sandboxed, and the switch unavailable;
+/// a warning when a setting on disk is being ignored.
+fn required_check(switch_on_disk: bool) -> Check {
+    let notes = vec![sandbox_off::REQUIRED_REASON.to_string()];
+    if switch_on_disk {
+        Check::warn("sandbox.switch", "off-switch", "sandboxed: a setting that turned the sandbox off is ignored here (LIGUS_REQUIRE_SANDBOX)")
+            .notes(notes)
+            .fix("ligus sandbox on")
+    } else {
+        Check::ok("sandbox.switch", "off-switch", "sandboxed: the off-switch isn't available on this host (LIGUS_REQUIRE_SANDBOX)").notes(notes)
+    }
 }
 
 /// `ligus sandbox status [--json]`.
@@ -137,7 +161,7 @@ pub fn cmd_status(cfg: &Config, json: bool) -> Result<()> {
     let s = ligus_runtime::executor::sandbox_status();
     r.add(Check::ok("sandbox.tier", "agent sandbox", format!("{}: {}", s.tier(), s.summary)));
     let sw = status_checks(cfg, svc.as_ref(), &mut r);
-    if sw.is_none() {
+    if sw.is_none() && !sandbox_off::required() {
         r.next("ligus sandbox off   (in your own terminal, with your recovery key)");
     }
     if json {
@@ -147,6 +171,7 @@ pub fn cmd_status(cfg: &Config, json: bool) -> Result<()> {
                 "result".into(),
                 serde_json::json!({
                     "unsandboxed": sw.is_some(),
+                    "required": sandbox_off::required(),
                     "keep": sw.as_ref().is_some_and(|s| s.keep),
                     "sharedWorkspaces": sw.as_ref().is_some_and(|s| s.shared_workspaces),
                     "setAt": sw.as_ref().map(|s| when(s.set_at_ms)),
@@ -189,6 +214,11 @@ pub struct OffArgs {
 
 /// `ligus sandbox off [--keep] [--shared-workspaces] --recovery-words-file PATH`.
 pub fn cmd_off(cfg: &Config, a: OffArgs) -> Result<()> {
+    // A host that requires the sandbox (LIGUS_REQUIRE_SANDBOX, the
+    // Kubernetes chart's agentSandbox.require) never turns it off.
+    if let Some(p) = required_refusal(sandbox_off::required()) {
+        return Err(p);
+    }
     // A person, at their own terminal: never a script or an agent running
     // as them without one.
     if !crate::link_io::interactive() {
@@ -218,6 +248,11 @@ pub fn cmd_off(cfg: &Config, a: OffArgs) -> Result<()> {
             }),
         ));
     }
+    if a.keep {
+        if let Some(why) = sandbox_off::keep_refusal(guard) {
+            return Err(problem(EXIT_REFUSED, "keep_unavailable", why, Some("ligus sandbox off   (without --keep: until this box's serve or worker restarts)")));
+        }
+    }
     let opts = OffOptions { keep: a.keep, shared_workspaces: a.shared_workspaces };
     eprintln!("{}", sandbox_off::warning(guard, sandbox_off::device_word()));
     let Some(words) = a.words else {
@@ -240,6 +275,8 @@ pub fn cmd_off(cfg: &Config, a: OffArgs) -> Result<()> {
     let who = svc
         .verify_local_presence(&challenge, &assertion)
         .map_err(|e| problem(EXIT_REFUSED, "presence", format!("not your presence on this box: {e}"), None))?;
+    // Checked again at every turn, against the roster then (a box's switch
+    // covers a workspace only while its person is an Admin or Owner there).
     // A box has no person of its own: the switch is for the person whose
     // key this was. On a person's own CLI device, for that device's person.
     let person = (svc.author().kind == ligus_core::ActorKind::Service).then_some(who.account);
@@ -259,6 +296,18 @@ pub fn cmd_off(cfg: &Config, a: OffArgs) -> Result<()> {
         println!("{}", guard_words(guard));
     }
     Ok(())
+}
+
+/// `ligus sandbox off`'s refusal on a host that requires the sandbox.
+fn required_refusal(required: bool) -> Option<anyhow::Error> {
+    required.then(|| {
+        problem(
+            EXIT_REFUSED,
+            "sandbox_required",
+            format!("the sandbox can't be turned off on this host: {}", sandbox_off::REQUIRED_REASON),
+            Some("agents here always run sandboxed; unset LIGUS_REQUIRE_SANDBOX only where the host's operator decides it may run unsandboxed turns"),
+        )
+    })
 }
 
 /// `ligus sandbox rule allowed|forbidden`: the workspace Owner's rule.
@@ -383,6 +432,32 @@ fn probe_wsl() -> Wsl {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With LIGUS_REQUIRE_SANDBOX, `ligus sandbox off` is refused with exit
+    /// 6 (refused by rules) and says why; without it, nothing is refused here.
+    #[test]
+    fn sandbox_off_is_refused_when_the_sandbox_is_required() {
+        let e = required_refusal(true).expect("refused");
+        let p = e.downcast_ref::<Problem>().expect("a problem");
+        assert_eq!(p.exit, EXIT_REFUSED);
+        assert_eq!(p.exit, 6);
+        assert_eq!(p.code, "sandbox_required");
+        assert!(p.message.contains("LIGUS_REQUIRE_SANDBOX"), "{}", p.message);
+        assert!(required_refusal(false).is_none());
+    }
+
+    /// `ligus doctor` on a host with LIGUS_REQUIRE_SANDBOX says the switch
+    /// isn't available, and warns when a setting on disk is being ignored.
+    #[test]
+    fn doctor_reports_the_switch_unavailable_when_the_sandbox_is_required() {
+        let c = required_check(false);
+        assert_eq!(c.id, "sandbox.switch");
+        assert!(c.detail.contains("isn't available") && c.detail.contains("LIGUS_REQUIRE_SANDBOX"), "{}", c.detail);
+        assert!(c.notes.iter().any(|n| n.contains("agentSandbox.require")), "{:?}", c.notes);
+        let ignored = required_check(true);
+        assert!(ignored.detail.contains("ignored"), "{}", ignored.detail);
+        assert_ne!(format!("{:?}", ignored.status), format!("{:?}", c.status), "a setting on disk is a warning");
+    }
 
     #[test]
     fn wsl_list_is_read() {

@@ -1757,14 +1757,18 @@ pub const COMMANDS: &[Cmd] = &[
         summary: "run your own agents without the sandbox on this box (off by default), or see if it's off",
         purpose: "This box's \"Run my agents without the sandbox on this device\" switch. Off by default and never \
                   synced. When its person turns it off, only their own agents, in turns only they started, run \
-                  without the sandbox, and only where the workspace's Owner allows it (`ligus sandbox rule`); a \
-                  workspace with other members also needs --shared-workspaces. Another member's agent, and any turn \
+                  without the sandbox, and only where the workspace's rule allows it (`ligus sandbox rule`: unset, \
+                  allowed in a one-person workspace and forbidden once it has a second person); a workspace with \
+                  other members also needs --shared-workspaces. Never on a host started with \
+                  LIGUS_REQUIRE_SANDBOX (the Kubernetes chart's default): `off` exits 6 there and a setting already \
+                  here is ignored. Another member's agent, and any turn \
                   another member started (their message, a hand-off card, a workflow run), always stays sandboxed, \
                   and so does every turn in Guarded mode or in a locked-down chat. What stays protected depends on \
                   this host: with bubblewrap (and Seatbelt on macOS) Ligus's own data dir and token files stay out \
                   of reach and everything else is open (files, network, listeners); on the Landlock tier and native \
-                  Windows nothing is confined, so it is refused while any workspace here has another member. The \
-                  env allow-list, the worktree with edits as proposals, redaction and the shell rule stay on. Every \
+                  Windows nothing is confined, so it is refused while any workspace here has another member and is \
+                  one-off only (no --keep). The turn still gets the egress proxy's environment, but without \
+                  confinement that is cooperative, not enforced. The env allow-list, the worktree with edits as proposals, redaction and the shell rule stay on. Every \
                   such reply says \"ran unsandboxed on <this box>\" to the people in its chat (reported by this box, \
                   not a control).",
         synopsis: &[
@@ -1800,13 +1804,16 @@ pub const COMMANDS: &[Cmd] = &[
         purpose: "Turn this box's sandbox off for its person's own agents, in turns only they start. It prints what \
                   that means on this host, then needs you at a terminal (never a script: it exits 4 without one) and \
                   your presence: your recovery key (--recovery-words-file), checked against the one registered to \
-                  you in a workspace here. No workspace role is needed. By default it lasts until this \
+                  you in a workspace here. On a box (a service member) you must be an Admin or Owner of every \
+                  workspace on it you belong to, checked again at every turn. By default it lasts until this \
                   box's `ligus serve` or `ligus worker` restarts; --keep keeps it off across restarts after a second \
-                  confirmation, and `ligus doctor` and the box's log say so at every start. --shared-workspaces \
-                  covers workspaces with other members too, where their Owner allows it. Refused on a host that \
-                  can't guard Ligus's own data (Landlock tier, native Windows) while a workspace here has another \
-                  member. A box is its own (service) member with no person, so the switch is for the person whose \
-                  key turned it off: their own agents, in turns only they started. The setting is signed with a key \
+                  confirmation, and `ligus doctor` and the box's log say so at every start (not on the Landlock \
+                  tier or native Windows: one-off only there, since an unconfined turn could re-sign the setting). \
+                  --shared-workspaces covers workspaces with other members too, where their rule allows it. Refused \
+                  on a host started with LIGUS_REQUIRE_SANDBOX, and on a host that can't guard Ligus's own data \
+                  (Landlock tier, native Windows) while a workspace here has another member. A box is its own (service) member with no person, so the switch is for the person whose \
+                  key turned it off: their own agents, in turns only they started, in workspaces where they are still an \
+                  Admin or Owner. The setting is signed with a key \
                   in this box's secret store: one edited by hand reads as tampered and the sandbox comes back on. \
                   Agents can't ask for this.",
         synopsis: &["ligus sandbox off [--keep] [--shared-workspaces] --recovery-words-file PATH [--json]"],
@@ -1820,7 +1827,11 @@ pub const COMMANDS: &[Cmd] = &[
         examples: &["ligus sandbox off --recovery-words-file ~/recovery.txt", "ligus sandbox off --keep --shared-workspaces --recovery-words-file ~/recovery.txt"],
         exit: &[
             (4, "not at a terminal, or no presence given: run it yourself with --recovery-words-file"),
-            (6, "this host can't guard Ligus's data and a workspace here is shared, or the key isn't a current member's"),
+            (
+                6,
+                "LIGUS_REQUIRE_SANDBOX is set; this host can't guard Ligus's data and a workspace here is shared (or --keep there); the key \
+                 isn't a current member's; or, on a box, that member isn't an Admin or Owner of every workspace here they belong to",
+            ),
         ],
         see_also: &["ligus sandbox on", "ligus sandbox status", "ligus help security"],
         ..D
@@ -1843,7 +1854,8 @@ pub const COMMANDS: &[Cmd] = &[
         group: G_CHECK,
         summary: "the workspace Owner's rule: may members run their own agents without the sandbox",
         purpose: "Set whether members may turn the sandbox off for their own turns on their own devices in this \
-                  workspace (allowed by default). The Owner's, with a passkey: a hand-off to your desktop or phone, \
+                  workspace. Unset, it is allowed in a one-person workspace and forbidden once the workspace has a \
+                  second person; the Owner's value wins either way. The Owner's, with a passkey: a hand-off to your desktop or phone, \
                   or your recovery key. forbidden keeps every turn here sandboxed on every device that knows it; a \
                   set by a member who isn't the Owner counts for nothing.",
         synopsis: &["ligus sandbox rule allowed|forbidden [--recovery-words-file PATH] [--timeout 10m] [--json]"],

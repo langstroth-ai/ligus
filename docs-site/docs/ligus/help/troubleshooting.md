@@ -308,12 +308,22 @@ never touched.
   Get the bubblewrap tier (`ligus doctor` says what's missing; on Ubuntu
   24.04, [the AppArmor profile](../../operate/ops/linux-sandbox.md)), or on
   Windows run your agents in [WSL2](../concepts/security.md#windows-wsl2).
+- **"Not available on this device now: this host was started with
+  LIGUS_REQUIRE_SANDBOX"**, or `ligus sandbox off` exits 6 with
+  `sandbox_required`: the host's operator requires the sandbox for every
+  turn (on Kubernetes, the chart's `agentSandbox.require`). That's on
+  purpose; agents there always run sandboxed.
+- **`ligus sandbox off` on a box exits 6, "needs an Admin or Owner of every
+  workspace it would apply to"**: on a box, only an Admin or Owner of every
+  workspace on it that you belong to may turn it off. Ask the Owner to
+  change your role, or leave it on.
 - **The switch is on but a reply still ran sandboxed.** It covers only your
   own agents in turns only you started. A teammate's message, a hand-off card
   they sent or a workflow run they started keeps the turn sandboxed; so does
   a workspace with other members without **Also in shared workspaces**, a
-  workspace whose Owner turned **Members may run their own agents without
-  the sandbox** off, Guarded mode, and a locked-down chat ("Sandbox back on:
+  workspace whose rule doesn't allow it (**Members may run their own agents
+  without the sandbox** is off until the Owner turns it on, once a workspace
+  has a second person), Guarded mode, and a locked-down chat ("Sandbox back on:
   this chat is locked down"). Replies that ran without it say "Ran
   unsandboxed".
 - **"The sandbox is back on: the setting that turned it off was changed
@@ -324,7 +334,8 @@ never touched.
   --sandbox`).
 - **It turned itself back on after a restart.** That's **Until I quit
   Ligus** (on a box: until `ligus serve` or `ligus worker` restarts). Choose
-  **Keep it off** (`--keep`) to keep it.
+  **Keep it off** (`--keep`) to keep it. On the Landlock tier and native
+  Windows there is no **Keep it off**: the switch is one-off only there.
 - **`ligus sandbox off` exits 4.** It needs you at a terminal and your
   recovery key (`--recovery-words-file`); a script or an agent can't run it.
 

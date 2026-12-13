@@ -601,9 +601,9 @@ agent` always runs sandboxed.
 | Command | What it does |
 |---|---|
 | `ligus sandbox status` | this host's sandbox tier, whether the switch is on (since when, until a restart or kept, whether also in shared workspaces), what this host still protects, and the workspace's rule. Changes nothing |
-| `ligus sandbox off` | turns the sandbox off for your own agents, in turns only you start, on this box. Prints what that means on this host first. Needs you at a terminal (exits 4 without one: never a script) and your recovery key (`--recovery-words-file`), checked against the one registered to you in a workspace here. Lasts until `ligus serve` or `ligus worker` restarts; `--keep` keeps it off across restarts after a second confirmation. `--shared-workspaces` covers workspaces with other members too, where their Owner allows it. Exits 6 on a host that can't guard Ligus's own data (the Landlock tier, native Windows) while a workspace here has another member, or when the key isn't a current member's. A box has no person of its own, so on a box the switch is for the person whose recovery key turned it off: their own agents, in turns only they started |
+| `ligus sandbox off` | turns the sandbox off for your own agents, in turns only you start, on this box. Prints what that means on this host first. Needs you at a terminal (exits 4 without one: never a script) and your recovery key (`--recovery-words-file`), checked against the one registered to you in a workspace here. Lasts until `ligus serve` or `ligus worker` restarts; `--keep` keeps it off across restarts after a second confirmation (not on the Landlock tier or native Windows, which exit 6: one-off only there). `--shared-workspaces` covers workspaces with other members too, where their rule allows it. Exits 6 on a host started with `LIGUS_REQUIRE_SANDBOX` (the Kubernetes chart's default), on a host that can't guard Ligus's own data (the Landlock tier, native Windows) while a workspace here has another member, when the key isn't a current member's, or when that member isn't an Admin or Owner of every workspace on the box they belong to. A box has no person of its own, so on a box the switch is for the person whose recovery key turned it off: their own agents, in turns only they started, in workspaces where they are still an Admin or Owner |
 | `ligus sandbox on` | turns the sandbox back on for every agent from its next turn. Needs nothing |
-| `ligus sandbox rule allowed\|forbidden` | the workspace Owner's rule: may members run their own agents without the sandbox on their own devices (allowed by default). Needs the Owner's passkey: a [hand-off](#handoff) to your desktop or phone, or your recovery key. Exits 6 for anyone else |
+| `ligus sandbox rule allowed\|forbidden` | the workspace Owner's rule: may members run their own agents without the sandbox on their own devices. Unset, it is allowed in a one-person workspace and forbidden in one with more than one human member; the Owner's value wins either way. Needs the Owner's passkey: a [hand-off](#handoff) to your desktop or phone, or your recovery key. Exits 6 for anyone else |
 
 ```console
 $ ligus sandbox off --recovery-words-file ~/recovery.txt
@@ -613,7 +613,8 @@ Ligus's own data stays guarded
 ```
 
 `ligus doctor` reports the switch as `sandbox.switch` (a warning while it is
-on). `ligus doctor --sandbox` adds `sandbox.since-unsandboxed`: the login
+on; on a host with `LIGUS_REQUIRE_SANDBOX`, that the switch isn't available,
+and a warning if a setting in the data dir is being ignored). `ligus doctor --sandbox` adds `sandbox.since-unsandboxed`: the login
 items, autostart and user services, shell start-up files and programs on
 `PATH` that changed while it was off. On Windows, `ligus doctor` adds
 `sandbox.wsl` with the steps to run local agents in

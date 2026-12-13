@@ -350,9 +350,11 @@ impl ChatService {
     /// On a person's own device the credential must be that person's (its
     /// own account, or the person its member is linked to). A box (a service
     /// member) has no person: whoever proves their presence at its terminal
-    /// is the person the switch is for, and must be a current human member of
-    /// a workspace here. Returns how it was confirmed (`passkey` or
-    /// `recovery-key`) and that person's account.
+    /// is the person the switch is for, and must be a current human member
+    /// here and an Admin or Owner of every workspace on the box they are a
+    /// member of (every workspace the switch would apply to), at the current
+    /// roster. Returns how it was confirmed (`passkey` or `recovery-key`) and
+    /// that person's account.
     pub fn verify_local_presence(&self, challenge: &[u8; 32], a: &PresenceAssertion) -> Result<LocalPresence> {
         let deny = |why: &str| ChatError::Unauthorized(why.to_string());
         let a_box = self.author.kind == ligus_core::ActorKind::Service;
@@ -377,9 +379,56 @@ impl ChatService {
                 }
             }
             roster.presence_policy.with(|p| presence::verify_get(a, key, challenge, p)).map_err(|e| deny(&format!("presence: {}", e.0)))?;
+            if a_box {
+                if let Some(why) = self.box_off_switch_refusal(account) {
+                    return Err(deny(&why));
+                }
+            }
             return Ok(LocalPresence { via: if key.recovery { "recovery-key" } else { "passkey" }, account });
         }
         Err(deny("no workspace on this device knows that passkey"))
+    }
+
+    /// The lowest role `account` holds as a human member of `workspace_id`
+    /// at its current roster (through device links: a linked device counts
+    /// as its person), or `None` when it isn't a member there.
+    fn account_role(&self, workspace_id: Uuid, account: Uuid) -> Option<ligus_core::WorkspaceRole> {
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id).ok()?;
+        let roster = timeline.current();
+        let links = self.device_links(workspace_id).unwrap_or_default();
+        roster
+            .members
+            .iter()
+            .filter(|(_, m)| m.account_id == Some(account) && m.kind == ligus_core::ActorKind::Human)
+            .map(|(id, m)| roster.members.get(links.person(id)).map_or(m.role, |p| p.role))
+            .min_by_key(|r| r.rank())
+    }
+
+    /// Whether a box's switch, set by `account`, may cover turns in
+    /// `workspace_id`: they are an Admin or Owner there now.
+    pub fn account_may_unsandbox_a_box(&self, workspace_id: Uuid, account: Uuid) -> bool {
+        self.account_role(workspace_id, account).is_some_and(|r| matches!(r, ligus_core::WorkspaceRole::Owner | ligus_core::WorkspaceRole::Admin))
+    }
+
+    /// Why `account` may not turn this box's sandbox off: on a box the switch
+    /// applies in every workspace where they are a member, so they must be an
+    /// Admin or Owner of each, and of at least one. `None`: they may.
+    pub fn box_off_switch_refusal(&self, account: Uuid) -> Option<String> {
+        let mut any = false;
+        for ws in self.store.workspace_ids().ok()? {
+            if self.local_workspace_id == Some(ws) {
+                continue;
+            }
+            let Some(role) = self.account_role(ws, account) else { continue };
+            any = true;
+            if !matches!(role, ligus_core::WorkspaceRole::Owner | ligus_core::WorkspaceRole::Admin) {
+                return Some(format!(
+                    "on a box, turning the sandbox off needs an Admin or Owner of every workspace it would apply to, and you are a \
+                     {role:?} in workspace {ws}"
+                ));
+            }
+        }
+        (!any).then(|| "that passkey isn't a current member's".to_string())
     }
 
     /// The member id `account` holds in `workspace_id` (a person's, through

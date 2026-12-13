@@ -938,21 +938,35 @@ network). For those, a device's own person can turn the sandbox off for
 the desktop, `ligus sandbox off` on a box. It is off by default, set on the
 device and never synced.
 
+**Never where the sandbox is required.** A host started with
+`LIGUS_REQUIRE_SANDBOX=1` (the Kubernetes chart sets it with
+`agentSandbox.require: true`, its default) never runs a turn without the
+sandbox: `ligus sandbox off` exits 6 and says why, Settings shows the switch
+as unavailable with the reason, `ligus doctor` reports it, and a setting
+already in the data dir is ignored (every turn runs sandboxed).
+
 **Who.** The device's own person, confirming it's them on that device: Touch
 ID or the login password on a Mac (macOS LocalAuthentication), a passkey of
 theirs on Linux and Windows, their recovery key on a box
 (`ligus sandbox off --recovery-words-file`, which also needs a terminal).
-A box is its own (service) member and has no person, so there the switch is
-for **the person who turned it off at the box's terminal**: their own
-agents, in turns only they start; a teammate's agent placed on the same box
-stays sandboxed. No
-workspace role is involved: the device is theirs. An agent can't turn it
-off: no tool offers it, and under the sandbox no turn can reach the setting.
+On a person's own device no workspace role is involved: the device is
+theirs. A box is its own (service) member and has no person, so there the
+switch is for **the person who turned it off at the box's terminal**, and
+that person must be an **Admin or Owner of every workspace on the box** they
+are a member of (every workspace it would apply to). A Contributor's or
+Viewer's key is refused. The role is checked again, at the current roster,
+at every turn: a person who is demoted or removed stops being covered in
+that workspace. It covers their own agents, in turns only they start; a
+teammate's agent placed on the same box stays sandboxed. An agent can't
+turn it off: no tool offers it, and under the data-dir guard no turn can
+reach the setting.
 
 **How long.** Until you quit Ligus (on a box: until its `ligus serve` or
 `ligus worker` restarts), or **Keep it off**, which asks a second
 confirmation and puts a reminder in the [Inbox](../features/inbox.md) every
-7 days. A persistent **Unsandboxed** item in the desktop's status bar opens
+7 days. **Keep it off** isn't offered where nothing guards Ligus's data (the
+Landlock tier and native Windows; see below): there it is only ever until
+you quit. A persistent **Unsandboxed** item in the desktop's status bar opens
 the switch; `ligus sandbox status` and `ligus doctor` say so on a box.
 
 **Which turns.** All of these must hold, or the turn runs sandboxed as usual:
@@ -963,10 +977,14 @@ the switch; `ligus sandbox status` and `ligus doctor` say so on a box.
   @mention cascade or hand-off reaches, the signer of a hand-off card and a
   workflow run's initiator ([the author gate's walk](#author-gate)). A
   teammate's message to your agent runs sandboxed;
-- the workspace's Owner allows it (**Members may run their own agents
-  without the sandbox**, on by default; the Owner's, with a passkey;
-  `ligus sandbox rule allowed|forbidden` on a box). A member who isn't the
-  Owner can't change it: their setting counts for nothing on every device;
+- the workspace's rule allows it (**Members may run their own agents
+  without the sandbox**; the Owner's, with a passkey;
+  `ligus sandbox rule allowed|forbidden` on a box). Until the Owner sets it,
+  it is **allowed in a one-person workspace and forbidden in any workspace
+  with more than one human member**; the Owner's explicit value wins either
+  way, and a value this build doesn't know reads as forbidden. A member who
+  isn't the Owner can't change it: their setting counts for nothing on
+  every device;
 - in a workspace with other members, you also ticked **Also in shared
   workspaces** (`--shared-workspaces`);
 - the chat isn't locked down and the workspace isn't in Guarded mode. Then the
@@ -994,6 +1012,17 @@ its only human member: with a shared workspace on the device it is refused
 Ubuntu 24.04, [the AppArmor profile](../../operate/ops/linux-sandbox.md))
 or, on Windows, [WSL2](#windows-wsl2).
 
+**A known weak spot on those hosts.** With nothing confining it, an
+unsandboxed turn there can read and write Ligus's data dir and its secret
+store, so it could re-sign `sandbox-off.json` itself, for instance with
+`keep: true` to outlive the session. To blunt that, such a host never
+offers **Keep it off** (Settings and `ligus sandbox off --keep` refuse it)
+and reads any kept setting as ended at its next start, and a setting dated
+in the future reads as tampered. That only stops the switch outliving the
+session: an unconfined agent can still leave other programs behind (see
+*What it can't undo*), which is why these hosts allow the switch only on an
+all-solo device.
+
 **What stays on everywhere.** The empty environment plus its allow-list (no
 stray keys reach the agent), the CLI flags Ligus sets (Claude Code's
 out-of-turn tools stay denied, `--strict-mcp-config`), the per-turn home
@@ -1001,8 +1030,13 @@ and scratch dir, the isolated worktree with every edit coming back as a
 proposal (`.git` is no longer read-only to the OS, but Ligus still captures
 the diff and never commits for the agent), secret redaction, the author
 gate and [the shell rule](#owner-only-shell), and the process group killed
-when the turn ends. The egress proxy isn't used (a model gateway's route
-still is).
+when the turn ends. The turn still starts the **egress proxy** and gets the
+same proxy environment (`HTTPS_PROXY` and the rest) as a sandboxed turn, so
+your GitHub login for agents, hosts allowed on an access card, hosts linked
+in your message and a model gateway's route keep working. Without OS
+confinement the proxy is **cooperative, not enforcing**: well-behaved tools
+go through it, but nothing stops the agent from connecting anywhere
+directly.
 
 **Honesty.** The footer of every such reply reads "Ran unsandboxed" (or
 "Ran unsandboxed (Ligus data guarded)") with the device, and every member

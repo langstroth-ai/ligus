@@ -458,7 +458,10 @@ fn the_off_switch_covers_only_the_owners_own_turns_of_their_own_agent() {
     let f = fx.host.unsandboxed_turn_facts(fx.wid, fx.chat, own, Some(fx.scout.id)).unwrap();
     assert!(f.agent_is_mine && f.people_all_me, "{f:?}");
     assert!(!f.solo, "three human members");
-    assert!(f.rule_allows && f.tightened.is_none());
+    assert!(!f.rule_allows && f.tightened.is_none(), "no rule set, more than one person: forbidden by default");
+    fx.host.set_unsandboxed_turns_rule(fx.wid, ligus_core::sandbox::UnsandboxedTurns::Allowed).unwrap();
+    let f = fx.host.unsandboxed_turn_facts(fx.wid, fx.chat, own, Some(fx.scout.id)).unwrap();
+    assert!(f.rule_allows, "the Owner allowed it");
     // This fixture's members are on the chat, not a config roster: the
     // workspace is shared through `solo` (an unguarded host refuses either).
     assert_eq!(
@@ -577,6 +580,29 @@ fn a_shared_workspace_anywhere_on_the_device_is_seen() {
     svc.add_member(cfg2, shared, member("con", "Con", WorkspaceRole::Contributor)).unwrap();
     assert!(svc.device_has_shared_workspace(), "another workspace has a second person");
     let _ = cfg;
+}
+
+/// With no rule set, a one-person workspace allows unsandboxed turns and one
+/// with a second person forbids them; the Owner's explicit value wins.
+#[test]
+fn the_rule_defaults_to_forbidden_once_a_workspace_has_a_second_person() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut svc = svc_on(&dir.path().join("ligus.db"), "u1", "Ana");
+    let wid = Uuid::new_v4();
+    let cfg = svc.ensure_workspace_config(wid).unwrap();
+    let chat = svc.create_chat("A", wid, "rt").unwrap().id;
+    let m = svc.post_user_message(chat, wid, "hi").unwrap().id;
+    let f = svc.unsandboxed_turn_facts(wid, chat, m, None).unwrap();
+    assert!(f.solo && f.rule_allows, "one person, no rule: allowed: {f:?}");
+    assert!(svc.workspace_is_solo(wid));
+    svc.add_member(cfg, wid, member("con", "Con", WorkspaceRole::Contributor)).unwrap();
+    assert!(!svc.workspace_is_solo(wid));
+    let m = svc.post_user_message(chat, wid, "again").unwrap().id;
+    let f = svc.unsandboxed_turn_facts(wid, chat, m, None).unwrap();
+    assert!(!f.solo && !f.rule_allows, "two people, no rule: forbidden: {f:?}");
+    assert_eq!(crate::sandbox_off::decide(Some(&off_switch()), &f, crate::executor::OffGuard::DataDirGuard), crate::sandbox_off::Decision::Sandboxed);
+    svc.set_unsandboxed_turns_rule(wid, ligus_core::sandbox::UnsandboxedTurns::Allowed).unwrap();
+    assert!(svc.unsandboxed_turn_facts(wid, chat, m, None).unwrap().rule_allows, "the Owner's explicit value wins");
 }
 
 /// On a box the switch is for the person who turned it off there: the same

@@ -1518,8 +1518,10 @@ pub fn turn_allowed(provider: ModelProviderKind) -> Result<(), String> {
 /// [`turn_allowed`] for a turn the host decided runs without the sandbox
 /// (`unsandboxed`): its person chose that on this device, so the
 /// no-sandbox refusal doesn't apply to it.
+/// Never on a host with `LIGUS_REQUIRE_SANDBOX` ([`crate::sandbox_off::required`]):
+/// there the turn is judged as a sandboxed one.
 pub fn turn_allowed_for(provider: ModelProviderKind, unsandboxed: Option<OffGuard>) -> Result<(), String> {
-    if unsandboxed.is_some() {
+    if unsandboxed.is_some() && !crate::sandbox_off::required() {
         return Ok(());
     }
     turn_allowed(provider)
@@ -2166,6 +2168,12 @@ pub fn prepare_in(executor: &dyn TurnExecutor, spec: SpawnSpec<'_>, home: &Path,
         Purpose::Agent(_) | Purpose::Tool => policy.unsandboxed,
         Purpose::McpServer | Purpose::Preflight => None,
     };
+    // A host that requires the sandbox (LIGUS_REQUIRE_SANDBOX) never runs a
+    // turn without it, whatever the policy says (the host's own decision
+    // already keeps it sandboxed: this is the backstop).
+    if unsandboxed.is_some() && crate::sandbox_off::required() {
+        return Err(refuse(format!("this turn was cleared to run without the sandbox, but {}: not run", crate::sandbox_off::REQUIRED_REASON)));
+    }
     if let Some(want) = unsandboxed {
         if executor.off_guard() != want {
             return Err(refuse(format!(

@@ -45,8 +45,9 @@ warning: string,
  */
 deviceHasSharedWorkspace: boolean, 
 /**
- * Why the switch can't apply anywhere now (an unguarded device holding
- * a shared workspace); empty otherwise.
+ * Why the switch can't apply anywhere now (the host requires the
+ * sandbox, `LIGUS_REQUIRE_SANDBOX`, or an unguarded device holds a
+ * shared workspace); empty otherwise.
  */
 limit: string, 
 /**
@@ -55,7 +56,8 @@ limit: string,
  */
 presence: string, 
 /**
- * The active workspace's rule: "allowed" or "forbidden".
+ * The active workspace's rule in force: "allowed" or "forbidden" (the
+ * Owner's, or unset: allowed only in a one-person workspace).
  */
 workspaceRule: string, 
 /**

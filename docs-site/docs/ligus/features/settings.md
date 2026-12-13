@@ -362,7 +362,9 @@ processes](../concepts/security.md#os-sandbox)). At its foot, one row:
   passkey elsewhere. It covers only your own agents in turns only you start.
   In a shared workspace, the Owner's **Members may run their own agents
   without the sandbox in this workspace** sits in the same sheet (a passkey
-  to change). See [Running your own agents without the
+  to change; off until the Owner turns it on once a workspace has a second
+  person). On a host started with `LIGUS_REQUIRE_SANDBOX` the row says it
+  isn't available, and why. See [Running your own agents without the
   sandbox](../concepts/security.md#unsandboxed).
 
 <a id="flow"></a>
