@@ -233,6 +233,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     runs-on: windows-latest
     timeout-minutes: 45
+    # lt (ligus-term) is built and shipped for macOS and Linux only, so the
+    # Windows job leaves it out.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -251,20 +253,20 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         env:
           PROPTEST_CASES: "256"
-        run: cargo nextest run --locked --workspace --profile ci -E "not test(=repos::tests::prop_ledger_replay_converges)"
+        run: cargo nextest run --locked --workspace --exclude ligus-term --profile ci -E "not test(=repos::tests::prop_ledger_replay_converges)"
 
       # PRs and merge-queue runs; the push after the merge runs the full suite.
       - name: Tests (nextest, PR subset)
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
         env:
           PROPTEST_CASES: "16"
-        run: cargo nextest run --locked --workspace --profile ci -E "not binary(/_props$/)"
+        run: cargo nextest run --locked --workspace --exclude ligus-term --profile ci -E "not binary(/_props$/)"
 
       - name: Doctests
-        run: cargo test --locked --workspace --doc
+        run: cargo test --locked --workspace --exclude ligus-term --doc
 
       - name: Build binaries
-        run: cargo build --locked --workspace --bins
+        run: cargo build --locked --workspace --exclude ligus-term --bins
 
   # Every target release-cli.yml ships (scripts/test-release-workflow.rb
   # checks the two matrices match), built the way the release builds it.
