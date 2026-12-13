@@ -122,3 +122,71 @@ fn only_the_owner_sets_the_policy_or_the_version() {
     let by_owner = w.push("owner", SessionEvent::WorkspaceRulesSet { version: 3, presence: None });
     assert_eq!(w.verdict(by_owner), Verdict::Allowed);
 }
+
+/// Rules 6: passkey removal follows the same rank hierarchy as member cuts:
+/// nobody removes the founder's passkeys, only the founder removes another
+/// Owner's, and an Admin cannot remove a peer Admin's passkeys.
+#[test]
+fn passkey_removal_follows_rank_rules_and_protects_founder() {
+    let mut w = SignedWorld::genesis(&["owner", "coowner", "ada", "bob", "mara"], None);
+    w.admit("owner", "coowner", WorkspaceRole::Owner);
+    w.admit("owner", "ada", WorkspaceRole::Admin);
+    w.admit("owner", "bob", WorkspaceRole::Admin);
+    w.admit("owner", "mara", WorkspaceRole::Contributor);
+    for v in 3..=ligus_core::authz::RULES_V6 {
+        w.push("owner", SessionEvent::WorkspaceRulesSet { version: v, presence: None });
+    }
+    assert_eq!(w.roster().rules, ligus_core::authz::RULES_V6);
+
+    let owner_pk = soft_for("ligus.ai");
+    let coowner_pk = soft_for("ligus.ai");
+    let bob_pk = soft_for("ligus.ai");
+    let mara_pk = soft_for("ligus.ai");
+    register(&mut w, "owner", &owner_pk);
+    register(&mut w, "coowner", &coowner_pk);
+    register(&mut w, "bob", &bob_pk);
+    register(&mut w, "mara", &mara_pk);
+    let owner_cid = owner_pk.credential(w.people["owner"].account_id, "key").credential_id;
+    let coowner_cid = coowner_pk.credential(w.people["coowner"].account_id, "key").credential_id;
+    let bob_cid = bob_pk.credential(w.people["bob"].account_id, "key").credential_id;
+    let mara_cid = mara_pk.credential(w.people["mara"].account_id, "key").credential_id;
+
+    // Co-owner cannot strip the founder's passkey.
+    let strip_founder = w.push(
+        "coowner",
+        SessionEvent::PasskeyRemoved {
+            account_id: w.people["owner"].account_id,
+            credential_id: owner_cid,
+        },
+    );
+    assert_eq!(w.verdict(strip_founder), Verdict::Denied, "co-owner must not remove founder passkey");
+
+    // Peer Admin cannot strip another Admin's passkey.
+    let strip_peer_admin = w.push(
+        "ada",
+        SessionEvent::PasskeyRemoved {
+            account_id: w.people["bob"].account_id,
+            credential_id: bob_cid,
+        },
+    );
+    assert_eq!(w.verdict(strip_peer_admin), Verdict::Denied, "peer admin must not remove admin passkey");
+
+    // Founder CAN remove a co-owner's passkey, and Admin CAN remove a Contributor's.
+    let founder_cuts_coowner = w.push(
+        "owner",
+        SessionEvent::PasskeyRemoved {
+            account_id: w.people["coowner"].account_id,
+            credential_id: coowner_cid,
+        },
+    );
+    assert_eq!(w.verdict(founder_cuts_coowner), Verdict::Allowed);
+
+    let admin_cuts_contrib = w.push(
+        "ada",
+        SessionEvent::PasskeyRemoved {
+            account_id: w.people["mara"].account_id,
+            credential_id: mara_cid,
+        },
+    );
+    assert_eq!(w.verdict(admin_cuts_contrib), Verdict::Allowed);
+}

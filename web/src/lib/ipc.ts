@@ -2860,7 +2860,7 @@ export const passkeyRemove = (credentialId: string) => invoke<void>("passkey_rem
 export const workspaceRulesSet = (version: number) => invoke<void>("workspace_rules_set", { workspaceId: shownWorkspace(), version });
 /** Require (or stop requiring) quantum-safe key delivery; turning it on rotates the key. Returns the devices the new key reached. */
 export const quantumSafeDeliverySet = (on: boolean) => invoke<number>("quantum_safe_delivery_set", { workspaceId: shownWorkspace(), on });
-// ── Workspace rules (rules 4: workspace model v3, 15.2; rules 5: 0.6; app/src/rules4_ui.rs) ─────
+// ── Workspace rules (rules 4: workspace model v3, 15.2; rules 5: 0.6; rules 6: 0.10; app/src/rules4_ui.rs) ─────
 
 export type DeviceBuildDto = { name: string; person: string; build: string | null };
 export type EndpointRuntimeDto = {

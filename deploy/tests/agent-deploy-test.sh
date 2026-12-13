@@ -858,5 +858,55 @@ for f in sorted(os.listdir(d)):
 EOF
 then pass "scenario values keep the defaults"; else fail "scenario values"; fi
 
+# Regression checks: ligus 1.x version acceptance, default worker label in
+# systemd unit, ligus-k8s --image parsing (ports/digests) & LIGUS_KUBE_CONTEXT validation.
+mkdir -p "$TMP/v1bin"
+cat >"$TMP/v1bin/ligus" <<'EOF'
+#!/bin/sh
+case "$1" in
+  --version) echo "ligus 1.0.0"; exit 0 ;;
+  doctor) echo '{"ok":true,"checks":[{"id":"sandbox","status":"pass","detail":"tier=landlock"}]}'; exit 0 ;;
+esac
+exit 0
+EOF
+chmod +x "$TMP/v1bin/ligus"
+run "$TMP/v1p" env HOME="$TMP/home" LIGUS_BIN="$TMP/v1bin/ligus" "$LOCAL" preflight --json --role serve --data-dir "$TMP/v1data"
+if grep -q '"id":"cli.binary","status":"pass"' "$TMP/v1p"; then
+  pass "ligus-local preflight accepts ligus 1.0.0"
+else
+  fail "ligus-local preflight rejected ligus 1.0.0: $(cat "$TMP/v1p")"
+fi
+
+mkdir -p "$TMP/sdw"
+printf "LIGUS_DATA_DIR='%s'\nLIGUS_REQUIRE_SANDBOX=1\n" "$TMP/sdw/data" >"$TMP/sdw/worker.env"
+chmod 600 "$TMP/sdw/worker.env"
+run "$TMP/sdwu" env HOME="$TMP/home" LIGUS_LOCAL_OS=Linux LIGUS_BIN="$TMP/v1bin/ligus" "$LOCAL" unit --systemd --role worker --data-dir "$TMP/sdw/data" --env-file "$TMP/sdw/worker.env"
+if [ "$RC" = 0 ] && grep -q -- '--label "worker"' "$TMP/sdwu"; then
+  pass "ligus-local systemd worker unit defaults unset label to worker"
+else
+  fail "ligus-local systemd worker unit missing default label: $(cat "$TMP/sdwu")"
+fi
+
+run "$TMP/kctx" env LIGUS_KUBE_CONTEXT='bad context;id' "$K8S" preflight --json
+check_json "ligus-k8s validates LIGUS_KUBE_CONTEXT env var" "$TMP/kctx" 2 "$RC"
+
+run "$TMP/kimg1" env KUBECONFIG="$TMP/empty-kubeconfig" "$K8S" preflight --json --context test-ctx --image localhost:5000/ligus
+if [ "$RC" != 2 ]; then
+  pass "ligus-k8s --image accepts registry:port/repo without tag"
+else
+  fail "ligus-k8s --image rejected localhost:5000/ligus: $(cat "$TMP/kimg1")"
+fi
+run "$TMP/kimg2" env KUBECONFIG="$TMP/empty-kubeconfig" "$K8S" preflight --json --context test-ctx --image "ghcr.io/langstroth-ai/ligus@sha256:$(printf 'a%.0s' {1..64})"
+if [ "$RC" != 2 ]; then
+  pass "ligus-k8s --image accepts @sha256: digest"
+else
+  fail "ligus-k8s --image rejected @sha256: digest: $(cat "$TMP/kimg2")"
+fi
+# An --image with an empty part is a usage error, never the default tag.
+for bad in "ghcr.io/langstroth-ai/ligus@" "@sha256:$(printf 'a%.0s' {1..64})" "ghcr.io/langstroth-ai/ligus:" ":0.8.2"; do
+  run "$TMP/kimg-bad" env KUBECONFIG="$TMP/empty-kubeconfig" "$K8S" preflight --json --context test-ctx --image "$bad"
+  check_json "ligus-k8s --image refuses $bad" "$TMP/kimg-bad" 2 "$RC" usage
+done
+
 if [ $fails -gt 0 ]; then printf '%d failed\n' "$fails"; exit 1; fi
 printf 'all passed\n'

@@ -117,7 +117,7 @@ impl ShortCode {
         lookup.copy_from_slice(&out[..16]);
         let mut key = [0u8; 32];
         key.copy_from_slice(&out[16..]);
-        out.fill(0);
+        zeroize::Zeroize::zeroize(&mut out);
         Stretched { lookup, key }
     }
 }
@@ -137,7 +137,7 @@ impl std::fmt::Debug for Stretched {
 
 impl Drop for Stretched {
     fn drop(&mut self) {
-        self.key.fill(0);
+        zeroize::Zeroize::zeroize(&mut self.key);
     }
 }
 

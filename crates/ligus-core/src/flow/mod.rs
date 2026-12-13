@@ -927,7 +927,7 @@ impl AskState {
     /// Settled for eviction: what every version agrees on (the v1 shadow:
     /// any close naming the asking turn, any answer). Every way an ask
     /// stops being open sets it too, so this is what 0.3 reads.
-    fn evictable(&self) -> bool {
+    pub(crate) fn evictable(&self) -> bool {
         self.legacy_settled
     }
 }

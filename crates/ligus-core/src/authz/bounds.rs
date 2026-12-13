@@ -51,6 +51,9 @@ pub fn clear_names_raises(raises: &[uuid::Uuid]) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// Maximum number of `brood_paths` globs a `DearthMode` may carry.
+pub const MAX_BROOD_PATHS: usize = MAX_ZONES;
+
 /// Whether a zone pattern is within S6's size and complexity limits.
 pub fn zone_pattern_ok(pattern: &str) -> bool {
     pattern.len() <= MAX_ZONE_PATTERN_BYTES
@@ -58,8 +61,15 @@ pub fn zone_pattern_ok(pattern: &str) -> bool {
         && pattern.split('/').filter(|s| *s == "**").count() <= MAX_ZONE_PATTERN_GLOBSTARS
 }
 
-/// Whether folding `record` keeps the flow state within S6.
-pub fn flow_within_bounds(fold: &ChatSession, record: &FlowRecord) -> bool {
+/// Whether `DearthMode.brood_paths` stays within S6's pattern limits
+/// (enforced from rules 6).
+pub fn dearth_within_bounds(dearth: &crate::guard::DearthMode) -> bool {
+    dearth.brood_paths.len() <= MAX_BROOD_PATHS && dearth.brood_paths.iter().all(|p| zone_pattern_ok(p))
+}
+
+/// Whether folding `record` keeps the flow state within S6, under the
+/// workspace rules `rules` at its position.
+pub fn flow_within_bounds(fold: &ChatSession, record: &FlowRecord, rules: u32) -> bool {
     let f = &fold.flow;
     match record {
         FlowRecord::Zone(z) => {
@@ -75,8 +85,13 @@ pub fn flow_within_bounds(fold: &ChatSession, record: &FlowRecord) -> bool {
                 || f.recruits.iter().filter(|x| x.reference == r.reference).count() < MAX_RECRUITS_PER_PROPOSAL
         }
         FlowRecord::HumanAsk(a) => {
-            use crate::flow::{MAX_ASK_OPTIONS, MAX_ASK_OPTION_CHARS, MAX_ASK_QUESTION_CHARS};
-            a.question.chars().count() <= MAX_ASK_QUESTION_CHARS
+            use crate::flow::{MAX_ASKS_PER_CHAT, MAX_ASK_OPTIONS, MAX_ASK_OPTION_CHARS, MAX_ASK_QUESTION_CHARS};
+            // Rules 6: a new ask needs a free slot or a settled one to evict.
+            let room = rules < super::RULES_V6
+                || f.asks.contains_key(&a.ask_id)
+                || f.asks.len() < MAX_ASKS_PER_CHAT
+                || f.asks.values().any(|s| s.evictable());
+            room && a.question.chars().count() <= MAX_ASK_QUESTION_CHARS
                 && a.options.len() <= MAX_ASK_OPTIONS
                 && a.options.iter().all(|o| o.chars().count() <= MAX_ASK_OPTION_CHARS)
         }
