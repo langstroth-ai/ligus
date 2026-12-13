@@ -61,6 +61,9 @@ mod memory_ui;
 mod repos_ui;
 mod scratch_ui;
 mod setup_checklist_ui;
+mod sandbox_off_ui;
+#[cfg(target_os = "macos")]
+mod local_auth;
 mod setup_ui;
 mod first_run_ui;
 mod link_code_ui;
@@ -10158,9 +10161,22 @@ async fn run_prepared_turn_inner(
             return Err(reason);
         }
     }
+    // This device's person may have turned the sandbox off for their own
+    // agents: it covers this turn only when it is their own agent and only
+    // they are behind it, where the workspace allows it
+    // (`sandbox_off::decide`). A lockdown or Guarded mode keeps it on, with
+    // a note once per chat.
+    let off = state.service.lock().unwrap().unsandboxed_turn(workspace_id, session_id, reply_to, responder.agent_id);
+    if let ligus_runtime::sandbox_off::Decision::SandboxBack(note) = &off {
+        if ligus_runtime::sandbox_off::note_once(session_id) {
+            let _ = state.service.lock().unwrap().post_system_note(session_id, workspace_id, note.clone());
+        }
+    }
+    let unsandboxed = off.guard();
     // No OS sandbox on this host: a CLI agent turn is refused at any tier
-    // (its own tools would read this device's data unconfined).
-    if let Err(reason) = ligus_runtime::executor::turn_allowed(responder.runtime.provider) {
+    // (its own tools would read this device's data unconfined), unless its
+    // person cleared it to run without one, above.
+    if let Err(reason) = ligus_runtime::executor::turn_allowed_for(responder.runtime.provider, unsandboxed) {
         let mut svc = state.service.lock().unwrap();
         let _ = svc.post_system_note(session_id, workspace_id, format!("A {:?} turn was not run: {reason}", responder.runtime.provider));
         return Err(reason);
@@ -10222,6 +10238,7 @@ async fn run_prepared_turn_inner(
     let mut sandbox_policy =
         crate::guards::turn_child_policy(state, session, &envelope, &gate_plan, false, &scope.catalog.mcp, shell_allowed, grants.paths_for(responder.agent_id));
     sandbox_policy.denials = child_policy.denials.clone();
+    sandbox_policy.unsandboxed = unsandboxed;
     // Honor the Stop button on every dispatch path (send_message,
     // maybe_respond, workflow stages): the engine races the stop signal.
     // This turn's own signal, registered while it runs, for the person
@@ -11216,16 +11233,16 @@ async fn send_message(
                     // completes with it, or as a note when it never began one.
                     Err(e) if depth > 0 => {
                         tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
-                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, &e);
+                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, responder.agent_id, &e);
                         break;
                     }
                     // One of several agents the message mentions failed: the
                     // rest still run. The failure shows on that agent's own
                     // reply (the engine completes it with the error), or as
-                    // a note when it never began one.
+                    // a plain note when it never began one.
                     Err(e) if several => {
                         tracing::warn!(target: "dispatch", responder = %responder.author, "a mentioned agent's turn failed: {e}");
-                        note_failed_agent_turn(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, (&responder.author, responder.agent_id), &e);
+                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, responder.agent_id, &e);
                         break;
                     }
                     Err(e) => return Err(e),
@@ -11314,15 +11331,33 @@ async fn send_message(
     Ok(())
 }
 
-/// A cascade hop answering `trigger` failed with `error`: unless a reply to
-/// `trigger` already carries it (the engine completes its placeholder with
-/// the failure), say so in a note. Returns whether a note was posted.
-fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger: Uuid, author: &str, error: &str) -> bool {
-    let answered = svc.load_in(workspace_id, sid).ok().flatten().is_some_and(|s| s.messages.iter().any(|m| m.reply_to_message_id == Some(trigger)));
+/// A cascade hop by `author` (`agent`; `None`: the primary) answering
+/// `trigger` failed with `error`: unless its own reply to `trigger` already
+/// carries it (the engine completes its placeholder with the failure), or
+/// its refusal was silenced on purpose (rate limited), say so in a note.
+/// The note gives a plain reason only: like a worker's, the error's detail
+/// stays in this device's log, never in the synced chat. Returns whether a
+/// note was posted.
+fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger: Uuid, author: &str, agent: Option<Uuid>, error: &str) -> bool {
+    if svc.turn_refusal_hushed(trigger, agent) {
+        return false;
+    }
+    let answered = svc.load_in(workspace_id, sid).ok().flatten().is_some_and(|s| {
+        s.messages.iter().any(|m| {
+            m.reply_to_message_id == Some(trigger)
+                && !m.superseded
+                && matches!(m.role, MessageRole::Assistant | MessageRole::Agent)
+                && match agent {
+                    Some(a) => m.responder_id == Some(a) || (m.responder_id.is_none() && m.author == author),
+                    None => m.responder_id.is_none(),
+                }
+        })
+    });
     if answered {
         return false;
     }
-    match svc.post_system_note(sid, workspace_id, format!("{} couldn't answer: {error}", shown(author))) {
+    tracing::warn!(target: "dispatch", responder = %author, "cascade hop failed without a reply: {error}");
+    match svc.post_system_note(sid, workspace_id, format!("{} couldn't answer this time.", shown(author))) {
         Ok(()) => true,
         Err(e) => {
             tracing::warn!(target: "dispatch", "couldn't note the failed hop: {e}");
@@ -11338,26 +11373,6 @@ fn run_here_names(named: Option<Uuid>, nth: usize, agent: Option<Uuid>) -> bool 
     match named {
         Some(id) => agent == Some(id),
         None => nth == 0,
-    }
-}
-
-/// One of several agents a message mentions failed with `error` at its own
-/// turn: unless its own reply to `trigger` already carries it (the engine
-/// completes its placeholder with the failure), say so in a note. Another
-/// agent's reply to the same message doesn't count. Returns whether a note
-/// was posted.
-fn note_failed_agent_turn(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger: Uuid, (author, agent): (&str, Option<Uuid>), error: &str) -> bool {
-    let own = |m: &ChatMessage| m.reply_to_message_id == Some(trigger) && matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && m.responder_id == agent;
-    let answered = svc.load_in(workspace_id, sid).ok().flatten().is_some_and(|s| s.messages.iter().any(own));
-    if answered {
-        return false;
-    }
-    match svc.post_system_note(sid, workspace_id, format!("{} couldn't answer: {error}", shown(author))) {
-        Ok(()) => true,
-        Err(e) => {
-            tracing::warn!(target: "dispatch", "couldn't note the failed turn: {e}");
-            false
-        }
     }
 }
 
@@ -11379,8 +11394,9 @@ mod mentioned_agents_tests {
     }
 
     /// One of several mentioned agents failed: the failure is noted for
-    /// that agent, even though another agent already replied to the same
-    /// message; when its own reply carries the failure, no note.
+    /// that agent (a plain reason, never the error's detail), even though
+    /// another agent already replied to the same message; when its own
+    /// reply carries the failure, no note.
     #[test]
     fn a_failed_mentioned_agent_is_noted_on_its_own() {
         let mut svc = ChatService::new(
@@ -11394,10 +11410,11 @@ mod mentioned_agents_tests {
         let (coder, reviewer) = (Uuid::new_v4(), Uuid::new_v4());
         let ask = svc.post_user_message(sid, ws, "@coder @reviewer go").unwrap().id;
         svc.begin_assistant_message(sid, ws, "coder", "rt", Some(coder), Some(ask)).unwrap();
-        assert!(note_failed_agent_turn(&mut svc, ws, sid, ask, ("reviewer", Some(reviewer)), "boom"), "coder's reply isn't reviewer's");
+        assert!(note_failed_hop(&mut svc, ws, sid, ask, "reviewer", Some(reviewer), "boom: /home/mara/secret.txt"), "coder's reply isn't reviewer's");
         let s = svc.load_in(ws, sid).unwrap().unwrap();
-        assert!(s.messages.iter().any(|m| m.body.contains("reviewer couldn't answer: boom")));
-        assert!(!note_failed_agent_turn(&mut svc, ws, sid, ask, ("coder", Some(coder)), "boom"), "its own reply carries it");
+        assert!(s.messages.iter().any(|m| m.body == "reviewer couldn't answer this time."));
+        assert!(!s.messages.iter().any(|m| m.body.contains("secret.txt")), "the error's detail stays off the synced chat");
+        assert!(!note_failed_hop(&mut svc, ws, sid, ask, "coder", Some(coder), "boom"), "its own reply carries it");
     }
 }
 
@@ -11444,7 +11461,10 @@ mod cascade_next_tests {
     }
 
     /// A later hop that failed is said in the chat once: on its own reply
-    /// when it began one, else in a note (the person's send succeeded).
+    /// when it began one, else in a note with a plain reason (the error's
+    /// detail stays in the log). Another agent's reply to the same message
+    /// doesn't count as its own, and a refusal silenced on purpose (rate
+    /// limited) gets no note either.
     #[test]
     fn a_failed_hop_is_noted_once() {
         let mut svc = ChatService::new(
@@ -11455,13 +11475,26 @@ mod cascade_next_tests {
         );
         let ws = Uuid::new_v4();
         let sid = svc.create_chat("c", ws, "rt").unwrap().id;
+        let reviewer = WorkspaceAgent::new("reviewer", "rt");
         let first = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
-        assert!(note_failed_hop(&mut svc, ws, sid, first, "reviewer", "boom"), "nothing answered the hop");
+        assert!(note_failed_hop(&mut svc, ws, sid, first, "reviewer", Some(reviewer.id), "boom: /home/mara/secret.txt"), "nothing answered the hop");
         let s = svc.load_in(ws, sid).unwrap().unwrap();
-        assert!(s.messages.iter().any(|m| m.body.contains("reviewer couldn't answer: boom")));
+        assert!(s.messages.iter().any(|m| m.body.contains("reviewer couldn't answer this time.")));
+        assert!(!s.messages.iter().any(|m| m.body.contains("boom")), "the error's detail stays out of the chat");
+
         let second = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
-        svc.begin_assistant_message(sid, ws, "reviewer", "rt", None, Some(second)).unwrap();
-        assert!(!note_failed_hop(&mut svc, ws, sid, second, "reviewer", "boom"), "its reply carries the failure");
+        svc.begin_assistant_message(sid, ws, "tester", "rt", Some(Uuid::new_v4()), Some(second)).unwrap();
+        assert!(note_failed_hop(&mut svc, ws, sid, second, "reviewer", Some(reviewer.id), "boom"), "another agent's reply isn't this one's");
+        let third = svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap();
+        svc.begin_assistant_message(sid, ws, "reviewer", "rt", Some(reviewer.id), Some(third)).unwrap();
+        assert!(!note_failed_hop(&mut svc, ws, sid, third, "reviewer", Some(reviewer.id), "boom"), "its reply carries the failure");
+
+        // The person was told once; a second refusal within the window is
+        // silent, and the failed hop says nothing for it either.
+        let (a, b) = (svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap(), svc.begin_assistant_message(sid, ws, "coder", "rt", None, None).unwrap());
+        assert!(svc.note_refusal(sid, ws, a, Some(&reviewer), "u1", "not for you").unwrap());
+        assert!(!svc.note_refusal(sid, ws, b, Some(&reviewer), "u1", "not for you").unwrap());
+        assert!(!note_failed_hop(&mut svc, ws, sid, b, "reviewer", Some(reviewer.id), "not for you"), "a silenced refusal stays silent");
     }
 }
 
@@ -14256,6 +14289,10 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
     // Agent processes never read this device's data dir (keys, settings,
     // the database).
     ligus_runtime::executor::configure_host(&data_dir, &[], &[]);
+    // "Run my agents without the sandbox on this device": a setting from
+    // before this start ("until I quit Ligus") is over, and one that doesn't
+    // verify is removed.
+    sandbox_off_ui::configure(&data_dir, stored.device.id);
     // This computer's host.toml: whether it lists its tools, its local
     // model servers (workspace model v3, 5.1).
     if let Err(e) = ligus_runtime::host_config::init_host(&data_dir) {
@@ -14894,6 +14931,12 @@ async fn sync_pull_once(
                 let closed = state.service.lock().unwrap().close_settled_admissions(active);
                 if let Err(e) = closed {
                     tracing::warn!(target: "sync", "closing settled box admissions: {e}");
+                }
+                // Replies whose completion couldn't be written when their
+                // turn ended (a storage error): completed now.
+                let finished = state.service.lock().unwrap().finish_deferred_completions();
+                if finished > 0 {
+                    tracing::info!(target: "sync", "completed {finished} reply(s) whose completion failed earlier");
                 }
                 fulfil_apply_requests(app);
                 mirror_agent_run_fields(app, active);
@@ -18038,6 +18081,10 @@ pub fn run() {
             guards::hand_over_workflow_run,
             guards::list_guard_signals,
             guards::get_dearth_state,
+            sandbox_off_ui::get_sandbox_switch,
+            sandbox_off_ui::set_sandbox_switch,
+            sandbox_off_ui::ack_sandbox_reminder,
+            sandbox_off_ui::set_unsandboxed_turns_rule,
             guards::get_egress_presets,
             guards::get_sandbox_policy,
             guards::set_sandbox_grants,

@@ -115,7 +115,7 @@ pub fn cmd(data_dir: &Path, args: &[&str], auth: Option<String>, client_id: Opti
         Some("token") => {
             let id = ForgeId::parse(args.get(1).copied().unwrap_or("")).map_err(|e| anyhow::anyhow!("{e}"))?;
             let purpose = args.get(2).and_then(|p| Purpose::parse(p)).context("usage: ligus forge token <id> <read|write>  (token on stdin)")?;
-            let mut all = Connections::load(data_dir);
+            let mut all = Connections::load_checked(data_dir).map_err(|e| anyhow::anyhow!("{e}"))?;
             let c = all.get_mut(&id).with_context(|| format!("no connection {id}: add it first"))?;
             if c.auth == AuthSource::Gh {
                 bail!("{id} uses the gh login; add a token connection instead");
@@ -134,7 +134,7 @@ pub fn cmd(data_dir: &Path, args: &[&str], auth: Option<String>, client_id: Opti
         }
         Some("remove") => {
             let id = ForgeId::parse(args.get(1).copied().unwrap_or("")).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let mut all = Connections::load(data_dir);
+            let mut all = Connections::load_checked(data_dir).map_err(|e| anyhow::anyhow!("{e}"))?;
             let removed = all.remove(&id);
             token_store(data_dir).delete_all(&id).map_err(|e| anyhow::anyhow!("{e}"))?;
             all.save(data_dir).map_err(|e| anyhow::anyhow!("{e}"))?;

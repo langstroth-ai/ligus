@@ -688,3 +688,27 @@ fn a_replayed_proof_through_a_squatted_device_id_doesnt_unadmit_the_box() {
     w.push_env(None, copy);
     assert!(w.roster().members.contains_key("box"), "a replayed proof under a squatted device id unadmitted the box");
 }
+
+/// Pre-1970 issued timestamps produce a negative epoch ms; subtracting that
+/// from `i64::MAX` must neither panic (debug) nor wrap negative past the
+/// 7-day `MAX_ADMISSION_TTL_MS` cap (release).
+#[test]
+fn pre_1970_issued_with_max_expires_is_refused_without_overflow() {
+    let mut w = world();
+    let id = Uuid::new_v4();
+    let mut env = w.draft(
+        "adm",
+        None,
+        SessionEvent::JoinApproved {
+            subject: invite_subject(id),
+            admission: Some(Admission::service(i64::MAX, None, key().public())),
+            redeem_key: None,
+        },
+        None,
+    );
+    env.timestamp = Timestamp::from_unix_seconds(-1);
+    let proof = w.recovery_presence("adm", &env);
+    w.finish(&mut env, "adm", Some(proof));
+    let eid = w.push_env(None, env);
+    assert_eq!(w.verdict(eid), Verdict::Denied);
+}

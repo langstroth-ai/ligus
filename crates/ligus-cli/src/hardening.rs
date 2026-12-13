@@ -196,6 +196,8 @@ pub fn dumpable() -> Option<bool> {
 }
 
 /// `LIGUS_REQUIRE_SANDBOX=1`: refuse to run a host without an agent sandbox.
+/// The same reading the off-switch uses (`ligus_runtime::sandbox_off::required`),
+/// so a host that requires the sandbox never runs a turn without it.
 pub fn sandbox_required() -> bool {
     require_sandbox_value(ligus_core::names::env_opt("LIGUS_REQUIRE_SANDBOX").as_deref())
 }
@@ -204,10 +206,7 @@ pub fn sandbox_required() -> bool {
 /// `off`, any case) requires the sandbox, so `TRUE` or a typo never quietly
 /// turns the guard off.
 fn require_sandbox_value(v: Option<&str>) -> bool {
-    let Some(v) = v.map(|v| v.trim().to_ascii_lowercase()).filter(|v| !v.is_empty()) else {
-        return false;
-    };
-    !matches!(v.as_str(), "0" | "false" | "no" | "off")
+    ligus_runtime::sandbox_off::require_value(v)
 }
 
 /// The refusal `ligus worker` and `ligus serve` print on Windows: both exist

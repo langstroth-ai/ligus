@@ -224,7 +224,7 @@ pub fn issuance_refusal(env: &SessionEventEnvelope, fold: &ChatSession, on_confi
         return Some("that invite already exists");
     }
     let issued = envelope_ms(env);
-    if a.expires_ms <= issued || a.expires_ms - issued > MAX_ADMISSION_TTL_MS {
+    if a.expires_ms.checked_sub(issued).is_none_or(|ttl| ttl <= 0 || ttl > MAX_ADMISSION_TTL_MS) {
         return Some("an admission expires after it is issued and within 7 days");
     }
     None

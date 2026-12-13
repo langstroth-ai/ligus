@@ -41,10 +41,12 @@ on:
       - "crates/**"
       - "app/**"
       - "web/**"
+      - "addons/**"
       - "assets/branding/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".config/nextest.toml"
+      - "scripts/check-no-test-presence.sh"
       - ".github/actions/build-cli/**"
       - ".github/workflows/ci.yml"
   # No paths filter: the required ci-ok check must report on every PR and
@@ -90,13 +92,13 @@ jobs:
             { echo code=true; echo cli=true; } >> "$GITHUB_OUTPUT"; exit 0
           fi
           files=$(git diff --name-only "$BASE" HEAD)
-          if grep -qE '^(crates/|app/|web/|assets/branding/|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|\.github/workflows/ci\.yml$)' <<<"$files"; then
+          if grep -qE '^(crates/|app/|web/|addons/|assets/branding/|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|scripts/check-no-test-presence\.sh$|\.github/workflows/ci\.yml$)' <<<"$files"; then
             echo code=true >> "$GITHUB_OUTPUT"
           else
             echo code=false >> "$GITHUB_OUTPUT"
           fi
           # The CLI's release targets: its sources and the shared build action.
-          if grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|\.github/actions/build-cli/|\.github/workflows/ci\.yml$)' <<<"$files"; then
+          if grep -qE '^(crates/|Cargo\.toml$|Cargo\.lock$|scripts/check-no-test-presence\.sh$|\.github/actions/build-cli/|\.github/workflows/ci\.yml$)' <<<"$files"; then
             echo cli=true >> "$GITHUB_OUTPUT"
           else
             echo cli=false >> "$GITHUB_OUTPUT"
@@ -117,7 +119,7 @@ jobs:
           bun-version: latest
       # Vitest 5, jsdom 31 and jest-dom 7 need Node 22+ (jsdom: 22.22.2+, 24.15+
       # or 26+); pin it rather than inherit whatever the runner image ships.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Install web deps
@@ -215,6 +217,10 @@ jobs:
             git diff -- web/src/bindings
             exit 1
           fi
+
+      - name: Addons tests
+        if: runner.os == 'Linux'
+        run: PYTHONPATH=addons/aider-mcp python3 -m unittest discover -s addons/aider-mcp/tests -v
 
       - name: Tests (nextest)
         run: cargo nextest run --locked --workspace --profile ci

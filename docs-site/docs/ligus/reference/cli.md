@@ -130,7 +130,7 @@ command prompts when standard input isn't a terminal: the one question
 | `ligus whoami [--json]` | prints account id, device id, name, data dir and room |
 | `ligus doctor [--json]` | runs every check this host can make and says how to fix what fails: the agent sandbox tier (`seatbelt`, `bwrap`, `landlock` or `unconfined`), why, and what it leaves open (see [The Linux agent sandbox](../../operate/ops/linux-sandbox.md)); whether the process is dumpable; the workspace's signed sandbox grants; the secret store; the workspace connection; the relay (one request, 10 seconds at most; a failure names `langstroth-relay check --url <relay>` to run on the relay host); the held events (events this device can't judge yet, which never stop sync: [held events](../../operate/security/threat-model.md#held-events)); and this host's model gateways. Exits 1 when a check fails. `--json` prints one [`ligus.checks.v1`](../../operate/reference/cli-conventions.md) report; the text form starts with `agent sandbox: <tier>` and its summary, then one line per check and a summary line |
 | `ligus doctor [--require-confined] [--expect-tier <tier>] [--turn-test]` | the sandbox checks only, as a preflight that exits 1 when one fails: `--require-confined` without an agent sandbox, `--expect-tier` on any other tier, `--turn-test` runs one real headless agent turn against an in-process stub model that probes the sandbox (its findings are `turn test: …` lines). `--legacy-exit-codes` exits 3, 4 and 5 instead, as before 0.2 |
-| `ligus doctor --sandbox [--runtime <name>] [--agent <id>]` | the sandbox checks only, then what an agent turn may read and write on this host (the home is denied by default), why, the shell rule, and the signed grants in force |
+| `ligus doctor --sandbox [--runtime <name>] [--agent <id>]` | the sandbox checks only, then what an agent turn may read and write on this host (the home is denied by default), why, the shell rule, and the signed grants in force; with [the sandbox switched off](#sandbox), what changed outside Ligus meanwhile |
 | `ligus doctor --gateways [--gateway <name>] [--model <id>]` | the model gateway checks only, the same ones `ligus gateway-check` runs, as checks |
 | `ligus gateway-check [--gateway <name>] [--model <id>]` | proves this host's [model gateways](../../operate/deploy/model-gateways.md): a hosted-API turn and a sandboxed CLI child through the egress proxy's route (also `ligus gateway check`) |
 
@@ -434,8 +434,8 @@ keeps the old answer (exit 4: the desktop, or `--recovery-words-file`).
 | `ligus agents set <agent> [--model M] [--runs-on here\|HOST] [--no-wait \| --timeout 10m] [--recovery-words-file PATH] [--dry-run] [--json]` | Change model and Runs on, the same form as the agent's ⋯ menu on the desktop and in lt. `--model` picks from what the agent's source lists where it runs (a gateway's own list, `auto` included when it has one); `--runs-on` moves it to your own devices (`here`) or a host that offers its source. One record, one event. On rules 4 a model change within one source on your own agent needs no passkey; a move, or pinning an agent that still names a runtime to the source it runs, takes one; a shared agent is an Admin's. On rules 3 the engine reuses or defines a runtime with the new model, and any change is an Admin's with a passkey. A step that needs your passkey goes to your desktop or phone (`--no-wait`: exit 4, then [`ligus handoff wait`](#handoff)). Exit 5 for no such agent, 6 when your role can't change it or place it there. |
 | `ligus agents set <agent> --local-servers on\|off [--json]` | turns an agent's [local-servers switch](../concepts/security.md#local-servers) on or off (agy needs it for its helper server; Linux with bubblewrap only, see [Where agy can run](../addons/byo-agents.md#where-agy-runs); on macOS it is stored but has no effect). The workspace Owner's; in a shared workspace it needs a passkey, so use Settings → Sandbox there. Exit 6 when refused. |
 | `ligus add-agent <name> <runtime-id> [--host <id>] [--role <role>] [--dry-run]` | defines an agent on an existing workspace runtime (the older, runtime-first way; `ligus setup agent` does it in one step). |
-| `ligus workspace rules [--json]` | the workspace's rules version and, below rules 5, what [upgrading](../features/workspace-rules.md) changes and the readiness list: devices whose signed beat reports a build below 0.6, by name and build (`lt on zaz-mbp (Ana) is on 0.5.0`: read-only there until updated), devices that haven't said which build they run, and, below rules 4, agents whose placement wouldn't resolve, host records not signed by their device, members with no account, model server addresses kept on the workspace. `--json` adds `latest`, the rules an upgrade goes to. `ligus workspace` alone prints its usage |
-| `ligus workspace rules upgrade [--dry-run] [--no-wait \| --timeout 10m] [--recovery-words-file PATH] [--json]` | switches an existing workspace to rules 5, from rules 3 or 4: the Owner only (exit 6 otherwise), one passkey handed off to your desktop or phone (exit 4 with `--no-wait`), never back. `--dry-run` prints the readiness list and writes nothing |
+| `ligus workspace rules [--json]` | the workspace's rules version and, below rules 6, what [upgrading](../features/workspace-rules.md) changes and the readiness list: devices whose signed beat reports a build below 0.10, by name and build (`lt on zaz-mbp (Ana) is on 0.8.2`: read-only there until updated), devices that haven't said which build they run, and, below rules 4, agents whose placement wouldn't resolve, host records not signed by their device, members with no account, model server addresses kept on the workspace. `--json` adds `latest`, the rules an upgrade goes to. `ligus workspace` alone prints its usage |
+| `ligus workspace rules upgrade [--dry-run] [--no-wait \| --timeout 10m] [--recovery-words-file PATH] [--json]` | switches an existing workspace to rules 6, from rules 3, 4 or 5: the Owner only (exit 6 otherwise), one passkey handed off to your desktop or phone (exit 4 with `--no-wait`), never back. `--dry-run` prints the readiness list and writes nothing |
 | `ligus hosts [--json]` | lists workspace hosts (devices and workers), online or offline, with a second line saying what each offers and how ready it is (see [What a host offers](#what-a-host-offers)) |
 | `ligus secrets set <name> - [--workspace <id>] [--json]` | reads a workspace secret's value from stdin (hidden at a terminal), saves it in this device's secret store and declares `<name>` for the workspace in `host.toml`. A value on the command line is refused (exit 2). See [Workspace secrets on this device](#workspace-secrets-on-this-device) |
 | `ligus secrets list [--workspace <id>] [--json]` | lists the secret names this device knows, the workspaces each is declared for and where its value comes from (environment, secret store, or none). Never a value |
@@ -583,6 +583,42 @@ address. See
 $ ligus worker --label prod-box
 worker 5b1c… online — draining queued mentions for its agents. Ctrl-C to stop.
 ```
+
+## Running your own agents without the sandbox {#sandbox}
+
+```sh
+ligus sandbox status [--json]
+ligus sandbox off [--keep] [--shared-workspaces] --recovery-words-file <path> [--json]
+ligus sandbox on [--json]
+ligus sandbox rule allowed|forbidden [--recovery-words-file <path>] [--timeout 10m] [--json]
+```
+
+A box's "Run my agents without the sandbox on this device" switch (see
+[Running your own agents without the sandbox](../concepts/security.md#unsandboxed)).
+It applies to `ligus serve` and `ligus worker` on that data dir; `ligus
+agent` always runs sandboxed.
+
+| Command | What it does |
+|---|---|
+| `ligus sandbox status` | this host's sandbox tier, whether the switch is on (since when, until a restart or kept, whether also in shared workspaces), what this host still protects, and the workspace's rule. Changes nothing |
+| `ligus sandbox off` | turns the sandbox off for your own agents, in turns only you start, on this box. Prints what that means on this host first. Needs you at a terminal (exits 4 without one: never a script) and your recovery key (`--recovery-words-file`), checked against the one registered to you in a workspace here. Lasts until `ligus serve` or `ligus worker` restarts; `--keep` keeps it off across restarts after a second confirmation (not on the Landlock tier or native Windows, which exit 6: one-off only there). `--shared-workspaces` covers workspaces with other members too, where their rule allows it. Exits 6 on a host started with `LIGUS_REQUIRE_SANDBOX` (the Kubernetes chart's default), on a host that can't guard Ligus's own data (the Landlock tier, native Windows) while a workspace here has another member, when the key isn't a current member's, or when that member isn't an Admin or Owner of every workspace on the box they belong to. A box has no person of its own, so on a box the switch is for the person whose recovery key turned it off: their own agents, in turns only they started, in workspaces where they are still an Admin or Owner |
+| `ligus sandbox on` | turns the sandbox back on for every agent from its next turn. Needs nothing |
+| `ligus sandbox rule allowed\|forbidden` | the workspace Owner's rule: may members run their own agents without the sandbox on their own devices. Unset, it is allowed in a one-person workspace and forbidden in one with more than one human member; the Owner's value wins either way. Needs the Owner's passkey: a [hand-off](#handoff) to your desktop or phone, or your recovery key. Exits 6 for anyone else |
+
+```console
+$ ligus sandbox off --recovery-words-file ~/recovery.txt
+Agents will run without the sandbox on this computer. … Ligus keeps its own keys and database out of their reach on this computer. …
+Your own agents now run without the sandbox on this box, in turns only you start, until this box's serve or worker restarts.
+Ligus's own data stays guarded
+```
+
+`ligus doctor` reports the switch as `sandbox.switch` (a warning while it is
+on; on a host with `LIGUS_REQUIRE_SANDBOX`, that the switch isn't available,
+and a warning if a setting in the data dir is being ignored). `ligus doctor --sandbox` adds `sandbox.since-unsandboxed`: the login
+items, autostart and user services, shell start-up files and programs on
+`PATH` that changed while it was off. On Windows, `ligus doctor` adds
+`sandbox.wsl` with the steps to run local agents in
+[WSL2 with bubblewrap](../concepts/security.md#windows-wsl2).
 
 ## Model gateways on a box {#gateways}
 

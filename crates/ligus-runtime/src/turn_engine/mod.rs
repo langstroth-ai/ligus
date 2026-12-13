@@ -364,13 +364,22 @@ fn locked<H: TurnHost>(host: &H) -> MutexGuard<'_, ChatService> {
     g
 }
 
-/// Complete the reply `mid`, logging a failure to append it. The caller
-/// emits the terminal phase either way, so the UI never stays streaming.
+/// Complete the reply `mid`. A failure to append it is logged and retried
+/// once; if that fails too, the reply is completed on a later sync
+/// ([`ChatService::finish_deferred_completions`]) rather than staying
+/// streaming until the next restart. The caller emits the terminal phase
+/// either way, so this device's UI never stays streaming.
 fn complete_reply(svc: &mut ChatService, chat_id: Uuid, workspace_id: Uuid, mid: Uuid, body: String, status: ligus_core::outcome::ReplyStatus) {
-    if let Err(e) = svc.complete_assistant_message_as(chat_id, workspace_id, mid, body, status) {
-        tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply: {e}");
+    let Err(e) = svc.complete_assistant_message_as(chat_id, workspace_id, mid, body.clone(), status) else { return };
+    tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply, retrying: {e}");
+    if let Err(e) = svc.complete_assistant_message_as(chat_id, workspace_id, mid, body.clone(), status) {
+        tracing::warn!(target: "dispatch", message = %mid, "couldn't complete the reply; completing it on a later sync: {e}");
+        svc.defer_completion(chat_id, workspace_id, mid, body, status);
     }
 }
+
+/// How often a turn logs that it couldn't write its streamed text.
+const CHUNK_WARN_EVERY: Duration = Duration::from_secs(30);
 
 /// `base` and `extra` as one system prompt.
 pub fn join_system(base: &str, extra: &str) -> String {
@@ -722,7 +731,9 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     // An Anthropic runtime with neither MCP tools nor the Ligus tools streams
     // plain chat.
     let anthropic_loop = anthropic_loop && (mcp_tools.is_some() || (host.ligus().is_some() && crate::ligus_mcp::offered_for(rt, restricted)));
-    let builtin_wanted = tools_allowed && wants_builtin_tools(rt, &tools) && crate::executor::local_tools_allowed_on(executor.kind());
+    // Local tools need the OS sandbox, unless this device's person turned
+    // it off for this turn (the host decided: `policy.unsandboxed`).
+    let builtin_wanted = tools_allowed && wants_builtin_tools(rt, &tools) && (crate::executor::local_tools_allowed_on(executor.kind()) || policy.unsandboxed.is_some());
 
     // Git commit attribution: credit the humans who drove this turn, so a
     // CLI agent's commits on this host aren't credited to its owner.
@@ -752,6 +763,9 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
             source: responder.runtime_id.clone(),
             model: rt.effective_model(),
             host: svc.device_id().to_string(),
+            // Self-reported, for the people reading the reply: this turn ran
+            // without the sandbox on this device (its person's switch).
+            sandbox: policy.unsandboxed.map(|g| g.wire().to_string()).unwrap_or_default(),
             ..Default::default()
         };
         svc.note_reply_run(mid, run);
@@ -896,12 +910,20 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
 
     let mut pending = String::new();
     let mut last_flush = Instant::now();
+    let mut last_chunk_warn: Option<Instant> = None;
     let mut on_delta = |text: String| {
         host.delta(mid, &text);
         pending.push_str(&text);
         if last_flush.elapsed() >= FLUSH_EVERY {
             let chunk = std::mem::take(&mut pending);
-            let _ = locked(host).append_chunk(chat_id, workspace_id, mid, chunk);
+            if let Err(e) = locked(host).append_chunk(chat_id, workspace_id, mid, chunk) {
+                // The completion carries the whole body; until then other
+                // devices see less of it. Said at most every CHUNK_WARN_EVERY.
+                if last_chunk_warn.is_none_or(|t| t.elapsed() >= CHUNK_WARN_EVERY) {
+                    tracing::warn!(target: "dispatch", message = %mid, "couldn't write streamed text: {e}");
+                    last_chunk_warn = Some(Instant::now());
+                }
+            }
             last_flush = Instant::now();
         }
     };

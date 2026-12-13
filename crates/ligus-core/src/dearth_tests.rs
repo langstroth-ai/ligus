@@ -111,6 +111,25 @@ fn dearth_narrows_the_envelope() {
     assert!(envelope_for_session(&project(&[seed(&s)]).unwrap()).egress.is_open());
 }
 
+/// Rules 6 bounds a dearth mode's brood paths (`tests/rules6.rs`); below
+/// it the same event folds as before.
+#[test]
+fn oversized_brood_paths_fold_as_before_below_rules_6() {
+    let s = base();
+    let with = |paths: Vec<String>| match dearth(true) {
+        SessionEvent::DearthModeChanged { mut dearth } => {
+            dearth.brood_paths = paths;
+            SessionEvent::DearthModeChanged { dearth }
+        }
+        _ => unreachable!(),
+    };
+    for paths in [vec!["a".repeat(300)], (0..300).map(|i| format!("dir{i}/**")).collect()] {
+        let p = project(&[seed(&s), ev(&s, 1, "owner", None, with(paths))]).unwrap();
+        assert!(p.authz.rules < crate::authz::RULES_V6);
+        assert!(p.guards.dearth_on().is_some(), "below rules 6 the event folds as before");
+    }
+}
+
 fn proposal_touching(files: &[&str]) -> ActionProposal {
     ActionProposal::file_diff("p", "", "diff".into(), files.iter().map(|f| f.to_string()).collect())
 }

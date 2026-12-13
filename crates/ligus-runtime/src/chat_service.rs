@@ -57,13 +57,13 @@ mod relay_removal;
 mod rules4_switch;
 mod turn_stop;
 mod superseded;
-pub use rules4_switch::{build_enforces, min_build_for, rules_changes, DeviceBuild, EndpointRuntime, Rules4Report, RULES4_CHANGES, RULES5_CHANGES};
+pub use rules4_switch::{build_enforces, min_build_for, rules_changes, DeviceBuild, EndpointRuntime, Rules4Report, RULES4_CHANGES, RULES5_CHANGES, RULES6_CHANGES};
 pub use relay_removal::{RelayRemoval, RelayRemovalError, RelaySubject, BOX_SUBJECT_PREFIX};
 mod repos;
 pub use repos::canonical_from_input;
 pub use keys::RotationIssued;
 pub use phone_sign::{phone_label, PhoneDraft, BAD_CONSENT, RENAME_ON_DESKTOP, STALE_DRAFT};
-pub use presence::{summarize, summarize_with, MatchContext, PresenceDraft, PresenceProvider, PresenceRequest};
+pub use presence::{summarize, summarize_with, LocalPresence, MatchContext, PresenceDraft, PresenceProvider, PresenceRequest};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ChatError {
@@ -101,6 +101,18 @@ pub(crate) fn test_account_for(actor_id: &str) -> Uuid {
     let mut b = [0u8; 16];
     b.copy_from_slice(&h[..16]);
     uuid::Builder::from_random_bytes(b).into_uuid()
+}
+
+/// Replies waiting to be completed at most ([`ChatService::defer_completion`]).
+const MAX_DEFERRED_COMPLETIONS: usize = 1024;
+
+/// A reply's completion that couldn't be written yet.
+#[derive(Debug, Clone)]
+struct DeferredCompletion {
+    session_id: Uuid,
+    workspace_id: Uuid,
+    body: String,
+    status: ligus_core::outcome::ReplyStatus,
 }
 
 pub struct ChatService {
@@ -188,6 +200,11 @@ pub struct ChatService {
     /// What runs each reply this process is streaming (harness, source,
     /// model, host), so its completion reports it (workspace model v3, 8.1).
     reply_runs: std::collections::HashMap<Uuid, ligus_core::outcome::ReplyOutcome>,
+    /// Replies whose completion this process couldn't write (a storage
+    /// error, retried once already): completed on a later sync
+    /// ([`ChatService::finish_deferred_completions`]), so they don't stay
+    /// streaming until the next restart.
+    deferred_completions: std::collections::HashMap<Uuid, DeferredCompletion>,
     /// The dispatcher's wait clock (design repos-and-checkouts 11.4): per
     /// claim key, the holder and epoch this device last saw and since when,
     /// so "how long has this holder been silent" restarts at every new
@@ -266,6 +283,7 @@ impl ChatService {
             stream_hold: std::collections::HashMap::new(),
             chunk_flushed: std::collections::HashMap::new(),
             reply_runs: std::collections::HashMap::new(),
+            deferred_completions: std::collections::HashMap::new(),
             dispatch_seen: std::collections::HashMap::new(),
             settling: std::collections::HashMap::new(),
             changes: ChangeFeed::default(),
@@ -1466,11 +1484,53 @@ impl ChatService {
     ) -> Result<()> {
         let body = self.redact_for_log(workspace_id, session_id, body.into());
         self.stream_hold.remove(&message_id);
-        let outcome = self.reply_runs.remove(&message_id).unwrap_or_default().with_status(status).sanitized();
+        // Kept until the append lands, so a retry still reports what ran it.
+        let outcome = self.reply_runs.get(&message_id).cloned().unwrap_or_default().with_status(status).sanitized();
         self.append_for_message(session_id, workspace_id, message_id, SessionEvent::MessageCompleted { message_id, body, outcome: Some(outcome) })?;
+        self.reply_runs.remove(&message_id);
         self.agent_messages.remove(&message_id);
         self.chunk_flushed.remove(&message_id);
+        self.deferred_completions.remove(&message_id);
         Ok(())
+    }
+
+    /// Remember that reply `message_id`'s completion couldn't be written,
+    /// to write it on a later sync ([`Self::finish_deferred_completions`]).
+    pub fn defer_completion(&mut self, session_id: Uuid, workspace_id: Uuid, message_id: Uuid, body: String, status: ligus_core::outcome::ReplyStatus) {
+        if self.deferred_completions.len() >= MAX_DEFERRED_COMPLETIONS && !self.deferred_completions.contains_key(&message_id) {
+            tracing::warn!(target: "dispatch", message = %message_id, "too many replies waiting to be completed; this one waits for the next restart");
+            return;
+        }
+        self.deferred_completions.insert(message_id, DeferredCompletion { session_id, workspace_id, body, status });
+    }
+
+    /// Complete the replies whose completion failed earlier
+    /// ([`Self::defer_completion`]), unless one was completed meanwhile (on
+    /// another device, or by a reset). One that fails again waits for the
+    /// next call. Returns how many were completed.
+    pub fn finish_deferred_completions(&mut self) -> usize {
+        let waiting: Vec<Uuid> = self.deferred_completions.keys().copied().collect();
+        let mut done = 0;
+        for message_id in waiting {
+            let Some(d) = self.deferred_completions.get(&message_id).cloned() else { continue };
+            let streaming = match self.load_in(d.workspace_id, d.session_id) {
+                Ok(Some(s)) => s.messages.iter().any(|m| m.id == message_id && m.is_streaming),
+                Ok(None) => false,
+                Err(e) => {
+                    tracing::debug!(target: "dispatch", message = %message_id, "deferred completion waits: {e}");
+                    continue;
+                }
+            };
+            if !streaming {
+                self.deferred_completions.remove(&message_id);
+                continue;
+            }
+            match self.complete_assistant_message_as(d.session_id, d.workspace_id, message_id, d.body, d.status) {
+                Ok(()) => done += 1,
+                Err(e) => tracing::debug!(target: "dispatch", message = %message_id, "deferred completion failed again: {e}"),
+            }
+        }
+        done
     }
 
     /// Startup sweep: clear stale `is_streaming` flags left by a hard quit
@@ -7102,6 +7162,31 @@ mod tests {
         ];
         assert_eq!(turns_with_summary(&kept, None, "Ligus", None), turns_from(&kept, None, "Ligus"));
         assert_eq!(turns_with_summary(&kept, None, "Ligus", Some("  ")), turns_from(&kept, None, "Ligus"));
+    }
+
+    /// A reply whose completion couldn't be written is completed on a later
+    /// sync, with the body and status it ended with; one completed
+    /// meanwhile (elsewhere) is left as it is.
+    #[test]
+    fn a_deferred_completion_is_written_later() {
+        use ligus_core::outcome::ReplyStatus;
+        let (mut svc, _) = service();
+        let chat = svc.create_chat("Demo", Uuid::nil(), "anthropic").unwrap();
+        let (sid, wid) = (chat.id, chat.workspace_id);
+        svc.post_user_message(sid, wid, "hi").unwrap();
+        let mid = svc.begin_assistant_message(sid, wid, "Ligus", "anthropic", None, None).unwrap();
+        svc.defer_completion(sid, wid, mid, "the answer".into(), ReplyStatus::Ok);
+        let other = svc.begin_assistant_message(sid, wid, "Ligus", "anthropic", None, None).unwrap();
+        svc.complete_assistant_message_as(sid, wid, other, "done elsewhere", ReplyStatus::Ok).unwrap();
+        svc.defer_completion(sid, wid, other, "stale".into(), ReplyStatus::Failed);
+
+        assert_eq!(svc.finish_deferred_completions(), 1);
+        let s = svc.load(sid).unwrap().unwrap();
+        let m = s.messages.iter().find(|m| m.id == mid).unwrap();
+        assert!(!m.is_streaming && m.body == "the answer", "{m:?}");
+        assert_eq!(s.messages.iter().find(|m| m.id == other).unwrap().body, "done elsewhere");
+        assert_eq!(svc.finish_deferred_completions(), 0, "nothing waits");
+        assert!(svc.deferred_completions.is_empty());
     }
 
     #[test]

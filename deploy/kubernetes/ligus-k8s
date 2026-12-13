@@ -461,7 +461,32 @@ while [ $# -gt 0 ]; do
     --dry-run) DRY=1 ;;
     --probe) PROBE=1 ;;
     --probe-image) need "$@"; PROBE_IMAGE=$2; shift ;;
-    --image) need "$@"; IMG_REPO=${2%:*}; IMG_TAG=${2##*:}; [ "$IMG_REPO" = "$2" ] && IMG_TAG=""; shift ;;
+    --image)
+      need "$@"
+      case $2 in
+        *@*)
+          IMG_REPO=${2%%@*}
+          IMG_DIGEST=${2#*@}
+          IMG_TAG=""
+          [ -n "$IMG_REPO" ] && [ -n "$IMG_DIGEST" ] ||
+            ac_usage_error "--image $2: expected REPO@DIGEST with both parts (for example ghcr.io/acme/ligus@sha256:...)"
+          ;;
+        *)
+          # Only treat a trailing `:tag` as a tag when there is no `/` after the
+          # last colon (so `localhost:5000/ligus` keeps the port in IMG_REPO).
+          _img_last=${2##*/}
+          if [ "${_img_last#*:}" != "$_img_last" ]; then
+            IMG_REPO=${2%:*}
+            IMG_TAG=${2##*:}
+            [ -n "$IMG_REPO" ] && [ -n "$IMG_TAG" ] ||
+              ac_usage_error "--image $2: expected REPO:TAG with both parts (for example ghcr.io/acme/ligus:0.8.2)"
+          else
+            IMG_REPO=$2
+            IMG_TAG=""
+          fi
+          ;;
+      esac
+      shift ;;
     --image-repository) need "$@"; IMG_REPO=$2; shift ;;
     --image-tag) need "$@"; IMG_TAG=$2; shift ;;
     --image-digest) need "$@"; IMG_DIGEST=$2; shift ;;
@@ -496,6 +521,7 @@ done
 NS=${NS:-${LIGUS_NAMESPACE:-}}
 REL=${REL:-${LIGUS_RELEASE:-ligus}}
 WS_SECRET=${WS_SECRET:-$REL-workspace}
+CTX=${CTX:-${LIGUS_KUBE_CONTEXT:-}}
 
 # Every flag value that reaches a generated values file, a label or a message
 # must be a plain token: a quote or newline in one would inject YAML (and
@@ -526,7 +552,6 @@ valid --probe-image "$PROBE_IMAGE" '[A-Za-z0-9][A-Za-z0-9._/:@-]*'
 
 # Pin every kubectl and helm call to one context the caller named. Never
 # fall back to the current context: an agent must say which cluster it changes.
-CTX=${CTX:-${LIGUS_KUBE_CONTEXT:-}}
 case $CMD in
   preflight|secrets|install|render|verify|teardown|uninstall)
     [ -n "$CTX" ] || ac_usage_error "--context is required (kubectl config get-contexts -o name lists them; confirm the cluster with the human)" ;;
@@ -812,18 +837,17 @@ secret_has_keys() { # name key... (key names only; values are never read)
 
 # Create a generic Secret from files in a private temp dir (never argv, never stdout).
 create_secret_from_dir() { # name dir [--replace]
-  local name=$1 dir=$2 args="" f
+  local name=$1 dir=$2 f
+  local args=()
   for f in "$dir"/*; do
     [ -f "$f" ] || continue
-    args="$args --from-file=$(basename "$f")=$f"
+    args+=("--from-file=$(basename "$f")=$f")
   done
-  [ -n "$args" ] || return 1
+  [ "${#args[@]}" -gt 0 ] || return 1
   if [ "$REPLACE" = 1 ]; then
-    # shellcheck disable=SC2086
-    k -n "$NS" create secret generic "$name" $args --dry-run=client -o yaml | k -n "$NS" apply -f - >/dev/null
+    k -n "$NS" create secret generic "$name" "${args[@]}" --dry-run=client -o yaml | k -n "$NS" apply -f - >/dev/null
   else
-    # shellcheck disable=SC2086
-    k -n "$NS" create secret generic "$name" $args >/dev/null
+    k -n "$NS" create secret generic "$name" "${args[@]}" >/dev/null
   fi
   k -n "$NS" label secret "$name" "$MANAGED_LABEL=$MANAGED_VALUE" "$RELEASE_LABEL=$REL" --overwrite >/dev/null
 }

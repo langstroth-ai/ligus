@@ -38,6 +38,14 @@ what's left over, and nothing is removed until you confirm it.
 | **Workspace home** | shown only when this device's relay or base branch differs from the workspace home an Admin published, and how | **Review** opens Settings → Folder & Git → **Workspace home**, where an Admin can also publish this device's setup as home |
 | **Clean up** | how many leftovers there are, by kind | **Clean up** |
 
+On the desktop, one more row follows **Agents**: **Sandbox**, ✓ with this
+device's sandbox tier, or a dot while your own agents run
+[without the sandbox](../concepts/security.md#unsandboxed) here (until you
+quit Ligus or kept off, and whether Ligus's own data stays guarded), with
+**Review** to open Settings → Sandbox. It is this desktop's own row: `ligus
+setup`, `lt` and the phone show the shared rows above (`ligus sandbox status`
+on a box).
+
 The marks:
 
 - **✓** done.

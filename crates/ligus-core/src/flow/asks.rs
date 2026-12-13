@@ -568,6 +568,9 @@ impl FlowState {
                         } else {
                             self.asks.iter().filter(|(_, s)| s.evictable()).min_by_key(|(_, s)| s.ask.at_ms).map(|(k, _)| *k)
                         };
+                        // Rules 6 refuses an ask with no room before it folds
+                        // (`authz::bounds::flow_within_bounds`); the fold
+                        // itself is unchanged, so older rules fold as before.
                         if let Some(oldest) = oldest {
                             self.asks.remove(&oldest);
                         }

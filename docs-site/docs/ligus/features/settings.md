@@ -173,9 +173,9 @@ paste it into the **Relay access token** field above.
 
 ## Workspace rules
 
-What every device accepts on this workspace. Below rules 5 the Owner sees
+What every device accepts on this workspace. Below rules 6 the Owner sees
 **Upgrade workspace rules**: the readiness list (devices on Ligus before
-0.6 by name and build, which go read-only there; from rules 3, also agents
+0.10 by name and build, which go read-only there; from rules 3, also agents
 whose host wouldn't count, members with no account and model server
 addresses kept on the workspace), **What changes** behind a disclosure, and
 one button that asks for the passkey once and can't be undone. Other members
@@ -347,6 +347,25 @@ folder-permission prompt that a turn waits on without saying so. Grant Ligus
 stall. A copy running from a temporary location (App Translocation) or
 still carrying the download quarantine flag can't keep the grant: move
 Ligus to `/Applications`, or install it with Homebrew.
+
+## Sandbox
+
+What agent turns may read and write on this device, and the workspace's
+signed grants (see [The OS sandbox around agent
+processes](../concepts/security.md#os-sandbox)). At its foot, one row:
+
+- **Run my agents without the sandbox on this device**: off by default. The
+  switch opens a sheet with what that means on this device, **Until I quit
+  Ligus** or **Keep it off** (with a second tick, and a reminder in the Inbox
+  every 7 days), and **Also in shared workspaces** when you have one. **Turn
+  the sandbox off** asks Touch ID or your login password on a Mac, your
+  passkey elsewhere. It covers only your own agents in turns only you start.
+  In a shared workspace, the Owner's **Members may run their own agents
+  without the sandbox in this workspace** sits in the same sheet (a passkey
+  to change; off until the Owner turns it on once a workspace has a second
+  person). On a host started with `LIGUS_REQUIRE_SANDBOX` the row says it
+  isn't available, and why. See [Running your own agents without the
+  sandbox](../concepts/security.md#unsandboxed).
 
 <a id="flow"></a>
 

@@ -1335,9 +1335,9 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         name: "workspace",
         group: G_AGENTS,
-        summary: "the workspace's rules: see them, or switch to the newest (rules 5)",
+        summary: "the workspace's rules: see them, or switch to the newest (rules 6)",
         purpose: "Commands about the workspace as a whole. `ligus workspace rules` shows its rules version and, below \
-                  the newest rules (5), what the switch changes and the readiness list.",
+                  the newest rules (6), what the switch changes and the readiness list.",
         synopsis: &["ligus workspace rules [upgrade] [--dry-run] [--json]"],
         flags: &[JSON],
         conn: true,
@@ -1348,19 +1348,22 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         name: "workspace rules",
         group: G_AGENTS,
-        summary: "show the rules version and readiness; upgrade an existing workspace to the newest rules (5)",
-        purpose: "Shows the workspace's rules version. Below the newest rules (5) it lists what the switch changes and \
-                  the readiness list: devices whose signed beat reports a build that doesn't enforce rules 5 (before \
-                  0.6), by name and build (\"lt on zaz-mbp (Ana) is on 0.5.0\": they go read-only on this workspace \
+        summary: "show the rules version and readiness; upgrade an existing workspace to the newest rules (6)",
+        purpose: "Shows the workspace's rules version. Below the newest rules (6) it lists what the switch changes and \
+                  the readiness list: devices whose signed beat reports a build that doesn't enforce rules 6 (before \
+                  0.10), by name and build (\"lt on zaz-mbp (Ana) is on 0.5.0\": they go read-only on this workspace \
                   until they're updated), and devices that haven't said which build they run. Below rules 4 it also \
                   lists agents whose placement wouldn't resolve, host records not signed by their own device, members \
                   with no account, and model server addresses kept on the workspace (they keep working; rules 4 refuses \
                   new or changed ones). Rules 5 adds one check: a reply as a chat's Ligus comes only from the devices \
-                  of the person who started the chat. The list informs: the Owner can switch anyway. `upgrade` \
+                  of the person who started the chat. Rules 6 holds passkey removal to the member ranks (an Admin \
+                  removes only those of members below them, nobody the founder's), bounds a chat's open questions and \
+                  a dearth mode's protected paths, and refuses every invisible or direction-changing character in file \
+                  names and memory titles. The list informs: the Owner can switch anyway. `upgrade` \
                   switches straight to the newest rules: the workspace's Owner only, with one passkey (handed off to \
                   your desktop or phone; exit 4 with --no-wait, finish with ligus handoff wait, then run this again), \
                   and there is no going back. --dry-run prints the readiness list and writes nothing. New workspaces \
-                  start on rules 5. Share with `ligus sync`.",
+                  start on rules 6. Share with `ligus sync`.",
         synopsis: &["ligus workspace rules [--json]", "ligus workspace rules upgrade [--dry-run] [--no-wait | --timeout 10m] [--recovery-words-file PATH] [--json]"],
         flags: &[
             DRY_RUN,
@@ -1749,6 +1752,125 @@ pub const COMMANDS: &[Cmd] = &[
         examples: &["ligus worker --label build-box", "ligus worker --label build-box --health-listen 127.0.0.1:8788"],
         exit: &[(3, "LIGUS_REQUIRE_SANDBOX is on and this host has no agent sandbox")],
         see_also: &["ligus help worker", "ligus admit", "ligus queue", "ligus doctor"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox",
+        group: G_CHECK,
+        summary: "run your own agents without the sandbox on this box (off by default), or see if it's off",
+        purpose: "This box's \"Run my agents without the sandbox on this device\" switch. Off by default and never \
+                  synced. When its person turns it off, only their own agents, in turns only they started, run \
+                  without the sandbox, and only where the workspace's rule allows it (`ligus sandbox rule`: unset, \
+                  allowed in a one-person workspace and forbidden once it has a second person); a workspace with \
+                  other members also needs --shared-workspaces. Never on a host started with \
+                  LIGUS_REQUIRE_SANDBOX (the Kubernetes chart's default): `off` exits 6 there and a setting already \
+                  here is ignored. Another member's agent, and any turn \
+                  another member started (their message, a hand-off card, a workflow run), always stays sandboxed, \
+                  and so does every turn in Guarded mode or in a locked-down chat. What stays protected depends on \
+                  this host: with bubblewrap (and Seatbelt on macOS) Ligus's own data dir and token files stay out \
+                  of reach and everything else is open (files, network, listeners); on the Landlock tier and native \
+                  Windows nothing is confined, so it is refused while any workspace here has another member and is \
+                  one-off only (no --keep). The turn still gets the egress proxy's environment, but without \
+                  confinement that is cooperative, not enforced. The env allow-list, the worktree with edits as proposals, redaction and the shell rule stay on. Every \
+                  such reply says \"ran unsandboxed on <this box>\" to the people in its chat (reported by this box, \
+                  not a control).",
+        synopsis: &[
+            "ligus sandbox status [--json]",
+            "ligus sandbox off [--keep] [--shared-workspaces] --recovery-words-file PATH [--json]",
+            "ligus sandbox on [--json]",
+            "ligus sandbox rule allowed|forbidden [--recovery-words-file PATH] [--timeout 10m] [--json]",
+        ],
+        flags: &[JSON],
+        conn: true,
+        examples: &["ligus sandbox status", "ligus sandbox off --recovery-words-file ~/recovery.txt", "ligus sandbox on"],
+        see_also: &["ligus sandbox off", "ligus doctor --sandbox", "ligus help security"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox status",
+        group: G_CHECK,
+        summary: "whether this box's agents run without the sandbox, since when, and what stays protected",
+        purpose: "Print this host's sandbox tier, whether its person turned the sandbox off (since when, until a \
+                  restart or kept, whether also in shared workspaces), what this host still protects, and the \
+                  workspace's rule. Reads only; changes nothing.",
+        synopsis: &["ligus sandbox status [--json]"],
+        flags: &[JSON],
+        conn: true,
+        examples: &["ligus sandbox status --json"],
+        see_also: &["ligus sandbox off", "ligus sandbox on", "ligus doctor --sandbox"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox off",
+        group: G_CHECK,
+        summary: "turn the sandbox off for your own agents' turns on this box (your recovery key, in a terminal)",
+        purpose: "Turn this box's sandbox off for its person's own agents, in turns only they start. It prints what \
+                  that means on this host, then needs you at a terminal (never a script: it exits 4 without one) and \
+                  your presence: your recovery key (--recovery-words-file), checked against the one registered to \
+                  you in a workspace here. On a box (a service member) you must be an Admin or Owner of every \
+                  workspace on it you belong to, checked again at every turn. By default it lasts until this \
+                  box's `ligus serve` or `ligus worker` restarts; --keep keeps it off across restarts after a second \
+                  confirmation, and `ligus doctor` and the box's log say so at every start (not on the Landlock \
+                  tier or native Windows: one-off only there, since an unconfined turn could re-sign the setting). \
+                  --shared-workspaces covers workspaces with other members too, where their rule allows it. Refused \
+                  on a host started with LIGUS_REQUIRE_SANDBOX, and on a host that can't guard Ligus's own data \
+                  (Landlock tier, native Windows) while a workspace here has another member. A box is its own (service) member with no person, so the switch is for the person whose \
+                  key turned it off: their own agents, in turns only they started, in workspaces where they are still an \
+                  Admin or Owner. The setting is signed with a key \
+                  in this box's secret store: one edited by hand reads as tampered and the sandbox comes back on. \
+                  Agents can't ask for this.",
+        synopsis: &["ligus sandbox off [--keep] [--shared-workspaces] --recovery-words-file PATH [--json]"],
+        flags: &[
+            f("--keep", "off (until restart)", "keep it off across restarts (asks a second confirmation)"),
+            f("--shared-workspaces", "off", "also in workspaces with other members, where their Owner allows it"),
+            f("--recovery-words-file PATH", "none", "your recovery key: your presence on this box"),
+            JSON,
+        ],
+        conn: true,
+        examples: &["ligus sandbox off --recovery-words-file ~/recovery.txt", "ligus sandbox off --keep --shared-workspaces --recovery-words-file ~/recovery.txt"],
+        exit: &[
+            (4, "not at a terminal, or no presence given: run it yourself with --recovery-words-file"),
+            (
+                6,
+                "LIGUS_REQUIRE_SANDBOX is set; this host can't guard Ligus's data and a workspace here is shared (or --keep there); the key \
+                 isn't a current member's; or, on a box, that member isn't an Admin or Owner of every workspace here they belong to",
+            ),
+        ],
+        see_also: &["ligus sandbox on", "ligus sandbox status", "ligus help security"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox on",
+        group: G_CHECK,
+        summary: "turn the sandbox back on for every agent on this box",
+        purpose: "Turn the sandbox back on: every agent turn on this box runs sandboxed from its next turn. Needs \
+                  nothing (it only tightens). `ligus doctor --sandbox` then lists what changed outside Ligus while it \
+                  was off.",
+        synopsis: &["ligus sandbox on [--json]"],
+        flags: &[JSON],
+        examples: &["ligus sandbox on"],
+        see_also: &["ligus sandbox status", "ligus doctor --sandbox"],
+        ..D
+    },
+    Cmd {
+        name: "sandbox rule",
+        group: G_CHECK,
+        summary: "the workspace Owner's rule: may members run their own agents without the sandbox",
+        purpose: "Set whether members may turn the sandbox off for their own turns on their own devices in this \
+                  workspace. Unset, it is allowed in a one-person workspace and forbidden once the workspace has a \
+                  second person; the Owner's value wins either way. The Owner's, with a passkey: a hand-off to your desktop or phone, \
+                  or your recovery key. forbidden keeps every turn here sandboxed on every device that knows it; a \
+                  set by a member who isn't the Owner counts for nothing.",
+        synopsis: &["ligus sandbox rule allowed|forbidden [--recovery-words-file PATH] [--timeout 10m] [--json]"],
+        flags: &[
+            f("--recovery-words-file PATH", "none", "your recovery key instead of the hand-off"),
+            f("--timeout DURATION", "10m", "how long to wait for your desktop or phone"),
+            JSON,
+        ],
+        conn: true,
+        examples: &["ligus sandbox rule forbidden"],
+        exit: &[(4, "no one confirmed it on your desktop or phone in time"), (6, "only the workspace Owner sets it")],
+        see_also: &["ligus sandbox", "ligus handoff"],
         ..D
     },
     Cmd {
@@ -2872,7 +2994,11 @@ pub const COMMANDS: &[Cmd] = &[
                   narrows it to those checks; a preflight flag (--require-confined, --expect-tier, --turn-test) \
                   narrows it to the sandbox and makes it exit non-zero, for init containers and CI. With --json it \
                   prints one ligus.checks.v1 document (ligus help checks). --sandbox adds what an agent turn may \
-                  read and write here (when the checks pass). On Linux, when AppArmor's user-namespace restriction \
+                  read and write here (when the checks pass), and, when this host's person turned the sandbox off \
+                  (`ligus sandbox off`), which login items, autostart and user services, shell start-up files and \
+                  programs on PATH changed while it was off (best effort). The sandbox checks also say whether that \
+                  switch is on, and on Windows whether WSL2 is there, with the exact steps to run local agents in \
+                  WSL2 with bubblewrap. On Linux, when AppArmor's user-namespace restriction \
                   (Ubuntu 24.04) keeps bubblewrap out, check sandbox.apparmor prints the fix ready to paste: an \
                   AppArmor profile for the bwrap binary only (its real path) that grants userns, written to \
                   /etc/apparmor.d/bwrap and loaded with sudo apparmor_parser -r (or just the load, when a bwrap \
@@ -4359,6 +4485,7 @@ mod tests {
             ("admit", main.clone(), "\"admit\" => {", "\n        \"approvals\"", &[]),
             ("approvals", main.clone(), "\"approvals\" => match", "\n        },\n", &[]),
             ("handoff", main.clone(), "\"handoff\" => {", "\n        \"devices\"", &[]),
+            ("sandbox", main.clone(), "\"sandbox\" => {", "\n        \"handoff\"", &[]),
             ("recovery-key", src("admit.rs"), "pub fn cmd_recovery_key", "\n}\n", &[]),
             ("config", main.clone(), "\"config\" => match", "\n        },\n", &[]),
             ("remote", main.clone(), "\"remote\" => {", "\n        }\n", &[]),
