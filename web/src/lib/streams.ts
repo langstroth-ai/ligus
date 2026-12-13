@@ -49,3 +49,36 @@ export function handleTerminal(
   const nextStreams = retireStream(streams, messageId);
   return { streams: nextStreams, retired: nextRetired, duplicate: false, cleared: nextStreams.size === 0 };
 }
+
+/** A transcript message, as far as `turnSince` reads it. */
+export interface TurnMessage {
+  id: string;
+  role: string;
+  body: string;
+  isStreaming: boolean;
+}
+
+export interface TurnProgress {
+  /** The sent message has landed in the transcript (retire the local echo). */
+  echoLanded: boolean;
+  /** A reply that arrived after the send is still streaming. */
+  streaming: boolean;
+  /** A reply that arrived after the send has finished. */
+  replyDelivered: boolean;
+}
+
+/// Where the turn started by sending `body` stands, judged only by messages
+/// that weren't in the transcript before the send (`before`). An older turn
+/// left streaming (a reply that never finished) is drawn last, after the new
+/// message, so neither "the newest message" nor "any message still streaming"
+/// says anything about this turn: matching on either left the sent message
+/// drawn twice and "Still working…" up after the reply had arrived.
+export function turnSince(messages: readonly TurnMessage[], before: ReadonlySet<string>, body: string | null): TurnProgress {
+  const fresh = messages.filter((m) => !before.has(m.id));
+  const sent = body?.trim();
+  return {
+    echoLanded: sent != null && fresh.some((m) => m.role === "user" && m.body.trim() === sent),
+    streaming: fresh.some((m) => m.isStreaming && m.role !== "user"),
+    replyDelivered: fresh.some((m) => (m.role === "assistant" || m.role === "agent") && !m.isStreaming),
+  };
+}

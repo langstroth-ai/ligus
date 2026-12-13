@@ -107,7 +107,7 @@ import { threadedIds } from "@/lib/threads";
 import { addressed, readSendTo, routeMentionFor, writeSendTo } from "@/lib/sendTo";
 import { agentMentionCandidates, detectMention, filterMentions, mentionSelectable, type MentionCandidate } from "@/lib/mentions";
 import { editorStore } from "@/state/editorStore";
-import { applyStreamDelta, handleTerminal } from "@/lib/streams";
+import { applyStreamDelta, handleTerminal, turnSince } from "@/lib/streams";
 import { pinToBottom, pinAfterScroll, jumpHint } from "@/lib/autoscroll";
 import { detectSlash } from "@/lib/slash";
 import { parseSetupCommand, setupSlashItems } from "@/lib/setup";
@@ -879,6 +879,7 @@ export function ChatView({
     // message and then runs the whole turn, so it can fail long after the
     // message went out (an agent's turn failing after its questions).
     const before = new Set((qc.getQueryData<ChatSessionDto | null>(["chat", sessionId])?.messages ?? []).map((m) => m.id));
+    sentBeforeRef.current = before;
     sendInFlightRef.current += 1;
     try {
       await sendMessage(sessionId, body, runHere || undefined);
@@ -1060,6 +1061,9 @@ export function ChatView({
   // Sends whose `send_message` call hasn't returned yet (it returns at once
   // when the turn is another host's, and after the turn when it runs here).
   const sendInFlightRef = useRef(0);
+  // The transcript's message ids just before the last send: the turn it
+  // started is judged only by messages that arrived since (`turnSince`).
+  const sentBeforeRef = useRef<Set<string>>(new Set());
 
   // Stall watchdog: while a turn is in flight, once ~40s pass with no delta,
   // reconcile against the authoritative transcript. If a reply was actually
@@ -1104,13 +1108,9 @@ export function ChatView({
   const messageById = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages]);
   // Feed the stall watchdog's refs from the authoritative transcript.
   streamsSizeRef.current = streams.size;
-  anyStreamingRef.current = messages.some((m) => m.isStreaming);
-  {
-    const lastUserIdx = messages.map((m) => m.role).lastIndexOf("user");
-    replyDeliveredRef.current = messages
-      .slice(lastUserIdx + 1)
-      .some((m) => (m.role === "assistant" || m.role === "agent") && !m.isStreaming);
-  }
+  const turn = turnSince(messages, sentBeforeRef.current, optimisticUser);
+  anyStreamingRef.current = turn.streaming;
+  replyDeliveredRef.current = turn.replyDelivered;
   // A reply from another host (an agent on a box, a teammate's device) has no
   // local stream to retire: clear "is thinking" as soon as it lands, rather
   // than when the stall watchdog notices it ~40 s later.
@@ -1127,14 +1127,11 @@ export function ChatView({
   // the transcript — don't wait for the agent's stream to retire. Waiting made
   // the sent message double-render (persisted copy + optimistic bubble) for the
   // whole turn, and never de-dupe at all when the turn stalled (agent stuck on
-  // "thinking"). The just-sent message is the newest, so match on the tail.
+  // "thinking"). Matched among the messages that arrived since the send, not
+  // on the tail: an older reply still streaming is drawn after it.
   useEffect(() => {
-    if (!optimisticUser) return;
-    const last = messages[messages.length - 1];
-    if (last && last.role === "user" && last.body === optimisticUser) {
-      setOptimisticUser(null);
-    }
-  }, [messages, optimisticUser]);
+    if (optimisticUser && turn.echoLanded) setOptimisticUser(null);
+  }, [turn.echoLanded, optimisticUser]);
   // Attribution is PER MESSAGE: each turn is stamped with the runtime that
   // produced it (m.runtimeId), so we resolve provenance from the message, not
   // from the chat's currently-selected runtime — otherwise switching the runtime
@@ -1541,6 +1538,7 @@ export function ChatView({
                         setStreams(new Map());
                         setActivity(new Map());
                         setSending(false);
+                        setOptimisticUser(null);
                         setStalled(false);
                         toast.success("Chat reset — you can send again.");
                       })

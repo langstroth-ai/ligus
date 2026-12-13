@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { applyStreamDelta, retireStream, handleTerminal } from "./streams";
+import { applyStreamDelta, retireStream, handleTerminal, turnSince } from "./streams";
 
 describe("stream accumulation", () => {
   it("accumulates interleaved deltas per message id independently", () => {
@@ -69,5 +69,35 @@ describe("terminal handling (the 'thinking' lifecycle contract — P2-10/P2-11)"
     handleTerminal(streams, retired, "a");
     expect(streams.has("a")).toBe(true);
     expect(retired.size).toBe(0);
+  });
+});
+
+describe("turnSince", () => {
+  const msg = (id: string, role: string, body: string, isStreaming = false) => ({ id, role, body, isStreaming });
+  // An older reply left streaming is drawn last, after the new message.
+  const stale = msg("old-reply", "assistant", "", true);
+  const before = new Set(["u0", "old-reply"]);
+
+  it("lands the echo even when a stale streaming reply is drawn after it", () => {
+    const t = turnSince([msg("u0", "user", "earlier"), msg("u1", "user", "find the version "), stale], before, "find the version");
+    expect(t.echoLanded).toBe(true);
+    expect(t.streaming).toBe(false);
+    expect(t.replyDelivered).toBe(false);
+  });
+
+  it("sees this turn's reply as delivered despite the stale stream", () => {
+    const t = turnSince([msg("u1", "user", "q"), msg("r1", "assistant", "v1.1.0"), stale], before, "q");
+    expect(t).toEqual({ echoLanded: true, streaming: false, replyDelivered: true });
+  });
+
+  it("a reply streaming for this turn keeps it in flight", () => {
+    const t = turnSince([msg("u1", "user", "q"), msg("r1", "assistant", "partial", true)], before, "q");
+    expect(t.streaming).toBe(true);
+    expect(t.replyDelivered).toBe(false);
+  });
+
+  it("an earlier message with the same text is not the echo", () => {
+    const t = turnSince([msg("u0", "user", "q")], new Set(["u0"]), "q");
+    expect(t.echoLanded).toBe(false);
   });
 });
