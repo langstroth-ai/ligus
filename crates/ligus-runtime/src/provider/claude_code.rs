@@ -521,6 +521,9 @@ pub async fn stream_reply(
     let mut child = cmd
         .spawn()
         .map_err(|e| ProviderError::Subprocess(format!("spawn {program}: {e}")))?;
+    // Dropped on Stop, a timeout or any return: ends the MCP servers and
+    // tool commands the CLI started, not only the CLI.
+    let mut group = crate::executor::ProcessGroup::of(&child);
     tracing::debug!(target: "claude", "claude spawned; streaming");
 
     if let Some(mut stdin) = child.stdin.take() {
@@ -542,9 +545,9 @@ pub async fn stream_reply(
     // loop forever: the UI sits on "thinking" with no error and no output. We
     // read it in parallel and use the captured text for the failure path below.
     let stderr_task = child.stderr.take().map(|mut e| {
-        tokio::spawn(async move {
+        crate::executor::AbortOnDrop(tokio::spawn(async move {
             super::bounded::read_capped(&mut e, super::bounded::MAX_STDERR_BYTES).await
-        })
+        }))
     });
     let mut reader = super::bounded::BoundedLines::new(BufReader::new(stdout));
 
@@ -568,8 +571,8 @@ pub async fn stream_reply(
             Ok(Ok(None)) => break, // clean EOF
             Ok(Err(e)) => return Err(ProviderError::Subprocess(format!("claude: {e}"))),
             Err(_) => {
-                // No output at all for the idle window — dropping the future kills
-                // the CLI (kill_on_drop) once we return.
+                // No output at all for the idle window — returning ends the
+                // CLI's process group (`group`) and the CLI (kill_on_drop).
                 return Err(ProviderError::Subprocess(format!(
                     "claude produced no output for {}s — it may be waiting on login/auth, input, or a blocked tool. Any activity (text or a tool call) resets this; a long but active build won't trip it. Verify with Settings \u{2192} Models \u{2192} Test, or raise LIGUS_TURN_IDLE_TIMEOUT_SECS.",
                     idle.as_secs()
@@ -623,8 +626,11 @@ pub async fn stream_reply(
         .wait()
         .await
         .map_err(|e| ProviderError::Subprocess(format!("wait: {e}")))?;
+    // The CLI is done: end what it left running, which may hold stderr
+    // open, and wait for the rest of stderr only briefly.
+    group.end();
     let stderr = match stderr_task {
-        Some(task) => task.await.unwrap_or_default(),
+        Some(mut task) => tokio::time::timeout(crate::executor::GROUP_KILL_GRACE, &mut task.0).await.ok().and_then(Result::ok).unwrap_or_default(),
         None => String::new(),
     };
     if !status.success() {
@@ -979,6 +985,43 @@ mod tests {
         let r = stream_reply(fake.to_str().unwrap(), &[], dir.path().to_str(), &[], None, &[], |_| {}, |_| {}).await;
         let err = r.expect_err("a 100 MiB line was accepted").to_string();
         assert!(err.contains("longer than"), "{err}");
+    }
+
+    /// A Stop (the turn's future dropped) ends what the CLI started too: a
+    /// tool command's sleeping grandchild is gone soon after, not only the
+    /// CLI's own pid.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_ends_the_clis_grandchildren() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("claude");
+        // The grandchild's pid comes back as the reply's text (the sandbox
+        // may keep the script from writing files).
+        let delta = r#"{\"type\":\"stream_event\",\"event\":{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"$!\"}}}"#;
+        std::fs::write(&fake, format!("#!/bin/sh\ncat > /dev/null\nsleep 300 &\necho \"{delta}\"\nwait\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let turn = stream_reply(fake.to_str().unwrap(), &[], dir.path().to_str(), &[], None, &[], move |t| {
+            let _ = tx.send(t);
+        }, |_| {});
+        let pid: libc::pid_t = tokio::select! {
+            _ = turn => panic!("the fake CLI ended on its own"),
+            t = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv()) => {
+                t.expect("the pid in time").expect("a delta").trim().parse().expect("a pid")
+            }
+        };
+        // The turn's future is dropped above: the Stop.
+        let deadline = std::time::Instant::now() + crate::executor::GROUP_KILL_GRACE + std::time::Duration::from_secs(5);
+        // SAFETY: probes a pid with signal 0.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if std::time::Instant::now() > deadline {
+                // SAFETY: as above; don't leave it behind on failure.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                panic!("the grandchild {pid} outlived the stop");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
     }
 
     /// A `claude` that fails reports it on stdout in stream-json mode (an

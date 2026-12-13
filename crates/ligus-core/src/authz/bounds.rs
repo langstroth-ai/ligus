@@ -85,6 +85,7 @@ pub fn flow_within_bounds(fold: &ChatSession, record: &FlowRecord) -> bool {
                 && a.option_index.is_none_or(|i| f.asks.get(&a.ask_id).is_some_and(|s| (i as usize) < s.ask.options.len()))
         }
         FlowRecord::TurnToolSummary(t) => t.calls.len() <= crate::flow::MAX_SUMMARY_TOOLS,
+        FlowRecord::TurnStopRequested(r) => r.requester.len() <= 256,
         _ => true,
     }
 }

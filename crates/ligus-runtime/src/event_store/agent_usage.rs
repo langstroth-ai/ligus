@@ -69,6 +69,16 @@ impl EventStore {
         Ok(())
     }
 
+    /// Take back one turn [`Self::record_agent_turn`] counted (a turn
+    /// stopped before its model ran). Never below zero.
+    pub fn refund_agent_turn(&self, agent: Uuid, member: &str, day: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE agent_usage SET turns = MAX(turns - 1, 0) WHERE day = ?1 AND agent_id = ?2 AND member = ?3",
+            params![day, agent.to_string(), member],
+        )?;
+        Ok(())
+    }
+
     /// Add a finished turn's estimated cost (`None`: the runtime reported no
     /// usage, counted as an uncosted turn).
     pub fn add_agent_cost(&self, workspace_id: Uuid, agent: Uuid, member: &str, day: &str, usd: Option<f64>) -> Result<()> {

@@ -2101,16 +2101,39 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
         // worktree) and exit.
         let tick = worker::drain_tick(&ctx, &svc, &mut drain, &worker::NoSink);
         tokio::pin!(tick);
-        let ticked = tokio::select! {
-            r = &mut tick => r,
-            _ = shutdown_signal() => {
-                println!("worker: shutdown signal received — letting the turn in flight finish.");
-                if tokio::time::timeout(WORKER_STOP_GRACE, &mut tick).await.is_err() {
-                    stops.close();
-                    println!("worker: stopping the turn in flight.");
-                    let _ = tokio::time::timeout(Duration::from_secs(3), &mut tick).await;
+        let shutdown = shutdown_signal();
+        tokio::pin!(shutdown);
+        // While a turn runs, keep syncing so a Stop pressed on a desktop
+        // (a signed stop request) reaches it.
+        // The sync is polled as its own branch, never awaited in a handler:
+        // the turn keeps running while a slow relay answers.
+        let mut in_turn_sync = tokio::time::interval_at(tokio::time::Instant::now() + WORKER_TURN_SYNC, WORKER_TURN_SYNC);
+        in_turn_sync.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut syncing = None;
+        let ticked = loop {
+            tokio::select! {
+                r = &mut tick => break r,
+                _ = &mut shutdown => {
+                    println!("worker: shutdown signal received — letting the turn in flight finish.");
+                    if tokio::time::timeout(WORKER_STOP_GRACE, &mut tick).await.is_err() {
+                        stops.close();
+                        println!("worker: stopping the turn in flight.");
+                        let _ = tokio::time::timeout(Duration::from_secs(3), &mut tick).await;
+                    }
+                    return Ok(());
                 }
-                return Ok(());
+                _ = in_turn_sync.tick(), if cfg.relay_url.is_some() && syncing.is_none() => {
+                    syncing = Some(Box::pin(sync_once(cfg)));
+                }
+                synced = async { syncing.as_mut().expect("guarded by is_some").await }, if syncing.is_some() => {
+                    syncing = None;
+                    if synced.is_ok() {
+                        let stopped = svc.lock().unwrap_or_else(|e| e.into_inner()).honour_stop_requests(&stops);
+                        if stopped > 0 {
+                            println!("worker: stopped {stopped} turn(s) on a stop request");
+                        }
+                    }
+                }
             }
         };
         if let Err(e) = ticked {
@@ -2170,6 +2193,10 @@ fn sync_backoff_secs(fails: u32) -> u64 {
 /// How long `ligus worker` lets a turn in flight finish on SIGTERM / Ctrl-C
 /// before it stops it (under a systemd unit's default 90 s stop timeout).
 const WORKER_STOP_GRACE: Duration = Duration::from_secs(12);
+
+/// How often `ligus worker` syncs while a turn runs, so a Stop pressed on a
+/// desktop reaches the turn.
+const WORKER_TURN_SYNC: Duration = Duration::from_secs(5);
 
 async fn shutdown_signal() {
     #[cfg(unix)]

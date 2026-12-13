@@ -1001,9 +1001,10 @@ async fn run_claimed_turn(
             Ok(())
         }
         Err(e) if e.stopped => {
-            // Only a shutdown stops a worker's turn: say so, so the asker
-            // knows to ask again.
-            if e.message_id.is_some() {
+            // A shutdown, or a person's Stop (a synced stop request): only
+            // a shutdown needs saying, so the asker knows to ask again.
+            let shutdown = ctx.stops.as_ref().is_some_and(|s| s.is_closed());
+            if e.message_id.is_some() && shutdown {
                 let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} stopped: the host is shutting down. Ask again to retry.", agent.name));
             }
             sink.changed();

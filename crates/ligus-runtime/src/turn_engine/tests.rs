@@ -478,9 +478,13 @@ async fn a_stop_pressed_before_the_turn_waits_is_honoured() {
     let reply = load(&w).messages.into_iter().find(|m| Some(m.id) == err.message_id).expect("the placeholder");
     assert!(!reply.is_streaming && reply.body.is_empty(), "{reply:?}");
     assert_eq!(*w.host.phases.lock().unwrap(), vec![Phase::Completed]);
+    let usage = w.host.inner.svc.lock().unwrap().agent_usage_view(w.coder).unwrap();
+    assert!(usage.today.iter().all(|r| r.turns == 0), "a stopped turn isn't counted: {:?}", usage.today);
 }
 
-/// A Stop pressed before the turn even starts is honoured too.
+/// A Stop pressed before the turn even starts is honoured too (here, while
+/// the MCP servers are listed), and isn't counted against the agent's
+/// daily budget.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_pressed_before_the_turn_starts_is_honoured() {
     let (endpoint, model) = spawn_model(vec![vec![HANG.to_string()]]).await;
@@ -493,6 +497,8 @@ async fn a_stop_pressed_before_the_turn_starts_is_honoured() {
     assert!(err.stopped, "{err:?}");
     assert!(model.bodies.lock().unwrap().is_empty());
     assert!(!load(&w).messages.iter().any(|m| m.is_streaming), "no live placeholder");
+    let usage = w.host.inner.svc.lock().unwrap().agent_usage_view(w.coder).unwrap();
+    assert!(usage.today.iter().all(|r| r.turns == 0), "a stopped turn isn't counted: {:?}", usage.today);
 }
 
 /// Two turns in one chat: stopping one (by its reply) leaves the other
