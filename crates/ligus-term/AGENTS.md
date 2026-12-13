@@ -22,11 +22,13 @@ Rust 1.94 or newer, edition 2024. The binary is `target/debug/lt`.
 
 Run all of these before committing, from the repository root. The
 workspace CI (`.github/workflows/ci.yml`) runs the tests on Linux and macOS
-as part of the whole workspace:
+as part of the whole workspace, and its `lt lint` step runs the first two
+(clippy with `--no-deps`, so only lt's code is linted) on Linux. The web
+job checks lt's colour copies with `scripts/sync-theme-tokens.sh --check`:
 
 ```sh
 cargo fmt -p ligus-term --check
-cargo clippy -p ligus-term --all-targets --locked -- -D warnings
+cargo clippy -p ligus-term --all-targets --locked --no-deps -- -D warnings
 cargo test --locked -p ligus-term
 cargo deny check                      # licenses, advisories, sources (if installed)
 scripts/check-no-test-presence.sh     # test-only crate features stay out of lt
@@ -154,7 +156,7 @@ Direct dependencies are pinned to releases that were at least 7 days old
 when chosen. After adding or updating a dependency, check:
 
 ```sh
-python3 crates/ligus-term/scripts/check-dep-age.py 7    # lists anything newer than 7 days
+python3 crates/ligus-term/scripts/check-dep-age.py 7    # lists anything in lt's graph newer than 7 days
 cargo update -p NAME@NEW --precise OLD
 ```
 

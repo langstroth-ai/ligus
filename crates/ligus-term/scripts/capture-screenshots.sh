@@ -3,12 +3,13 @@
 # backend (no device, no network): every gallery view and the guided setup
 # flows (lt-setup-*) in Pollen light and dark, at 110x32.
 #
-#   scripts/capture-screenshots.sh [OUT_DIR]     (default: screenshots-out)
+#   crates/ligus-term/scripts/capture-screenshots.sh [OUT_DIR]   (default: screenshots-out)
 #
-# Run it from a checkout of the release being documented (for example
-# `git worktree add ../lt-v0.3.0 v0.3.0`). If that tag's
-# examples/screenshots.rs predates LT_SHOT_MODE, copy this branch's
-# example over it first: the example is dev-only and not part of `lt`.
+# Run it from anywhere in a checkout of the release being documented. lt
+# releases up to v0.5.0 were tagged in the old langstroth-ai/ligus-term
+# repository; if that tag's examples/screenshots.rs predates LT_SHOT_MODE,
+# copy this branch's example over it first: the example is dev-only and not
+# part of `lt`.
 #
 # Writes, for every view:
 #   OUT/svg/lt-<view>-<mode>.svg
@@ -30,8 +31,8 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 for mode in light dark; do
-  LT_SHOT_MODE=$mode cargo run --quiet --example screenshots -- --gallery "$tmp/$mode" >/dev/null
-  LT_SHOT_MODE=$mode cargo run --quiet --example screenshots -- --setup "$tmp/$mode/setup" >/dev/null
+  LT_SHOT_MODE=$mode cargo run --quiet -p ligus-term --example screenshots -- --gallery "$tmp/$mode" >/dev/null
+  LT_SHOT_MODE=$mode cargo run --quiet -p ligus-term --example screenshots -- --setup "$tmp/$mode/setup" >/dev/null
   for svg in "$tmp/$mode"/*-110x32.svg "$tmp/$mode"/setup/*-110x32.svg; do
     view=$(basename "$svg" -110x32.svg)
     case $svg in */setup/*) view="setup-${view#[0-9][0-9]-}"; view=${view/setup-setup-/setup-} ;; esac

@@ -43,6 +43,7 @@ on:
       - "web/**"
       - "addons/**"
       - "assets/branding/**"
+      - "docs-site/docs/schemas/ligus-theme.v1.json"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".config/nextest.toml"
@@ -92,7 +93,7 @@ jobs:
             { echo code=true; echo cli=true; } >> "$GITHUB_OUTPUT"; exit 0
           fi
           files=$(git diff --name-only "$BASE" HEAD)
-          if grep -qE '^(crates/|app/|web/|addons/|assets/branding/|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|scripts/check-no-test-presence\.sh$|\.github/workflows/ci\.yml$)' <<<"$files"; then
+          if grep -qE '^(crates/|app/|web/|addons/|assets/branding/|docs-site/docs/schemas/ligus-theme\.v1\.json$|Cargo\.toml$|Cargo\.lock$|\.config/nextest\.toml$|scripts/check-no-test-presence\.sh$|\.github/workflows/ci\.yml$)' <<<"$files"; then
             echo code=true >> "$GITHUB_OUTPUT"
           else
             echo code=false >> "$GITHUB_OUTPUT"
@@ -131,6 +132,7 @@ jobs:
         run: |
           node ../assets/branding/tokens/generate.mjs --check
           node ../assets/branding/tokens/validate.mjs
+          ../crates/ligus-term/scripts/sync-theme-tokens.sh --check
       - name: Web tests (vitest)
         run: bun run test
       - name: Web typecheck + build
@@ -192,6 +194,8 @@ jobs:
           command -v bwrap || echo "no bwrap"; echo "expecting the landlock tier"
 
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          components: clippy, rustfmt
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: ${{ matrix.os }}
@@ -228,6 +232,22 @@ jobs:
       # nextest doesn't run doctests.
       - name: Doctests
         run: cargo test --locked --workspace --doc
+
+      # lt (ligus-term) keeps the gates it had as its own repository:
+      # formatting, clippy with warnings denied (which also builds
+      # examples/screenshots.rs), and a dependency-age check scoped to its
+      # own graph. --no-deps keeps the lints to lt's code.
+      - name: lt lint
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt -p ligus-term --check
+          cargo clippy -p ligus-term --all-targets --locked --no-deps -- -D warnings
+          deps=$(python3 crates/ligus-term/scripts/check-dep-age.py --list)
+          grep -q '^ratatui ' <<<"$deps"
+          if grep -q '^tauri ' <<<"$deps"; then
+            echo "::error::check-dep-age.py lists packages outside lt's graph"
+            exit 1
+          fi
 
       # Debug build of the desktop shell and the CLI. Reuses the test build's
       # dependency artifacts, so it costs a link, not a rebuild.
