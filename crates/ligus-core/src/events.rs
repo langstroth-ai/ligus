@@ -2991,6 +2991,39 @@ mod tests {
         assert_eq!(s.messages.iter().position(|m| m.id == mid), Some(1));
     }
 
+    /// The time shown reads in drawn order: a reply drawn below a message
+    /// whose author's clock ran ahead is shown no earlier than it; a live
+    /// row shows its own time and moves nothing. Stored times are unchanged.
+    #[test]
+    fn shown_times_follow_the_drawn_order() {
+        let t = Timestamp::from_unix_seconds;
+        let mut s = base_session();
+        let mut ask = ChatMessage::new(MessageRole::User, "Ana", "q");
+        ask.created_at = t(100);
+        let mut aside = ChatMessage::new(MessageRole::User, "Ben", "meanwhile");
+        aside.created_at = t(300);
+        let mut reply = ChatMessage::new(MessageRole::Assistant, "Ligus", "a");
+        reply.created_at = t(150);
+        reply.completed_at = Some(t(200));
+        reply.reply_to_message_id = Some(ask.id);
+        let mut live = ChatMessage::new(MessageRole::Agent, "coder", "");
+        live.created_at = t(250);
+        live.is_streaming = true;
+        let mut after = ChatMessage::new(MessageRole::User, "Ana", "thanks");
+        after.created_at = t(310);
+        // The aside is posted before the reply's completion is folded, so it
+        // is drawn above the reply, though the reply's time is earlier.
+        for (i, m) in [&mut ask, &mut aside, &mut reply, &mut after].into_iter().enumerate() {
+            m.posted_seq = Some(i as u64 + 1);
+        }
+        s.messages = vec![ask, reply, live, aside, after];
+        let rows = s.transcript();
+        assert_eq!(rows.iter().map(|m| m.body.as_str()).collect::<Vec<_>>(), ["q", "meanwhile", "a", "thanks", ""]);
+        assert_eq!(s.shown_at(&rows), [t(100), t(300), t(300), t(310), t(250)]);
+        let reply = s.messages.iter().find(|m| m.body == "a").unwrap();
+        assert_eq!((s.display_at(reply), reply.completed_at), (t(200), Some(t(200))), "stored times unchanged");
+    }
+
     /// A message's append time is its envelope's signed time, from the first
     /// append in fold order; a re-append under the same id keeps it, and
     /// an author's own `created_at` never stands in for it.

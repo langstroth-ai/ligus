@@ -2871,14 +2871,26 @@ fn archive_fields(dto: &mut ProposalDto, p: &ActionProposal, s: &ChatSession, hi
 }
 
 fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
+    // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
+    // Drawn where each was posted: a reply where it finished, a reply
+    // still streaming as the live row at the end (8.1, D7).
+    let rows: Vec<&ChatMessage> = s.transcript().into_iter().filter(|m| !m.superseded).collect();
+    // Each shown no earlier than the row above it, so the times read in the
+    // order the rows are drawn.
+    let shown = s.shown_at(&rows);
     ChatSessionDto {
         id: s.id.to_string(),
         title: s.title.clone(),
         runtime_id: s.runtime_id.clone(),
-        // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
-        // Drawn where each was posted: a reply where it finished, a reply
-        // still streaming as the live row at the end (8.1, D7).
-        messages: s.transcript().into_iter().filter(|m| !m.superseded).map(|m| message_dto_in(s, m, viewer, me)).collect(),
+        messages: rows
+            .into_iter()
+            .zip(shown)
+            .map(|(m, at)| {
+                let mut dto = message_dto_in(s, m, viewer, me);
+                dto.created_at = rfc3339(at);
+                dto
+            })
+            .collect(),
     }
 }
 
@@ -11119,6 +11131,30 @@ mod regenerate_target_tests {
         let (ask_id, done_id) = (ask.id, done.id);
         s.messages = vec![ask, done, live];
         assert_eq!(regenerate_target(&s), Some((done_id, Some(ask_id))));
+    }
+
+    /// A reply drawn below a message whose clock ran ahead is shown no
+    /// earlier than it: the times read in the order the rows are drawn.
+    #[test]
+    fn shown_times_never_run_backwards() {
+        let t = ligus_core::Timestamp::from_unix_seconds;
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let mut ask = ChatMessage::new(MessageRole::User, "Alex", "hi");
+        ask.created_at = t(1_800_000_000);
+        ask.posted_seq = Some(1);
+        let mut aside = ChatMessage::new(MessageRole::User, "Bo", "meanwhile");
+        aside.created_at = t(1_800_000_300);
+        aside.posted_seq = Some(2);
+        let mut done = ChatMessage::new(MessageRole::Assistant, "Ligus", "hello");
+        done.reply_to_message_id = Some(ask.id);
+        done.created_at = t(1_800_000_100);
+        done.completed_at = Some(t(1_800_000_200));
+        done.posted_seq = Some(3);
+        s.messages = vec![ask, done, aside];
+        let dto = session_dto(&s, Viewer::default(), "alex");
+        let shown: Vec<(&str, &str)> = dto.messages.iter().map(|m| (m.body.as_str(), m.created_at.as_str())).collect();
+        assert_eq!(shown[1].0, "meanwhile");
+        assert_eq!(shown[2], ("hello", shown[1].1));
     }
 }
 
