@@ -377,6 +377,16 @@ pub struct RelayClient {
     request_timeout: std::time::Duration,
 }
 
+/// Relay requests this process has built through [`RelayClient::authed`]
+/// (every `RelayClient` route), counted so idle sync load can be measured.
+static RELAY_REQUESTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How many relay requests this process has sent through a `RelayClient` so
+/// far (all clients, retries and stream opens included).
+pub fn relay_requests_sent() -> u64 {
+    RELAY_REQUESTS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl RelayClient {
     pub fn new(base: impl Into<String>) -> Self {
         // The default reqwest client keeps idle keep-alive connections in its pool
@@ -454,6 +464,7 @@ impl RelayClient {
     /// live only in the OS secret store of the device doing git work and are
     /// used only between that device and the forge.
     pub(crate) fn authed(&self, rb: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        RELAY_REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // A langstroth-auth token goes only to the relay its session is bound to
         // (E-5); any other relay gets the static token, if one is configured.
         let fresh = self.auth_cell.as_ref().and_then(|c| c.get_for(&self.base)).filter(|t| !t.is_empty());

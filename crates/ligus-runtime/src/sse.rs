@@ -180,6 +180,12 @@ impl SseStream {
     pub async fn recv(&mut self) -> Option<u64> {
         self.rx.recv().await
     }
+
+    /// A nudge already queued, without waiting (`None` when none is), so a
+    /// caller can fold a burst of nudges into one pull.
+    pub fn try_recv(&mut self) -> Option<u64> {
+        self.rx.try_recv().ok()
+    }
 }
 
 #[cfg(test)]
