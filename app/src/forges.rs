@@ -192,7 +192,7 @@ pub async fn forges_add(
     c.internal = internal.unwrap_or(false);
     ligus_forge::conn::check_address(&c).await.map_err(err)?;
     let dir = state.data_dir.clone();
-    let mut all = Connections::load(&dir);
+    let mut all = Connections::load_checked(&dir).map_err(err)?;
     if all.get(&c.id).is_some() {
         return Err(format!("{} is already connected", c.display()));
     }
@@ -213,7 +213,7 @@ pub async fn forges_remove(state: State<'_, AppState>, id: String) -> Result<(),
         }
     }
     let dir = state.data_dir.clone();
-    let mut all = Connections::load(&dir);
+    let mut all = Connections::load_checked(&dir).map_err(err)?;
     all.remove(&id);
     all.save(&dir).map_err(err)?;
     store(&dir).delete_all(&id).map_err(err)
@@ -229,7 +229,7 @@ pub async fn forges_set_token(state: State<'_, AppState>, id: String, purpose: S
         return Err("that doesn't look like a token (one line, no spaces)".into());
     }
     let dir = state.data_dir.clone();
-    let mut all = Connections::load(&dir);
+    let mut all = Connections::load_checked(&dir).map_err(err)?;
     let c = all.get_mut(&id).ok_or("no such connection")?;
     if c.auth == AuthSource::Gh {
         return Err("this connection uses the gh login".into());
@@ -248,7 +248,7 @@ pub async fn forges_set_token(state: State<'_, AppState>, id: String, purpose: S
 pub async fn forges_test(state: State<'_, AppState>, id: String) -> Result<Value, String> {
     let id = ForgeId::parse(&id).map_err(err)?;
     let dir = state.data_dir.clone();
-    let mut all = Connections::load(&dir);
+    let mut all = Connections::load_checked(&dir).map_err(err)?;
     let c = all.get(&id).ok_or("no such connection")?.clone();
     let v = dto(&c, &dir, true).await;
     if let (Some(true), Some(user)) = (v["available"].as_bool(), v["user"].as_str()) {

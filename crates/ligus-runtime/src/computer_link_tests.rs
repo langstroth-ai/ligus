@@ -806,7 +806,7 @@ async fn a_teammates_device_cant_answer_as_the_chat_creators_ligus() {
     let ws = ligus_core::room_workspace_id("acme");
     let mut mac = Dev::open(&tmp.path().join("mac"), "Alex", &relay, ws);
     mac.found(ws);
-    assert_eq!(mac.svc.workspace_config(ws).unwrap().unwrap().session().authz.rules, ligus_core::authz::RULES_V5, "new workspaces start on rules 5");
+    assert_eq!(mac.svc.workspace_config(ws).unwrap().unwrap().session().authz.rules, ligus_core::authz::RULES_NEW_WORKSPACE, "new workspaces start on the newest rules");
     let chat = mac.svc.create_chat("plans", ws, "").unwrap().id;
     mac.sync().await;
     let mut taylor = Dev::open(&tmp.path().join("taylor"), "Taylor", &relay, ws);

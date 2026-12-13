@@ -378,6 +378,13 @@ recorded here, each with the date and the page section it affects. The full
 list with status is in
 [Reviewer findings](threat-model.md#reviewer-findings).
 
+**0.10.0.**
+
+- [Workspace rules 6](threat-model.md#rules-6): new workspaces start on it.
+  An Admin removes passkeys only of members ranked below them; open
+  questions and dearth-mode paths are bounded; file names and memory titles
+  refuse every invisible or direction-changing character.
+
 **0.6.0.**
 
 - [Workspace rules 5](threat-model.md#rules-5): new workspaces start on it.

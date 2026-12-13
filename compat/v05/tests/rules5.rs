@@ -77,7 +77,7 @@ fn a_rules_4_log_folds_as_0_5_does() {
 fn rules_5_is_read_only_on_0_5_and_nothing_before_it_changes() {
     let mut f = SignedWorld::genesis(&["ana"], None);
     f.push("ana", SessionEvent::WorkspaceRulesSet { version: ligus_core::authz::RULES_NEW_WORKSPACE, presence: None });
-    assert_eq!(ligus_core::authz::RULES_NEW_WORKSPACE, 5, "new workspaces start on rules 5");
+    assert!(ligus_core::authz::RULES_NEW_WORKSPACE >= 5, "new workspaces start on rules 5 or later");
     let (old_s, _) = old::project_config(&to_old(&f.cfg), None, None);
     assert!(old_s.unwrap().authz.read_only(), "0.5.0 writes nothing on a workspace 0.6 founded");
     assert!(!ligus_core::project_config(&f.cfg, None, None).0.unwrap().authz.read_only());

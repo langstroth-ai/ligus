@@ -445,7 +445,6 @@ fn a_backdated_share_cant_squat_anothers_attachment_id() {
 /// same-signer-only rule lands with the forged-copy work
 /// (fix/forged-equivocation), which this test then holds to.
 #[test]
-#[ignore = "needs the same-signer-only equivocation rule (fix/forged-equivocation)"]
 fn a_forged_copy_of_a_share_doesnt_drop_the_genuine_one() {
     let mut w = world();
     on(&mut w);

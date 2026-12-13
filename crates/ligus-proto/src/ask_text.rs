@@ -41,7 +41,8 @@ pub const CONNECT_TOOL_PREFIX: &str = "mcp-connect:";
 
 /// Labels of Ligus's own controls: an agent's option may not equal one
 /// (case-insensitively, after cleaning).
-pub const RESERVED_LABELS: [&str; 9] = [
+pub const RESERVED_LABELS: [&str; 10] = [
+    "Allow",
     "Allow once",
     "Allow for the rest of the session",
     "Allow for this turn",
@@ -190,7 +191,7 @@ mod tests {
 
     #[test]
     fn control_labels_are_reserved() {
-        for r in ["allow ONCE", "Deny", " Not\u{200B} now ", "approve & apply"] {
+        for r in ["Allow", "allow", "allow ONCE", "Deny", " Not\u{200B} now ", "approve & apply"] {
             assert!(is_reserved(r), "{r}");
         }
         for r in ["\u{0410}llow once", "Ａｌｌｏｗ ｏｎｃｅ", "A\u{0300}llow once", "Allow once\u{0323}", "Allow\u{00A0}once.", "Al\u{0399}ow once", "Deny\u{2024}", "Approve and apply", "REJECT!"] {
