@@ -85,8 +85,8 @@ proptest! {
                     let a = &ids[pick % ids.len()];
                     let ans = FlowRecord::HumanAnswered(HumanAnswered { ask_id: a.ask_id, answer: "x".into(), option_index: option, at_ms: n as i64, decline, ..Default::default() });
                     // Both versions judge the ingest bound on their own fold.
-                    let verdict_new = flow_within_bounds(&session(&new), &ans);
-                    let verdict_old = flow_within_bounds(&session(&old), &ans);
+                    let verdict_new = flow_within_bounds(&session(&new), &ans, ligus_core::authz::RULES_SUPPORTED);
+                    let verdict_old = flow_within_bounds(&session(&old), &ans, ligus_core::authz::RULES_SUPPORTED);
                     prop_assert_eq!(verdict_new, verdict_old, "optionIndex ingest verdicts agree");
                     if !verdict_new { continue; }
                     new.apply_ask(&ans, &prov(3, who, if counts { "" } else { "not asked" }));
@@ -123,5 +123,5 @@ fn a_snapshot_with_a_declined_ask_evicts_as_older_builds_do() {
     s.flow.reseat_snapshot_asks();
     s.flow.apply(&FlowRecord::HumanAsk(HumanAsk { ask_id: Uuid::from_u128(9999), question: "q".into(), options: vec!["a".into()], at_ms: 10_000, ..Default::default() }));
     let ans = FlowRecord::HumanAnswered(HumanAnswered { ask_id: Uuid::from_u128(1), answer: "a".into(), option_index: Some(0), at_ms: 1, ..Default::default() });
-    assert!(flow_within_bounds(&s, &ans), "the declined ask is kept, as on 0.3");
+    assert!(flow_within_bounds(&s, &ans, ligus_core::authz::RULES_SUPPORTED), "the declined ask is kept, as on 0.3");
 }

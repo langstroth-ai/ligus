@@ -448,28 +448,87 @@ Secret: secrets are files. Args: dict v component.
 {{- end -}}
 {{- end -}}
 
+{{/*
+A security context with an override laid over the chart's defaults: keys the
+override sets win, nested maps (capabilities, seccompProfile, ...) merge one
+level down, and every other default stays. Written out key by key so a false
+in the override (readOnlyRootFilesystem: false) is kept. Args: dict defaults
+override. Returns YAML.
+*/}}
+{{- define "ligus.mergeSecurityContext" -}}
+{{- $out := deepCopy (.defaults | default dict) -}}
+{{- range $k, $v := (.override | default dict) -}}
+{{- $cur := get $out $k -}}
+{{- if and (kindIs "map" $v) (kindIs "map" $cur) -}}
+{{- range $k2, $v2 := $v -}}
+{{- $_ := set $cur $k2 (deepCopy $v2) -}}
+{{- end -}}
+{{- else -}}
+{{- $_ := set $out $k (deepCopy $v) -}}
+{{- end -}}
+{{- end -}}
+{{- toYaml $out -}}
+{{- end -}}
+
+{{/*
+Refuses a pod whose merged security contexts drop below Pod Security
+"restricted": the container must drop ALL capabilities, refuse privilege
+escalation and not be privileged; the pod or the container must run as
+non-root with a seccomp profile other than Unconfined. Args: dict what pod ctr
+(the merged pod and container security contexts).
+*/}}
+{{- define "ligus.requireRestricted" -}}
+{{- $pod := .pod | default dict -}}
+{{- $ctr := .ctr | default dict -}}
+{{- $caps := get $ctr "capabilities" | default dict -}}
+{{- if not (has "ALL" (get $caps "drop" | default list)) -}}
+{{- fail (printf "%s: securityContext.capabilities.drop must contain ALL (Pod Security restricted)" .what) -}}
+{{- end -}}
+{{- if not (and (hasKey $ctr "allowPrivilegeEscalation") (eq (toString (get $ctr "allowPrivilegeEscalation")) "false")) -}}
+{{- fail (printf "%s: securityContext.allowPrivilegeEscalation must be false (Pod Security restricted)" .what) -}}
+{{- end -}}
+{{- if eq (toString (get $ctr "privileged")) "true" -}}
+{{- fail (printf "%s: securityContext.privileged must not be true (Pod Security restricted)" .what) -}}
+{{- end -}}
+{{- $nonRoot := ternary (get $ctr "runAsNonRoot") (get $pod "runAsNonRoot") (hasKey $ctr "runAsNonRoot") -}}
+{{- if ne (toString $nonRoot) "true" -}}
+{{- fail (printf "%s: runAsNonRoot must be true in podSecurityContext or securityContext (Pod Security restricted)" .what) -}}
+{{- end -}}
+{{- $seccomp := ternary (get $ctr "seccompProfile") (get $pod "seccompProfile") (hasKey $ctr "seccompProfile") | default dict -}}
+{{- $type := toString (get $seccomp "type") -}}
+{{- if not (or (eq $type "RuntimeDefault") (eq $type "Localhost")) -}}
+{{- fail (printf "%s: a seccompProfile of type RuntimeDefault or Localhost is required in podSecurityContext or securityContext (Pod Security restricted)" .what) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "ligus.podSpecCommon" -}}
-serviceAccountName: {{ include "ligus.serviceAccountName" . }}
+{{- $root := . -}}
+{{- $psc := dict -}}
+{{- if and (kindIs "map" .) (hasKey . "root") -}}
+{{- $root = .root -}}
+{{- $psc = .podSecurityContext | default dict -}}
+{{- end -}}
+serviceAccountName: {{ include "ligus.serviceAccountName" $root }}
 automountServiceAccountToken: false
 enableServiceLinks: false
 hostNetwork: false
 hostPID: false
 hostIPC: false
-{{- with .Values.imagePullSecrets }}
+{{- with $root.Values.imagePullSecrets }}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}
 {{- end }}
 securityContext:
-  {{- toYaml .Values.podSecurityContext | nindent 2 }}
-{{- with .Values.nodeSelector }}
+  {{- toYaml (include "ligus.mergeSecurityContext" (dict "defaults" $root.Values.podSecurityContext "override" $psc) | fromYaml) | nindent 2 }}
+{{- with $root.Values.nodeSelector }}
 nodeSelector:
   {{- toYaml . | nindent 2 }}
 {{- end }}
-{{- with .Values.tolerations }}
+{{- with $root.Values.tolerations }}
 tolerations:
   {{- toYaml . | nindent 2 }}
 {{- end }}
-{{- with .Values.affinity }}
+{{- with $root.Values.affinity }}
 affinity:
   {{- toYaml . | nindent 2 }}
 {{- end }}

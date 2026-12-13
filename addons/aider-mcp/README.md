@@ -32,6 +32,13 @@ If you want to use a non-PATH aider binary:
 export AIDER_BINARY=/path/to/aider
 ```
 
+Each aider run gets no stdin and is stopped (with anything it started)
+after 600 seconds. To change the limit:
+
+```bash
+export AIDER_MCP_TIMEOUT_SECONDS=1200
+```
+
 ## Configure Ligus
 
 In your workspace's `ligus.config.toml`:

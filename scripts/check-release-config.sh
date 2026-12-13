@@ -9,8 +9,10 @@
 # - The updater endpoint must be this repo's latest.json.
 # - The tag must be a plain release tag, v<version>, matching the app version
 #   (for example v0.1.0 for version 0.1.0), and every ligus crate in
-#   Cargo.lock and web/package.json must carry that same version.
-#   LIGUS_RELEASE_ROOT (default: the repo) is where those two files live.
+#   Cargo.lock and web/package.json must carry that same version, as must
+#   version and appVersion in deploy/helm/ligus/Chart.yaml and the default
+#   image tag in deploy/kubernetes/ligus-k8s (when those files exist).
+#   LIGUS_RELEASE_ROOT (default: the repo) is where these files live.
 # - The desktop app's main binary (mainBinaryName) must not equal the CLI's
 #   `ligus` binary ignoring case: on macOS's case-insensitive filesystem they
 #   would be the same file in target/release, and one build overwrites the
@@ -55,6 +57,19 @@ else:
     web = json.load(open(os.path.join(root, "web/package.json"))).get("version")
     if web != want_v:
         errs.append("web/package.json version is %s, not %s" % (web, want_v))
+    chart_path = os.path.join(root, "deploy/helm/ligus/Chart.yaml")
+    if os.path.isfile(chart_path):
+        chart = open(chart_path).read()
+        for field in ("version", "appVersion"):
+            cm = re.search(r'^%s:\s*"?([^"\s]+)"?' % field, chart, re.M)
+            if not cm or cm.group(1) != want_v:
+                errs.append("deploy/helm/ligus/Chart.yaml %s is %s, not %s" % (field, cm.group(1) if cm else None, want_v))
+    k8s_path = os.path.join(root, "deploy/kubernetes/ligus-k8s")
+    if os.path.isfile(k8s_path):
+        k8s = open(k8s_path).read()
+        km = re.search(r'\$\{IMG_TAG:-([^}]+)\}', k8s)
+        if not km or km.group(1) != want_v:
+            errs.append("deploy/kubernetes/ligus-k8s default IMG_TAG is %s, not %s" % (km.group(1) if km else None, want_v))
 main_bin = c.get("mainBinaryName") or "ligus-desktop"
 try:
     cli = open(os.path.join(root, "crates/ligus-cli/Cargo.toml")).read()

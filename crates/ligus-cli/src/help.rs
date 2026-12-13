@@ -1335,9 +1335,9 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         name: "workspace",
         group: G_AGENTS,
-        summary: "the workspace's rules: see them, or switch to the newest (rules 5)",
+        summary: "the workspace's rules: see them, or switch to the newest (rules 6)",
         purpose: "Commands about the workspace as a whole. `ligus workspace rules` shows its rules version and, below \
-                  the newest rules (5), what the switch changes and the readiness list.",
+                  the newest rules (6), what the switch changes and the readiness list.",
         synopsis: &["ligus workspace rules [upgrade] [--dry-run] [--json]"],
         flags: &[JSON],
         conn: true,
@@ -1348,19 +1348,22 @@ pub const COMMANDS: &[Cmd] = &[
     Cmd {
         name: "workspace rules",
         group: G_AGENTS,
-        summary: "show the rules version and readiness; upgrade an existing workspace to the newest rules (5)",
-        purpose: "Shows the workspace's rules version. Below the newest rules (5) it lists what the switch changes and \
-                  the readiness list: devices whose signed beat reports a build that doesn't enforce rules 5 (before \
-                  0.6), by name and build (\"lt on zaz-mbp (Ana) is on 0.5.0\": they go read-only on this workspace \
+        summary: "show the rules version and readiness; upgrade an existing workspace to the newest rules (6)",
+        purpose: "Shows the workspace's rules version. Below the newest rules (6) it lists what the switch changes and \
+                  the readiness list: devices whose signed beat reports a build that doesn't enforce rules 6 (before \
+                  0.10), by name and build (\"lt on zaz-mbp (Ana) is on 0.5.0\": they go read-only on this workspace \
                   until they're updated), and devices that haven't said which build they run. Below rules 4 it also \
                   lists agents whose placement wouldn't resolve, host records not signed by their own device, members \
                   with no account, and model server addresses kept on the workspace (they keep working; rules 4 refuses \
                   new or changed ones). Rules 5 adds one check: a reply as a chat's Ligus comes only from the devices \
-                  of the person who started the chat. The list informs: the Owner can switch anyway. `upgrade` \
+                  of the person who started the chat. Rules 6 holds passkey removal to the member ranks (an Admin \
+                  removes only those of members below them, nobody the founder's), bounds a chat's open questions and \
+                  a dearth mode's protected paths, and refuses every invisible or direction-changing character in file \
+                  names and memory titles. The list informs: the Owner can switch anyway. `upgrade` \
                   switches straight to the newest rules: the workspace's Owner only, with one passkey (handed off to \
                   your desktop or phone; exit 4 with --no-wait, finish with ligus handoff wait, then run this again), \
                   and there is no going back. --dry-run prints the readiness list and writes nothing. New workspaces \
-                  start on rules 5. Share with `ligus sync`.",
+                  start on rules 6. Share with `ligus sync`.",
         synopsis: &["ligus workspace rules [--json]", "ligus workspace rules upgrade [--dry-run] [--no-wait | --timeout 10m] [--recovery-words-file PATH] [--json]"],
         flags: &[
             DRY_RUN,
