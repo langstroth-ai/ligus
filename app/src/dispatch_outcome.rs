@@ -278,7 +278,9 @@ pub(crate) async fn run_turn_here(
     if !crate::agent_turn_allowed(&state, sid, workspace_id, trigger, &responder, true) {
         return Err("this agent's access rules don't let it answer that here".into());
     }
-    match crate::dispatch_here(&state, sid, workspace_id, trigger, receiver, true, std::time::Duration::ZERO)? {
+    // The agent's host may hold a claim that hasn't synced yet: this one
+    // runs only once it has settled.
+    match crate::dispatch_here_settled(&state, sid, workspace_id, trigger, receiver).await? {
         ligus_core::dispatch::Step::Run => {}
         _ => return Err("another device is answering it".into()),
     }

@@ -158,8 +158,8 @@ pub struct ChatMessage {
     #[serde(skip)]
     pub appended_by: Option<Uuid>,
     /// Fold state, never serialized: where the message was posted in fold
-    /// order ([`crate::ChatSession::transcript_seq`]); `None` while it
-    /// streams, and on a message seeded from a snapshot.
+    /// order ([`crate::ChatSession::transcript_seq`]), a snapshot seed's in snapshot
+    /// order; `None` while it streams.
     #[serde(skip)]
     pub posted_seq: Option<u64>,
     /// Fold state, never serialized: the latest signed time of a chunk of
