@@ -208,10 +208,14 @@ pub const SANDBOX_ENVELOPE: &str = "https://docs.langstroth.ai/ligus/concepts/se
 pub const SANDBOX_GRANTS: &str = "https://docs.langstroth.ai/ligus/concepts/security/#sandbox-grants";
 /// `sandbox.local-servers`
 pub const SANDBOX_LOCAL_SERVERS: &str = "https://docs.langstroth.ai/ligus/concepts/security/#local-servers";
+/// `sandbox.off-switch`
+pub const SANDBOX_OFF_SWITCH: &str = "https://docs.langstroth.ai/ligus/concepts/security/#unsandboxed";
 /// `schedules`
 pub const SCHEDULES: &str = "https://docs.langstroth.ai/ligus/features/scheduling/#create-a-schedule";
 /// `security.passkeys`
 pub const SECURITY_PASSKEYS: &str = "https://docs.langstroth.ai/ligus/concepts/security/#passkeys";
+/// `security.quantum-safe`
+pub const SECURITY_QUANTUM_SAFE: &str = "https://docs.langstroth.ai/ligus/concepts/security/#quantum-safe-key-delivery";
 /// `security.recovery-key`
 pub const SECURITY_RECOVERY_KEY: &str = "https://docs.langstroth.ai/ligus/concepts/security/#recovery-key";
 /// `settings.diagnostics`
@@ -351,8 +355,10 @@ pub const ALL: &[(&str, &str)] = &[
     ("sandbox.envelope", SANDBOX_ENVELOPE),
     ("sandbox.grants", SANDBOX_GRANTS),
     ("sandbox.local-servers", SANDBOX_LOCAL_SERVERS),
+    ("sandbox.off-switch", SANDBOX_OFF_SWITCH),
     ("schedules", SCHEDULES),
     ("security.passkeys", SECURITY_PASSKEYS),
+    ("security.quantum-safe", SECURITY_QUANTUM_SAFE),
     ("security.recovery-key", SECURITY_RECOVERY_KEY),
     ("settings.diagnostics", SETTINGS_DIAGNOSTICS),
     ("settings.folder", SETTINGS_FOLDER),
