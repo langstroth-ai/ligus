@@ -10504,6 +10504,13 @@ pub(crate) fn stop_turn_sync(state: State<AppState>, session_id: String, message
         local_person(&svc, ws)
     };
     state.turn_stops.stop_requested_by(sid, mid, &me);
+    // A turn that streams from another device or host (a box, a teammate's
+    // desktop running their agent): a signed stop request it honours after
+    // its next sync, if this person may stop it.
+    let asked = state.service.lock().unwrap().request_remote_stops(sid, mid, &state.turn_stops);
+    if let Err(e) = asked {
+        tracing::warn!(target: "turn", "stop request for {sid}: {e}");
+    }
     Ok(())
 }
 
@@ -14395,6 +14402,14 @@ async fn sync_pull_once(
                 // within a day of its signed time), however low it sorts.
                 let arrived = store.take_dispatch_candidates(before_row).unwrap_or_default();
                 dispatch_synced_messages(app, arrived);
+                // A Stop pressed on another device for a turn running here.
+                {
+                    let state = app.state::<AppState>();
+                    let stopped = state.service.lock().unwrap().honour_stop_requests(&state.turn_stops);
+                    if stopped > 0 {
+                        tracing::info!(target: "sync", "stopped {stopped} turn(s) on a synced stop request");
+                    }
+                }
                 // Wake every live workflow driver so a stage suspended on a
                 // remote reply (or a remote gate vote) reacts within sync
                 // latency instead of on its safety-net poll.

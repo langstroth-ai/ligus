@@ -353,6 +353,17 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
             {
                 return Decision::deny("only a human answers an agent's question");
             }
+            // A stop request speaks for the person who signed it, on the
+            // chat whose turn it names.
+            if let crate::flow::FlowRecord::TurnStopRequested(r) = record {
+                let by = env.actor_stamp.as_ref().filter(|s| s.actor.kind == ActorKind::Human);
+                if by.is_none_or(|s| s.actor.id != r.requester) {
+                    return Decision::deny("a stop request is signed by the person it names");
+                }
+                if env.session_id == crate::channel::workspace_config_session_id(env.workspace_id) {
+                    return Decision::deny("a stop request is kept on its chat's log");
+                }
+            }
             // Memory and task state (`crate::memory`): their log, the ids
             // bound to their events, then the fold's own rules (bounds, a
             // known base, one writer per slot).
