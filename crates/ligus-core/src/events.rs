@@ -932,6 +932,20 @@ impl ChatSession {
         self.transcript_seq
     }
 
+    /// Stamp the finished messages of a snapshot seed as posted in snapshot
+    /// order, before anything folded after it (`posted_seq` is never
+    /// serialized, so a seed carries none). The snapshot's array is the only
+    /// order a seed has, and every device seeds from the same base, so all
+    /// agree; a reply still streaming in the seed is posted where it
+    /// completes, as usual.
+    pub(crate) fn seed_transcript_seq(&mut self) {
+        self.transcript_seq = 0;
+        for i in 0..self.messages.len() {
+            let seq = (!self.messages[i].is_streaming).then(|| self.next_transcript_seq());
+            self.messages[i].posted_seq = seq;
+        }
+    }
+
     /// Fold a `MessageCompleted` (workspace model v3, 8.1); whether it took
     /// effect. `signer`: the envelope's signer, when the fold has one.
     ///
@@ -2114,6 +2128,7 @@ fn fold_pass(
     session.authz = Default::default();
     session.attachments.clear();
     session.flow.reseat_snapshot_asks();
+    session.seed_transcript_seq();
     // A chat founded by someone who wasn't a workspace member at its frontier
     // (a keyholder outside the roster) doesn't exist for a checked fold.
     if let WorkspaceAuthz::Timeline(t) = workspace {
@@ -3428,6 +3443,30 @@ mod tests {
             let permuted = shuffled(events.clone(), seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
             assert_eq!(project(&permuted).expect("session"), expected, "divergence at seed {seed}");
         }
+    }
+
+    /// A snapshot seed's finished messages are posted in snapshot order,
+    /// before anything folded after it; one still streaming in the seed is
+    /// posted where it completes.
+    #[test]
+    fn a_snapshot_seed_is_posted_in_snapshot_order() {
+        let mut base = base_session();
+        let mut live = ChatMessage::new(MessageRole::Assistant, "Ligus", "");
+        live.is_streaming = true;
+        let (a, b) = (ChatMessage::new(MessageRole::User, "u", "a"), ChatMessage::new(MessageRole::User, "u", "b"));
+        let ids = [a.id, live.id, b.id];
+        base.messages = vec![a, live, b];
+        let (sid, wid) = (base.id, base.workspace_id);
+        let later = ChatMessage::new(MessageRole::User, "u", "c");
+        let later_id = later.id;
+        let s = project(&[
+            env(sid, wid, 1, SessionEvent::SessionSnapshot { session: Box::new(base) }),
+            env(sid, wid, 2, SessionEvent::MessageAppended { message: later }),
+            env(sid, wid, 3, SessionEvent::MessageCompleted { message_id: ids[1], body: "done".into(), outcome: None }),
+        ])
+        .expect("session");
+        assert_eq!(s.messages.iter().map(|m| m.posted_seq).collect::<Vec<_>>(), [Some(1), Some(4), Some(2), Some(3)]);
+        assert_eq!(s.transcript().iter().map(|m| m.id).collect::<Vec<_>>(), [ids[0], ids[2], later_id, ids[1]]);
     }
 
     /// Compaction safety: a later snapshot that didn't incorporate a peer's
