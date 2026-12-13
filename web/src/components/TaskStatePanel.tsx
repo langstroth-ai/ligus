@@ -1,18 +1,11 @@
-import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Badge, type Tone } from "@/components/ui";
-import { onWorkspaceSynced } from "@/lib/ipc";
 import { TASK_STATUS_LABEL, taskState, type TaskSlotDto } from "@/lib/memory";
 
 /// What the agents on this chat report about their work in progress,
 /// updated as they go (`ligus_task_update`). Hidden when nobody reports.
 export function TaskStatePanel({ sessionId }: { sessionId: string }) {
   const q = useQuery({ queryKey: ["task-state", sessionId], queryFn: () => taskState(sessionId), refetchInterval: 4000 });
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void q.refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [q]);
   return <TaskStateView slots={q.data ?? []} />;
 }
 

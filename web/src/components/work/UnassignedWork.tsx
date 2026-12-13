@@ -1,12 +1,11 @@
-import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { useAgents } from "@/lib/queries";
 import { Section } from "@/components/ui";
 import { useRowMenu, type RowAction } from "@/components/RowMenu";
 import { openChat } from "@/lib/nav";
 import { editorStore } from "@/state/editorStore";
 import { toast, errMsg } from "@/components/Toast";
 import { BOARD_KIND_LABEL, duration, listBoard, pickupItem, unassigned, type BoardRow } from "@/lib/flow";
-import { listAgents, onWorkspaceSynced } from "@/lib/ipc";
 
 /// Unassigned work, as Review lists it: failing tests and "Please review"
 /// notes nobody was asked to handle. Proposals waiting for review are already
@@ -15,13 +14,8 @@ import { listAgents, onWorkspaceSynced } from "@/lib/ipc";
 /// nothing is unassigned.
 export function UnassignedWorkSection({ sessionId }: { sessionId: string }) {
   const q = useQuery({ queryKey: ["flow-board"], queryFn: listBoard, retry: false });
-  const agents = useQuery({ queryKey: ["agents", sessionId], queryFn: () => listAgents(sessionId), enabled: Boolean(sessionId) });
+  const agents = useAgents(sessionId, { enabled: Boolean(sessionId) });
   const { refetch } = q;
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [refetch]);
   const rows = unassigned(q.data ?? []);
   return (
     <UnassignedWorkView

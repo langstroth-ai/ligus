@@ -17,15 +17,12 @@ import {
 import { IconChevronDown } from "@/lib/icons";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppSettings, useDeviceRequests, useMyDevices, useMyProfile } from "@/lib/queries";
 import {
-  getAppSettings,
   setDisplayName,
   setAvatar,
   setGitEmail,
-  myProfile,
-  listMyDevices,
   renameDevice,
-  listDeviceRequests,
   listDeviceRevocations,
   deviceNamesStatus,
   setDeviceNamesShown,
@@ -161,7 +158,7 @@ function DeviceNamesRow() {
 /// four. People compare it out of band (in person, on a call) with the code
 /// their invite or People list shows for you.
 export function SafetyCodeSection() {
-  const profile = useQuery({ queryKey: ["my-profile"], queryFn: myProfile });
+  const profile = useMyProfile();
   const code = profile.data?.safetyCode;
   return (
     <Section
@@ -202,7 +199,7 @@ export function SafetyCodeSection() {
 // re-renders this section, not the query-bearing siblings.
 function IdentitySection() {
   const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const settings = useAppSettings();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
 
@@ -327,8 +324,8 @@ function IdentitySection() {
 /// whose cleanup isn't finished on some box stays in view with its retry.
 export function DevicesSection() {
   const qc = useQueryClient();
-  const devices = useQuery({ queryKey: ["my-devices"], queryFn: listMyDevices, refetchInterval: 15_000 });
-  const requests = useQuery({ queryKey: ["device-requests"], queryFn: listDeviceRequests, refetchInterval: 15_000 });
+  const devices = useMyDevices({ refetchInterval: 15_000 });
+  const requests = useDeviceRequests({ refetchInterval: 15_000 });
   const revocations = useQuery({ queryKey: ["device-revocations"], queryFn: listDeviceRevocations, refetchInterval: 15_000 });
   const pairings = useQuery({ queryKey: ["device-pairings"], queryFn: listDevicePairings, refetchInterval: 30_000 });
   // Asked for from elsewhere (the palette, People, Set up): My devices, maybe

@@ -1,5 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { getDearthState, type DearthStateDto } from "@/lib/ipc";
+import { useDearthState } from "@/lib/queries";
+import { type DearthStateDto } from "@/lib/ipc";
 import { IconClock, IconShield } from "@/lib/icons";
 import { Badge, Banner, LinkButton } from "@/components/ui";
 
@@ -18,7 +18,7 @@ export function dearthSummary(d: DearthStateDto): string {
 /// and refreshes on sync through the shared query key. Manage jumps straight
 /// to Settings → Guards.
 export function DearthBanner({ onManage }: { onManage: () => void }) {
-  const q = useQuery({ queryKey: ["dearth-state"], queryFn: getDearthState, refetchInterval: 30000 });
+  const q = useDearthState({ refetchInterval: 30000 });
   const d = q.data;
   if (!d?.enabled) return null;
   const pending = d.pending.length;

@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { getWorkspaceTrust, setWorkspaceTrust, trustWorkspace, type WorkspaceTrustItem } from "@/lib/ipc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useWorkspaceTrust } from "@/lib/queries";
+import { setWorkspaceTrust, trustWorkspace, type WorkspaceTrustItem } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
 import { Modal } from "@/components/ui";
 import { IconX } from "@/lib/icons";
@@ -13,7 +14,7 @@ export function WorkspaceTrustSheet({ onClose }: { onClose: () => void }) {
   const setOpen = (v: boolean) => {
     if (!v) onClose();
   };
-  const trust = useQuery({ queryKey: ["workspace-trust"], queryFn: getWorkspaceTrust, refetchInterval: 30000 });
+  const trust = useWorkspaceTrust({ refetchInterval: 30000 });
   const refresh = async () => {
     await Promise.all([
       qc.invalidateQueries({ queryKey: ["workspace-trust"] }),

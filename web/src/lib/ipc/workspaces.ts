@@ -201,9 +201,12 @@ export const updateConnectionSettings = (args: {
   permissionMode: ClaudePermissionMode;
 }) => invoke<ConnectionSettingsDto>("update_connection_settings", args);
 
-/// Fires when the background relay sync applies remote events.
-export const onWorkspaceSynced = (cb: () => void): Promise<UnlistenFn> =>
-  listen("workspace://synced", () => cb());
+/// Fires when the background relay sync applies remote events. The payload is
+/// passed through untyped: today it carries nothing useful (a bare `1`); the
+/// event bridge (`@/state/eventBridge`) reads a scoped `{ kinds, sessionIds }`
+/// shape when one arrives.
+export const onWorkspaceSynced = (cb: (payload: unknown) => void): Promise<UnlistenFn> =>
+  listen<unknown>("workspace://synced", (evt) => cb(evt.payload));
 
 /// Fires when the background relay sync fails. The payload is an actionable
 /// error message (e.g. "unauthorized — check your relay token"), mirrored into

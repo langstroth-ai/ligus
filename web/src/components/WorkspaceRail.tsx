@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { copyWhenReady } from "@/lib/clipboard";
 import { inviteError } from "@/lib/invites";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSyncStatus } from "@/lib/queries";
 import {
   listWorkspaces,
   listAllMentionStates,
   setActiveWorkspace,
   setWorkspaceIcon,
-  syncStatus,
   workspaceInvite,
   workspaceShareCode,
   removeWorkspace,
@@ -53,7 +53,7 @@ export function WorkspaceRail({
   settingsActive?: boolean;
 }) {
   const qc = useQueryClient();
-  const sync = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus });
+  const sync = useSyncStatus();
   const workspaces = useQuery({
     queryKey: ["workspaces", sync.data?.relayConfigured, sync.data?.room],
     queryFn: listWorkspaces,

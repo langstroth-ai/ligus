@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { getAppSettings, getChat, getGitStatus, listAsks, presenceList, syncStatus } from "@/lib/ipc";
+import { useAppSettings, useAsks, useChat, useChatGitStatus, usePresence, useSyncStatus } from "@/lib/queries";
 import { deriveParticipants, participantGroups, participantStateLabel, participantsSummary, type Participant } from "@/lib/participants";
 import { Avatar } from "@/components/Avatar";
 import { ChatRepoChip } from "@/components/ChatRepoChip";
@@ -21,21 +20,17 @@ export function ChatContextCard({
   onOpenDiff: () => void;
   onOpenContext: () => void;
 }) {
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
-  const chat = useQuery({ queryKey: ["chat", sessionId], queryFn: () => getChat(sessionId) });
-  const asks = useQuery({ queryKey: ["asks", sessionId], queryFn: () => listAsks(sessionId), refetchInterval: 4000 });
-  const sync = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus });
+  const settings = useAppSettings();
+  const chat = useChat(sessionId);
+  const asks = useAsks(sessionId, { refetchInterval: 4000 });
+  const sync = useSyncStatus();
   const relay = Boolean(sync.data?.relayConfigured);
-  const presence = useQuery({
-    queryKey: ["presence", sessionId],
-    queryFn: presenceList,
+  const presence = usePresence(sessionId, {
     enabled: relay,
     refetchInterval: relay ? 3000 : false,
   });
   const root = settings.data?.workspaceRoot ?? "";
-  const git = useQuery({
-    queryKey: ["git-status", "chat", sessionId, root],
-    queryFn: getGitStatus,
+  const git = useChatGitStatus(sessionId, root, {
     enabled: root.trim().length > 0,
     staleTime: 15_000,
   });

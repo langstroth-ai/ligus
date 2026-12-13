@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Badge, Button, EmptyHint, ErrorState, LoadingState, Section } from "@/components/ui";
 import { RailFrame } from "@/components/RightRail";
@@ -8,7 +8,6 @@ import { toast, errMsg } from "@/components/Toast";
 import { confirmThen } from "@/lib/confirm";
 import { cleanDisplayName } from "@/lib/names";
 import { useRowMenu } from "@/components/RowMenu";
-import { onWorkspaceSynced } from "@/lib/ipc";
 import {
   canChange,
   decideMemoryProposal,
@@ -40,11 +39,6 @@ export function MemoryPane({ sessionId }: { sessionId?: string }) {
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
   const q = useQuery({ queryKey: ["memory", query], queryFn: () => memoryView(query, []) });
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void q.refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [q]);
   const done = () => void q.refetch();
   const fail = (what: string) => (e: unknown) => toast.error(`Couldn't ${what}: ${errMsg(e)}`);
   return (

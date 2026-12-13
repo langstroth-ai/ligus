@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { listChatAttention, listQueuedWork } from "@/lib/ipc";
+import { useQueuedWork } from "@/lib/queries";
+import { listChatAttention } from "@/lib/ipc";
 import { sessionStates, type SessionState } from "@/lib/sessionState";
 import { useLiveTurns } from "@/state/liveTurns";
 
@@ -48,7 +49,7 @@ export function useChatAttention(workspaceId: string, enabled = true) {
 /// The state of each listed chat (absent = idle).
 export function useSessionStates(chatIds: readonly string[], workspaceId: string): Map<string, SessionState> {
   const attention = useChatAttention(workspaceId);
-  const queued = useQuery({ queryKey: ["queued-work"], queryFn: listQueuedWork, refetchInterval: 30_000 });
+  const queued = useQueuedWork({ refetchInterval: 30_000 });
   const live = useLiveTurns();
   return useMemo(
     () => sessionStates(chatIds, { attention: attention.data, queued: queued.data, live }),
