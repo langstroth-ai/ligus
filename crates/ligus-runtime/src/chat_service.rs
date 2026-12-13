@@ -1493,6 +1493,16 @@ impl ChatService {
     pub fn clear_stale_streaming(&mut self) -> Result<usize> {
         let mut cleared = 0usize;
         for session_id in self.store.list_session_ids()? {
+            cleared += self.clear_stale_streaming_in(session_id)?;
+        }
+        Ok(cleared)
+    }
+
+    /// [`Self::clear_stale_streaming`] for one chat only: a chat's reset
+    /// never touches this device's live turns in other chats.
+    pub fn clear_stale_streaming_in(&mut self, session_id: Uuid) -> Result<usize> {
+        let mut cleared = 0usize;
+        {
             // Isolate per-session failures. `load` projects the workspace config
             // log on every call, so a single un-projectable session (e.g. leftover
             // events from a since-rotated device/founder identity) would otherwise
@@ -1501,10 +1511,10 @@ impl ChatService {
             // a session we can't load and keep going.
             let session = match self.load(session_id) {
                 Ok(Some(s)) => s,
-                Ok(None) => continue,
+                Ok(None) => return Ok(0),
                 Err(e) => {
                     eprintln!("clear stale streaming: skipping session {session_id}: {e}");
-                    continue;
+                    return Ok(0);
                 }
             };
             let workspace_id = session.workspace_id;
@@ -3943,12 +3953,13 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
             }
         }
     }
-    // Cross-device cascade: the trailing message is an agent reply that @mentions
-    // another agent (not itself). It's actionable work for that agent's worker,
-    // which — unlike the desktop's inline loop — otherwise never sees it. Bound by
-    // cascade depth so an A↔B chain across devices/workers can't loop forever.
-    if let Some(last) = session.messages.iter().rev().find(|m| m.role != MessageRole::System && !m.superseded) {
-        if let Some(agent) = cascade_target(session, last) {
+    // Cross-device cascade: the latest agent reply @mentions another agent (not
+    // itself) that hasn't answered it. It's actionable work for that agent's
+    // worker, which — unlike the desktop's inline loop — otherwise never sees
+    // it. Bound by cascade depth so an A↔B chain across devices/workers can't
+    // loop forever.
+    {
+        if let Some((last, agent)) = open_cascade(session) {
             out.retain(|p| p.agent_id != agent.id);
             out.push(PendingMention {
                 session_id: session.id,
@@ -4044,6 +4055,19 @@ pub fn empty_reply_notice(runtime_label: &str) -> String {
     format!(
         "[error] {who} returned an empty reply. Ask again; if it keeps happening, check that runtime (Settings, Models, Test)."
     )
+}
+
+/// The hand-off the latest agent reply makes ([`cascade_target`]) while its
+/// receiver hasn't replied after it: judged on that reply, not on whatever
+/// message is last, so a teammate's message that syncs in after it neither
+/// drops nor redirects the hand-off.
+pub fn open_cascade(session: &ChatSession) -> Option<(&ChatMessage, &ligus_core::WorkspaceAgent)> {
+    let is_reply = |m: &ChatMessage| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && !m.superseded;
+    let at = session.messages.iter().rposition(|m| is_reply(m) && !m.is_streaming)?;
+    let reply = &session.messages[at];
+    let agent = cascade_target(session, reply)?;
+    let answered = session.messages[at + 1..].iter().any(|m| is_reply(m) && (m.responder_id == Some(agent.id) || m.author == agent.name));
+    (!answered).then_some((reply, agent))
 }
 
 /// The one agent an agent's reply hands the conversation to: the first
@@ -4761,6 +4785,30 @@ mod tests {
             !pend.iter().any(|p| p.agent_name == "Scout"),
             "an agent's self-mention never re-triggers itself"
         );
+    }
+
+    /// A teammate's message that lands after an agent's hand-off doesn't
+    /// drop it; the receiver's reply does.
+    #[test]
+    fn a_handoff_survives_a_later_teammate_message() {
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let sid = svc.create_chat("c", wid, "anthropic").unwrap().id;
+        let nova = WorkspaceAgent::new("Nova", "r");
+        let nova_id = nova.id;
+        svc.add_agent(sid, wid, WorkspaceAgent::new("Scout", "r")).unwrap();
+        svc.add_agent(sid, wid, nova).unwrap();
+        svc.post_user_message(sid, wid, "kick off").unwrap();
+        let m = svc.begin_assistant_message(sid, wid, "Scout", "r", None, None).unwrap();
+        svc.complete_assistant_message(sid, wid, m, "@Nova your turn").unwrap();
+        svc.post_user_message(sid, wid, "meanwhile, lunch?").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert_eq!(open_cascade(&s).map(|(r, a)| (r.id, a.id)), Some((m, nova_id)));
+        assert!(pending_mentions(&s).iter().any(|p| p.agent_id == nova_id && p.message_id == m));
+        let r = svc.begin_assistant_message(sid, wid, "Nova", "r", Some(nova_id), Some(m)).unwrap();
+        svc.complete_assistant_message(sid, wid, r, "on it").unwrap();
+        let s = svc.load(sid).unwrap().unwrap();
+        assert!(open_cascade(&s).is_none(), "answered");
     }
 
     /// Regression (an untagged "Hello"): the primary's greeting listed the
@@ -6794,6 +6842,21 @@ mod tests {
             let m = s.messages.iter().find(|m| m.id == mid).unwrap();
             assert!(!m.is_streaming, "ghost cleared in every session");
         }
+    }
+
+    #[test]
+    fn clear_stale_streaming_in_leaves_other_chats_alone() {
+        // A chat's reset sweeps that chat only: a live turn in another chat
+        // keeps streaming.
+        let (mut svc, _) = service();
+        let a = svc.create_chat("A", Uuid::nil(), "anthropic").unwrap();
+        let b = svc.create_chat("B", Uuid::nil(), "anthropic").unwrap();
+        let ga = svc.begin_assistant_message(a.id, a.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        let gb = svc.begin_assistant_message(b.id, b.workspace_id, "Ligus", "anthropic", None, None).unwrap();
+        assert_eq!(svc.clear_stale_streaming_in(a.id).unwrap(), 1);
+        let streaming = |svc: &ChatService, sid: Uuid, mid: Uuid| svc.load(sid).unwrap().unwrap().messages.iter().any(|m| m.id == mid && m.is_streaming);
+        assert!(!streaming(&svc, a.id, ga), "the reset chat's ghost is swept");
+        assert!(streaming(&svc, b.id, gb), "another chat's live turn keeps streaming");
     }
 
     #[test]

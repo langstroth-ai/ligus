@@ -49,3 +49,58 @@ export function handleTerminal(
   const nextStreams = retireStream(streams, messageId);
   return { streams: nextStreams, retired: nextRetired, duplicate: false, cleared: nextStreams.size === 0 };
 }
+
+/** A transcript message, as far as `turnSince` reads it. */
+export interface TurnMessage {
+  id: string;
+  role: string;
+  author?: string;
+  body: string;
+  isStreaming: boolean;
+  /** The message a reply answers (absent from older hosts' DTOs). */
+  replyToId?: string | null;
+}
+
+/** The turn this composer started: what was sent, by whom, and the
+ *  transcript's message ids just before. */
+export interface SentTurn {
+  body: string;
+  author?: string;
+  before: ReadonlySet<string>;
+}
+
+export interface TurnProgress {
+  /** The sent message, once it has landed in the transcript. */
+  echoId: string | null;
+  /** A reply to it is still streaming. */
+  streaming: boolean;
+  /** A reply to it has finished (or a note ended it). */
+  replyDelivered: boolean;
+  /** Who is answering it, while a reply streams. */
+  responder: string | null;
+}
+
+const NONE: TurnProgress = { echoId: null, streaming: false, replyDelivered: false, responder: null };
+
+/// Where the turn started by `sent` stands. Only messages that weren't in the
+/// transcript before the send count, and a reply counts only when it answers
+/// the sent message (`replyToId`): an older reply left streaming (drawn last),
+/// a teammate's turn, or another agent finishing says nothing about this one.
+/// Without `replyToId` (an older DTO) any new reply counts, as before.
+export function turnSince(messages: readonly TurnMessage[], sent: SentTurn | null): TurnProgress {
+  if (!sent) return NONE;
+  const fresh = messages.filter((m) => !sent.before.has(m.id));
+  const body = sent.body.trim();
+  const echo = fresh.find((m) => m.role === "user" && m.body.trim() === body && (sent.author == null || m.author == null || m.author === sent.author));
+  const linked = fresh.some((m) => m.replyToId !== undefined);
+  const replies = fresh.filter((m) =>
+    m.role !== "user" && (linked ? echo != null && m.replyToId === echo.id : m.role === "assistant" || m.role === "agent"),
+  );
+  const live = replies.find((m) => m.isStreaming);
+  return {
+    echoId: echo?.id ?? null,
+    streaming: live != null,
+    replyDelivered: replies.some((m) => !m.isStreaming),
+    responder: live?.author ?? null,
+  };
+}

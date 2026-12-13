@@ -1066,15 +1066,35 @@ pub async fn stream_reply(
     if stop == "cancelled" {
         return Err(AcpFailure::Turn(ProviderError::Subprocess(format!("{label}: the turn was cancelled"))));
     }
-    if stop == "refusal" && h.assembled.trim().is_empty() {
-        return Err(AcpFailure::Turn(ProviderError::Subprocess(format!("{label} refused the request"))));
+    if let Some(why) = h.assembled.trim().is_empty().then(|| empty_stop_reason(&stop)).flatten() {
+        return Err(AcpFailure::Turn(ProviderError::Subprocess(format!("{label} {why}"))));
     }
     drop(guard);
     Ok(h.assembled)
 }
 
+/// Why a turn that wrote no text ended, from its ACP stop reason (`None`:
+/// it ended normally, so the empty reply is the model's own).
+fn empty_stop_reason(stop: &str) -> Option<&'static str> {
+    match stop {
+        "refusal" => Some("refused the request"),
+        "max_tokens" => Some("stopped at the token limit before writing an answer"),
+        "max_turn_requests" => Some("used all its model requests for the turn without a final answer"),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// A turn that ends with no text says why when the stop reason knows.
+    #[test]
+    fn an_empty_turn_names_its_stop_reason() {
+        assert_eq!(super::empty_stop_reason("max_tokens"), Some("stopped at the token limit before writing an answer"));
+        assert!(super::empty_stop_reason("max_turn_requests").unwrap().contains("without a final answer"));
+        assert_eq!(super::empty_stop_reason("refusal"), Some("refused the request"));
+        assert_eq!(super::empty_stop_reason("end_turn"), None);
+    }
+
     /// A grant card's detail is the call's own content, not its title; a
     /// path outside the worktree or open egress needs a passkey; a call
     /// too large to show offers no Allow; a sub-agent's call says so.

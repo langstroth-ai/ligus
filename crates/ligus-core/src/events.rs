@@ -1006,13 +1006,18 @@ impl ChatSession {
                     // A re-append keeps the first append's time and signer.
                     message.appended_at = self.messages[idx].appended_at;
                     message.appended_by = self.messages[idx].appended_by;
+                    message.last_chunk_at = self.messages[idx].last_chunk_at;
                     self.messages[idx] = message;
                 } else {
                     self.messages.push(message);
                 }
             }
             SessionEvent::MessageChunkReceived { message_id, chunk } => {
-                if let Some(idx) = self.message_index(*message_id) {
+                // A completed reply stays completed: a chunk folded after its
+                // completion (a late flush, a sweep that canceled it) changes
+                // nothing, so the result is the same whichever of the two
+                // sorts first (the completion's body wins either way).
+                if let Some(idx) = self.message_index(*message_id).filter(|&i| self.messages[i].outcome.is_none()) {
                     self.messages[idx].body.push_str(chunk);
                     self.messages[idx].is_streaming = true;
                 }
@@ -2618,6 +2623,14 @@ fn fold_pass(
                     // signed by its own device (workspace model v3, 5.1, H11).
                     crate::workspace_host::fold_signers(&mut session.authz.host_signers, payload, env.signer_device_id);
                 }
+                // A chunk's signed time (`ChatMessage::last_event_at`): the
+                // latest, whatever order the chunks fold in.
+                if let SessionEvent::MessageChunkReceived { message_id, .. } = payload {
+                    if let Some(idx) = session.message_index(*message_id).filter(|_| env.raw.as_ref().is_none_or(|r| r.timestamp().is_some())) {
+                        let m = &mut session.messages[idx];
+                        m.last_chunk_at = Some(m.last_chunk_at.map_or(env.timestamp, |t| t.max(env.timestamp)));
+                    }
+                }
                 // The first append's signed time (`ChatMessage::appended_at`)
                 // and signer (`ChatMessage::appended_by`).
                 if let SessionEvent::MessageAppended { message } = payload {
@@ -3058,6 +3071,57 @@ mod tests {
         let s = project(&envs).unwrap();
         assert_eq!(s.messages[0].body, "Hello");
         assert!(!s.messages[0].is_streaming);
+    }
+
+    /// A chunk and a completion of the same reply fold to the same result in
+    /// either order: completed, with the completion's body. A chunk folded
+    /// after a completion (a sweep canceled the reply) never brings it back
+    /// as streaming.
+    #[test]
+    fn a_chunk_after_a_completion_never_streams_again() {
+        let base = base_session();
+        let (sid, wid) = (base.id, base.workspace_id);
+        let mut placeholder = ChatMessage::new(MessageRole::Assistant, "Ligus", "");
+        placeholder.is_streaming = true;
+        let mid = placeholder.id;
+        let chunk = SessionEvent::MessageChunkReceived { message_id: mid, chunk: " late".into() };
+        let done = SessionEvent::MessageCompleted { message_id: mid, body: "Hello".into(), outcome: outcome(crate::outcome::ReplyStatus::Canceled) };
+        for (first, second) in [(chunk.clone(), done.clone()), (done, chunk)] {
+            let envs = vec![
+                snapshot_env(base.clone(), 1),
+                SessionEventEnvelope::new(sid, wid, 2, SessionEvent::MessageAppended { message: placeholder.clone() }),
+                SessionEventEnvelope::new(sid, wid, 3, first),
+                SessionEventEnvelope::new(sid, wid, 4, second),
+            ];
+            let s = project(&envs).unwrap();
+            let m = &s.messages[0];
+            assert!(!m.is_streaming, "{m:?}");
+            assert_eq!(m.body, "Hello");
+            assert_eq!(m.outcome.as_ref().map(|o| o.status), Some(crate::outcome::ReplyStatus::Canceled));
+        }
+    }
+
+    /// A streamed reply's last event is its latest chunk's signed time,
+    /// whatever order the chunks fold in; before any chunk, its append.
+    #[test]
+    fn a_streaming_reply_knows_when_it_last_heard_from_its_writer() {
+        let base = base_session();
+        let (sid, wid) = (base.id, base.workspace_id);
+        let mut placeholder = ChatMessage::new(MessageRole::Assistant, "Ligus", "");
+        placeholder.is_streaming = true;
+        let mid = placeholder.id;
+        let at = |secs, seq, ev| {
+            let mut e = SessionEventEnvelope::new(sid, wid, seq, ev);
+            e.timestamp = Timestamp::from_unix_seconds(secs);
+            e
+        };
+        let chunk = |s: &str| SessionEvent::MessageChunkReceived { message_id: mid, chunk: s.into() };
+        let appended = at(1_800_000_000, 2, SessionEvent::MessageAppended { message: placeholder });
+        let s = project(&[snapshot_env(base.clone(), 1), appended.clone()]).unwrap();
+        assert_eq!(s.messages[0].last_event_at(), Timestamp::from_unix_seconds(1_800_000_000));
+        let envs = vec![snapshot_env(base, 1), appended, at(1_800_000_090, 3, chunk("a")), at(1_800_000_060, 4, chunk("b"))];
+        let s = project(&envs).unwrap();
+        assert_eq!(s.messages[0].last_event_at(), Timestamp::from_unix_seconds(1_800_000_090));
     }
 
     fn owner_and_viewer_base() -> ChatSession {

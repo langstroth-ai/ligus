@@ -91,4 +91,15 @@ threadOf: string | null,
 /**
  * On a coordinator's message that fanned out: its workers.
  */
-fanOut: FanOutDto | null, };
+fanOut: FanOutDto | null, 
+/**
+ * The id of the message a reply answers (its `reply_to_message_id`),
+ * so the UI can tie a send to its own reply. None on other messages.
+ */
+replyToId: string | null, 
+/**
+ * A streamed reply whose writer went silent past the whole-turn limit
+ * (its turn died on another device): shown not streaming, with a
+ * `canceled` outcome. The log still has it streaming.
+ */
+interrupted: boolean, };
