@@ -6,7 +6,7 @@ import { TurnRouteRow, ReplyOutcomeLine } from "./TurnRouteRow";
 import * as ipc from "@/lib/ipc";
 import type { TurnRouteDto } from "@/bindings/TurnRouteDto";
 
-vi.mock("@/lib/ipc", () => ({ runTurnHere: vi.fn(async () => {}) }));
+vi.mock("@/lib/ipc", () => ({ runTurnHere: vi.fn(async () => "ran") }));
 
 function wrap(ui: React.ReactNode) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -24,7 +24,10 @@ const queued: TurnRouteDto = {
 };
 
 describe("TurnRouteRow", () => {
-  beforeEach(() => vi.mocked(ipc.runTurnHere).mockClear());
+  beforeEach(() => {
+    vi.mocked(ipc.runTurnHere).mockReset();
+    vi.mocked(ipc.runTurnHere).mockResolvedValue("ran");
+  });
 
   it("is one quiet line with Run here this time as the only visible action", async () => {
     wrap(<TurnRouteRow sessionId="s" messageId="m" route={queued} />);
@@ -32,7 +35,7 @@ describe("TurnRouteRow", () => {
     expect(row.textContent).toContain("which is offline");
     expect(screen.getAllByRole("button")).toHaveLength(1);
     await userEvent.click(screen.getByRole("button", { name: "Run here this time" }));
-    expect(ipc.runTurnHere).toHaveBeenCalledWith("s", "m", false);
+    expect(ipc.runTurnHere).toHaveBeenCalledWith("s", "m", false, false);
   });
 
   it("offers nothing to run when this device may not", () => {
@@ -53,7 +56,39 @@ describe("TurnRouteRow", () => {
     expect(screen.queryByText("Use Claude Code instead")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Turn actions" }));
     await userEvent.click(await screen.findByText("Use Claude Code instead"));
-    await waitFor(() => expect(ipc.runTurnHere).toHaveBeenCalledWith("s", "m", true));
+    await waitFor(() => expect(ipc.runTurnHere).toHaveBeenCalledWith("s", "m", true, false));
+  });
+
+  it("asks Run anyway when the claim couldn't be confirmed, and runs only on that second word", async () => {
+    vi.mocked(ipc.runTurnHere).mockResolvedValueOnce("unconfirmed");
+    wrap(<TurnRouteRow sessionId="s" messageId="m" route={queued} />);
+    await userEvent.click(screen.getByRole("button", { name: "Run here this time" }));
+    expect(await screen.findByText("Couldn’t confirm the host isn’t already running this.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run here this time" })).toBeNull();
+    expect(ipc.runTurnHere).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole("button", { name: "Run anyway" }));
+    await waitFor(() => expect(ipc.runTurnHere).toHaveBeenLastCalledWith("s", "m", false, true));
+    expect(ipc.runTurnHere).toHaveBeenCalledTimes(2);
+  });
+
+  it("offers Run anyway on the backend's unconfirmed row", async () => {
+    const unconfirmed: TurnRouteDto = { ...queued, state: "unconfirmed", reason: "unconfirmed", text: "Couldn't confirm the host isn't already running this." };
+    wrap(<TurnRouteRow sessionId="s" messageId="m" route={unconfirmed} />);
+    await userEvent.click(screen.getByRole("button", { name: "Run anyway" }));
+    expect(ipc.runTurnHere).toHaveBeenCalledWith("s", "m", false, true);
+  });
+
+  it("disables the menu's Use Claude Code instead while a run waits", async () => {
+    let finish: (v: "ran") => void = () => {};
+    vi.mocked(ipc.runTurnHere).mockImplementationOnce(() => new Promise((r) => (finish = r)));
+    wrap(<TurnRouteRow sessionId="s" messageId="m" route={{ ...queued, useClaudeCode: true }} />);
+    await userEvent.click(screen.getByRole("button", { name: "Run here this time" }));
+    await userEvent.click(screen.getByRole("button", { name: "Turn actions" }));
+    const item = (await screen.findByText("Use Claude Code instead")).closest("[role=menuitem]") as HTMLElement;
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    await userEvent.click(item);
+    expect(ipc.runTurnHere).toHaveBeenCalledTimes(1);
+    finish("ran");
   });
 });
 

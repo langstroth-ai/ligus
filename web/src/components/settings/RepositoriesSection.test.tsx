@@ -279,7 +279,7 @@ describe("PinnedHostWarning", () => {
     await userEvent.click(screen.getByText("Clone there"));
     expect(screen.getByText(/from the Ligus phone app connected to it/)).toBeTruthy();
     await userEvent.click(screen.getByText("Run here this time"));
-    expect(onRunHere).toHaveBeenCalledWith(true);
+    expect(onRunHere).toHaveBeenCalledWith("a1");
   });
 
   it("says when it runs here, and can undo", async () => {
@@ -287,7 +287,7 @@ describe("PinnedHostWarning", () => {
     const onRunHere = vi.fn();
     wrap(<PinnedHostWarning sessionId="s1" routeHandle="ScoutBee" runHere onRunHere={onRunHere} />);
     await userEvent.click(await screen.findByText("Undo"));
-    expect(onRunHere).toHaveBeenCalledWith(false);
+    expect(onRunHere).toHaveBeenCalledWith(null);
   });
 
   it("can't run here without the repo, the runtime or ownership; silent for other recipients", async () => {

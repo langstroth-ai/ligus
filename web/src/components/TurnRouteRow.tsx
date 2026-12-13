@@ -5,7 +5,7 @@
 // it. Anything else ("Use Claude Code instead" for this one turn) is behind
 // the row's ⋯ menu. Nothing runs anywhere else on its own.
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TurnRouteDto } from "@/bindings/TurnRouteDto";
 import type { ReplyOutcomeDto } from "@/bindings/ReplyOutcomeDto";
@@ -25,26 +25,39 @@ export function TurnRouteRow({
 }) {
   const qc = useQueryClient();
   const [busy, setBusy] = useState(false);
-  const run = async (useClaudeCode: boolean) => {
+  // The claim this device took didn't settle (no relay round trip said the
+  // host hadn't claimed the turn first): nothing ran. Asked here at once;
+  // the backend's "unconfirmed" row asks the same after a refresh.
+  const [unconfirmed, setUnconfirmed] = useState<boolean | null>(null);
+  const asking = route.state === "unconfirmed" || unconfirmed !== null;
+  // One run at a time from this row: "Run here this time" and the menu's
+  // "Use Claude Code instead" are both off while one waits or runs.
+  const busyRef = useRef(false);
+  const run = async (useClaudeCode: boolean, runAnyway = false) => {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
-      await runTurnHere(sessionId, messageId, useClaudeCode);
+      const outcome = await runTurnHere(sessionId, messageId, useClaudeCode, runAnyway);
+      setUnconfirmed(outcome === "unconfirmed" ? useClaudeCode : null);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
+      busyRef.current = false;
       setBusy(false);
       void qc.invalidateQueries({ queryKey: ["chat", sessionId] });
     }
   };
-  const actions: RowAction[] = route.useClaudeCode
-    ? [{ label: "Use Claude Code instead", title: "Runs this one turn on Claude Code on this device", onSelect: () => void run(true) }]
-    : [];
+  const actions: RowAction[] =
+    route.useClaudeCode && !asking
+      ? [{ label: "Use Claude Code instead", title: "Runs this one turn on Claude Code on this device", disabled: busy, onSelect: () => void run(true) }]
+      : [];
   const { rowProps, button, menu } = useRowMenu("Turn actions", actions);
   const dot = route.state === "queued" ? "var(--ligus-ink-soft)" : "var(--ligus-accent-warm, orange)";
   return (
     <div
       role="status"
-      data-route-state={route.state}
+      data-route-state={asking ? "unconfirmed" : route.state}
       data-route-reason={route.reason}
       className="group flex items-center justify-end gap-2 py-0.5 pr-1 text-xs text-ink-soft"
       {...rowProps}
@@ -52,13 +65,29 @@ export function TurnRouteRow({
       <span aria-hidden style={{ color: dot }}>
         ●
       </span>
-      <span className="min-w-0">{route.text}</span>
-      {route.runHere && (
+      {asking ? (
         <>
+          <span className="min-w-0">Couldn&rsquo;t confirm the host isn&rsquo;t already running this.</span>
           <span aria-hidden>·</span>
-          <LinkButton disabled={busy} onClick={() => void run(false)} title="Runs this one turn on this device">
-            Run here this time
+          <LinkButton
+            disabled={busy}
+            onClick={() => void run(unconfirmed ?? false, true)}
+            title="Runs it on this device anyway; if the host runs it too, only one answer is kept"
+          >
+            Run anyway
           </LinkButton>
+        </>
+      ) : (
+        <>
+          <span className="min-w-0">{route.text}</span>
+          {route.runHere && (
+            <>
+              <span aria-hidden>·</span>
+              <LinkButton disabled={busy} onClick={() => void run(false)} title="Runs this one turn on this device">
+                Run here this time
+              </LinkButton>
+            </>
+          )}
         </>
       )}
       {button}

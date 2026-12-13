@@ -1687,6 +1687,11 @@ async fn sync_loop(shared: Arc<Shared>, mut stop: watch::Receiver<bool>) {
                     if stopped > 0 {
                         println!("serve: stopped {stopped} turn(s) on a stop request");
                     }
+                    // A turn here that another device's claim won: its reply is fenced.
+                    let fenced = shared.lock().stop_superseded_turns(&shared.turn_stops);
+                    if !fenced.is_empty() {
+                        println!("serve: stopped {} turn(s) another device answers", fenced.len());
+                    }
                 }
                 if !engine.is_behind() {
                     renew_attachment_blobs(&shared);
