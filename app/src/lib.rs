@@ -10561,6 +10561,44 @@ pub(crate) fn dispatch_here(
     eligible: bool,
     waited: std::time::Duration,
 ) -> Result<ligus_core::dispatch::Step, String> {
+    dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, eligible, waited, false)
+}
+
+/// [`dispatch_here`] for a turn another host may claim at the same time
+/// ("Run here this time" while the agent's host may hold an unsynced
+/// claim): the claim runs only once it has settled over the relay, so the
+/// fold's first claim is the one that runs. Waits for that here (at most
+/// `dispatch::SETTLE_TIMEOUT`). A local-only workspace has nobody to race
+/// and runs at once.
+pub(crate) async fn dispatch_here_settled(
+    state: &AppState,
+    session_id: Uuid,
+    workspace_id: Uuid,
+    trigger_id: Uuid,
+    agent: Option<Uuid>,
+) -> Result<ligus_core::dispatch::Step, String> {
+    let contested = !state.is_local_only_ws(workspace_id);
+    loop {
+        let step = dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, true, std::time::Duration::ZERO, contested)?;
+        let settling = state.service.lock().unwrap().settling(trigger_id, agent);
+        match step {
+            ligus_core::dispatch::Step::Wait(d) if settling => tokio::time::sleep(d).await,
+            other => return Ok(other),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_here_with(
+    state: &AppState,
+    session_id: Uuid,
+    workspace_id: Uuid,
+    trigger_id: Uuid,
+    agent: Option<Uuid>,
+    eligible: bool,
+    waited: std::time::Duration,
+    contested: bool,
+) -> Result<ligus_core::dispatch::Step, String> {
     let has_repo = {
         let svc = state.service.lock().unwrap();
         svc.load_in(workspace_id, session_id).ok().flatten().is_some_and(|s| s.repo.as_ref().and_then(|r| r.repo_id).is_some())
@@ -10584,7 +10622,7 @@ pub(crate) fn dispatch_here(
         _ => ligus_core::dispatch::Coverage::NoRepo,
     };
     let live = |d: Uuid| online.contains(&d);
-    let ctx = ligus_runtime::DispatchCtx { eligible, coverage, waited, holder_live: &live };
+    let ctx = ligus_runtime::DispatchCtx { eligible, coverage, waited, holder_live: &live, contested };
     svc.dispatch_turn(session_id, workspace_id, trigger_id, agent, ctx).map_err(map_err)
 }
 
@@ -10874,6 +10912,7 @@ async fn send_message(
         let local_only = state.is_local_only_ws(workspace_id);
         let links = device_links_of(&state.service.lock().unwrap(), workspace_id);
         let mut binding = crate::dispatch_outcome::binding_for(&state.local_host_id(), &local_actor_id, &links, &responder.owner_actor_id, &responder.host_id);
+        let mut run_here_delegated = false;
         // "Run here this time" (6.1): the person's own message to an agent
         // pinned to a host without the chat's repo runs on this device
         // instead, once. Like an idle-host offer, the claim below decides:
@@ -10887,7 +10926,10 @@ async fn send_message(
                 None => Ok(()),
             });
             match delegated {
-                Ok(()) => binding = HostBinding::ThisDevice,
+                Ok(()) => {
+                    binding = HostBinding::ThisDevice;
+                    run_here_delegated = true;
+                }
                 Err(why) => {
                     let mut svc = state.service.lock().unwrap();
                     let _ = svc.post_system_note(sid, workspace_id, format!("Couldn't run {} here this time: {why}. It stays with its host.", responder.author));
@@ -10936,7 +10978,14 @@ async fn send_message(
         // first, or watches a holder that won the claim so a silent one is
         // handed over.
         if depth == 0 {
-            match dispatch_here(&state, sid, workspace_id, trigger_id, None, true, std::time::Duration::ZERO)? {
+            // Run here this time: the host may hold a claim that hasn't
+            // synced yet, so this claim runs once it has settled.
+            let step = if run_here_delegated {
+                dispatch_here_settled(&state, sid, workspace_id, trigger_id, None).await?
+            } else {
+                dispatch_here(&state, sid, workspace_id, trigger_id, None, true, std::time::Duration::ZERO)?
+            };
+            match step {
                 ligus_core::dispatch::Step::Run => {
                     tracing::info!(target: "dispatch", session = %sid, "send_message: claimed turn");
                 }

@@ -25,12 +25,39 @@ use crate::sync_engine::{SyncEngine, SyncError};
 
 /// One push + pull round: (pushed, pulled).
 pub async fn sync_round(engine: &mut SyncEngine, store: &mut EventStore) -> Result<(usize, usize), SyncError> {
+    // Every row stored by now is pushed in this round (or was before).
+    let mark = store.max_row_id()?;
     let to_push = engine.take_unpushed(store)?;
     let pushed = to_push.len();
     engine.push_envelopes(&to_push).await?;
+    let paused = matches!(engine.attention(), Some(crate::sync_engine::SyncAttention::WritesPaused { .. }));
     // One bounded round of relay pages; `engine.is_behind()` says another is due.
     let pulled = engine.pull_round(store).await?;
+    if !paused {
+        note_settled(engine.room_workspace(), mark);
+    }
     Ok((pushed, pulled))
+}
+
+/// Per room workspace: the store row through which every event of this
+/// process's store was taken by the relay, with a pull completed after
+/// that ([`settled_through`]).
+static SETTLED: Mutex<std::collections::BTreeMap<Uuid, i64>> = Mutex::new(std::collections::BTreeMap::new());
+
+pub(crate) fn note_settled(workspace: Uuid, row: i64) {
+    let mut g = SETTLED.lock().unwrap_or_else(|e| e.into_inner());
+    let e = g.entry(workspace).or_insert(row);
+    *e = (*e).max(row);
+}
+
+/// The store row (`EventStore::max_row_id`) through which this process's
+/// events of `workspace` have settled: the relay acknowledged every one of
+/// them and a pull completed after that, so an earlier competing event the
+/// relay held by then is in the store. `None`: no round has done that yet
+/// (a local-only workspace never has one). A contested turn's claim runs
+/// once it has settled ([`crate::ChatService::dispatch_turn`]).
+pub fn settled_through(workspace: Uuid) -> Option<i64> {
+    SETTLED.lock().unwrap_or_else(|e| e.into_inner()).get(&workspace).copied()
 }
 
 /// What one notifying round did.
@@ -247,6 +274,28 @@ mod tests {
         assert!(rx_b.try_recv().is_err());
         // The plain round is the same push + pull.
         assert_eq!(sync_round(&mut eb, &mut b).await.unwrap(), (0, 0));
+    }
+
+    /// A round that pushed and then pulled says every row stored before it
+    /// has settled; an event stored after it waits for the next round.
+    #[tokio::test]
+    async fn a_round_settles_what_was_stored_before_it() {
+        let base = spawn_relay().await;
+        let room = "room-settled-through";
+        let wid = ligus_core::room_workspace_id(room);
+        let key = ligus_core::derive_workspace_key("settled through");
+        let mut a = EventStore::open_in_memory().unwrap();
+        let sid = seed(&mut a, wid);
+        let mut ea = SyncEngine::new(RelayClient::new(&base), room).with_key(key);
+        assert_eq!(settled_through(wid), None);
+        sync_round(&mut ea, &mut a).await.unwrap();
+        let row = a.max_row_id().unwrap();
+        assert_eq!(settled_through(wid), Some(row));
+        let message = ChatMessage::new(MessageRole::User, "Alex", "again");
+        a.ingest_next(&SessionEventEnvelope::new(sid, wid, 3, SessionEvent::MessageAppended { message })).unwrap();
+        assert!(settled_through(wid) < Some(a.max_row_id().unwrap()));
+        sync_round(&mut ea, &mut a).await.unwrap();
+        assert_eq!(settled_through(wid), Some(a.max_row_id().unwrap()));
     }
 
     /// A forged event another workspace's member stamps under a chat's id,
