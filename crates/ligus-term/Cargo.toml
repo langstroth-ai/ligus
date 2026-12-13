@@ -1,11 +1,12 @@
 [package]
 name = "ligus-term"
-version = "0.7.0"
+version.workspace = true
+# lt is written in the 2024 edition; the rest of the workspace is on 2021.
 edition = "2024"
-rust-version = "1.94"
+rust-version.workspace = true
 description = "lt: a full Ligus client in the terminal (Ligus is short for ligustica)"
-license = "MIT"
-repository = "https://github.com/langstroth-ai/ligus-term"
+license.workspace = true
+repository = "https://github.com/langstroth-ai/ligus"
 readme = "README.md"
 keywords = ["ligus", "tui", "terminal", "e2ee", "agents"]
 categories = ["command-line-utilities"]
@@ -36,10 +37,11 @@ unicode-width = "0.2.2"
 uuid = { version = "1.29.1", features = ["v4"] }
 serde_json = "1.0.154"
 zeroize = "1.9.1"
-# The Ligus crates (Ligus is short for ligustica), pinned to the ligus
-# release v0.8.0 (splitting work between agents).
-ligus-core = { version = "0.8.0", git = "https://github.com/langstroth-ai/ligus", tag = "v0.8.0" }
-ligus-runtime = { version = "0.8.0", git = "https://github.com/langstroth-ai/ligus", tag = "v0.8.0", default-features = false }
+# The Ligus crates (Ligus is short for ligustica), from this workspace.
+# ligus-runtime comes without its default features (no P2P), as the workspace
+# root declares it.
+ligus-core.workspace = true
+ligus-runtime.workspace = true
 
 # poll(2) on stdin for the terminal's background colour (OSC 11).
 [target.'cfg(unix)'.dependencies]
@@ -48,11 +50,6 @@ libc = "0.2.191"
 [dev-dependencies]
 insta = "1.48.0"
 tempfile = "3.27.0"
-# The in-process mock relay two test devices sync through (the same tag as
-# above).
-ligus-runtime = { version = "0.8.0", git = "https://github.com/langstroth-ai/ligus", tag = "v0.8.0", default-features = false, features = ["test-relay"] }
+# The in-process mock relay two test devices sync through.
+ligus-runtime = { workspace = true, features = ["test-relay"] }
 axum = "0.8.9"
-
-[profile.release]
-lto = "thin"
-strip = true

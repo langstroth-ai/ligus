@@ -48,9 +48,9 @@ local setup (`ligus-local`) or a Kubernetes deployment (`ligus-k8s` and the
 
 ![lt --demo: starting a run of the "Implement, review, ship" workflow, its agent stages finishing one by one, then approving its sign-off gate](assets/lt-demo.gif)
 
-> **Status: early (0.5.0).** `lt` runs on the Ligus crates, pinned to the
-> matching release tag of the [ligus](https://github.com/langstroth-ai/ligus)
-> repo (`v0.5.0`). `lt --demo` runs the same UI on an in-memory sample. What isn't wired yet
+> **Status: early.** `lt` lives in the [ligus](https://github.com/langstroth-ai/ligus)
+> repository (`crates/ligus-term`) and builds against the Ligus crates next
+> to it, with the same version. `lt --demo` runs the same UI on an in-memory sample. What isn't wired yet
 > is listed in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#what-is-wired).
 
 **Deliberately not in `lt`:** direct messages, people's online status and
@@ -119,12 +119,12 @@ Rust 1.94 or newer:
 cargo install --locked --git https://github.com/langstroth-ai/ligus-term --tag v0.5.0
 ```
 
-Or from a checkout:
+Or from a checkout of the ligus repository, where `lt` now lives:
 
 ```sh
-git clone https://github.com/langstroth-ai/ligus-term
-cd ligus-term
-cargo install --locked --path .
+git clone https://github.com/langstroth-ai/ligus
+cd ligus
+cargo install --locked --path crates/ligus-term
 ```
 
 The binary is `lt`.
@@ -999,34 +999,9 @@ looks at.
 
 ## Releasing
 
-Releases are cut from GitHub, never from a laptop. A repository admin bumps
-`version` in `Cargo.toml` (and `Cargo.lock`: `cargo update -p ligus-term
---offline`), adds a CHANGELOG entry, pushes to `main`, waits for CI's
-`ci-ok` check to pass on that commit, then runs:
-
-```sh
-gh workflow run cut-release.yml -R langstroth-ai/ligus-term -f version=0.1.1
-```
-
-[`cut-release.yml`](.github/workflows/cut-release.yml) checks the caller is
-an admin, that `ci-ok` passed on the exact commit and that the versions
-match, tags `v<version>`, and calls
-[`release.yml`](.github/workflows/release.yml). That workflow makes a draft
-release, builds `lt` for the four targets (signing and notarizing the macOS
-binaries when the Apple secrets are set), uploads `lt-<target>` and its
-`.sha256`, checks the draft holds all eight files, publishes it as a
-prerelease and writes `Formula/lt.rb` to the Homebrew tap. A failed build
-leaves an unpublished draft: rerun the failed jobs. To promote a release to
-Latest, with notes:
-
-```sh
-gh release edit v0.1.1 -R langstroth-ai/ligus-term --title "lt v0.1.1" \
-  --notes-file notes.md --prerelease=false --latest
-```
-
-To re-cut a tag, delete its release and the tag, then cut again.
-`ruby scripts/test-release-workflow.rb` and `bash scripts/test-tap-push.sh`
-test the pipeline (CI runs both).
+`lt` lives in the ligus repository and takes its version. Moving its
+release (binaries, Homebrew formula) onto the ligus release pipeline is
+described in [RELEASING.md](RELEASING.md).
 
 ## Contributing
 

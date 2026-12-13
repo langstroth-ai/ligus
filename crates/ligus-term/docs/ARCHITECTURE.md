@@ -239,33 +239,26 @@ relay than the workspace's); confirmed, it is committed with
 
 ### Dependency
 
-**Today** `lt` depends on the crates as git dependencies on
-`https://github.com/langstroth-ai/ligus`, pinned to its `v0.1.0` release tag:
+`lt` is a member of the ligus workspace (`crates/ligus-term`) and depends
+on the crates by path, through the workspace dependencies:
 
 ```toml
 [dependencies]
-ligus-core    = { version = "0.1.0", git = "https://github.com/langstroth-ai/ligus", tag = "v0.1.0" }
-ligus-runtime = { version = "0.1.0", git = "https://github.com/langstroth-ai/ligus", tag = "v0.1.0", default-features = false }
+ligus-core.workspace = true
+ligus-runtime.workspace = true
 ```
 
-- **Tags only.** lt depends on a released ligus tag; a newer ligus release
-  moves the pin to its tag. Never depend on a branch.
-  While code-match approval (Ligus 0.4) is unreleased, the pin is an exact
-  commit (`rev = ...`) of the ligus repo's `feat/codematch-protocol`
-  branch, never the branch itself; it moves to the `v0.4.0` tag once that
-  is cut.
+- **Same version.** `lt` takes the workspace version, so an `lt` release
+  is the Ligus release it was built with; there is no pin to move.
 - **Features.** `ligus-runtime` is built without its `p2p` feature (no iroh)
-  for now; the dev-dependency adds `test-relay` for the tests.
-- **`version = "0.1.0"`** sits next to `git` so cargo-deny doesn't count
-  the git dependencies as wildcards; `deny.toml` allows the git source.
-- **Toolchain.** The crates are edition 2021 with `rust-version = 1.94`,
-  which is why `lt` declares 1.94 too. Mixing editions across crates is
-  fine.
-- **Lockfile.** `lt`'s own `Cargo.lock` resolves the crates' transitive
-  dependencies independently of the ligus repo's lock; it was seeded from
-  that lock so they resolve to the versions the ligus repo tests with. Run
-  the 7-day age check (`scripts/check-dep-age.py`) and the test suite after
-  every bump.
+  for now, as the workspace root declares it; the dev-dependency adds
+  `test-relay` for the tests.
+- **Toolchain.** The other crates are edition 2021 with
+  `rust-version = 1.94`; `lt` takes the workspace's `rust-version` and
+  stays on edition 2024. Mixing editions across crates is fine.
+- **Lockfile and policy.** The workspace's `Cargo.lock` and `deny.toml`
+  cover `lt` too. Run the 7-day age check (`scripts/check-dep-age.py`) and
+  the test suite after every bump.
 - **The fake stays.** It becomes `lt --demo` and the test backend. The real
   backend is the default.
 
@@ -286,7 +279,7 @@ At startup (`RealBackend::open(data_dir)`), mirroring the CLI's
 
 ### Method mapping
 
-Paths are inside the crate named in each row, at the ligus `v0.1.0` tag.
+Paths are inside the crate named in each row.
 `ChatService` is `runtime/src/chat_service.rs`.
 
 | `Backend` method | Crate API | Notes |

@@ -4,11 +4,11 @@
 # its brand tokens; lt keeps the table, the JSON it came from and the theme
 # file schema, and tests/contrast.rs checks the table against the JSON.
 #
-#   scripts/sync-theme-tokens.sh [--check] [LIGUS_CHECKOUT]   (default ../ligus)
+#   scripts/sync-theme-tokens.sh [--check] [LIGUS_CHECKOUT]   (default: the ligus repository this crate is in)
 set -euo pipefail
 check=0
 if [[ "${1:-}" == "--check" ]]; then check=1; shift; fi
-ligus="${1:-$(dirname "$0")/../../ligus}"
+ligus="${1:-$(dirname "$0")/../../..}"
 here="$(cd "$(dirname "$0")/.." && pwd)"
 [[ -f "$ligus/assets/branding/ligus-brand-tokens.json" ]] || { echo "no ligus checkout at $ligus" >&2; exit 3; }
 # The ligus generator's own check: its generated files match its JSON.

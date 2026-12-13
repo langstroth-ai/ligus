@@ -6,6 +6,12 @@ ligustica). Versions follow [semver](https://semver.org); releases are on
 
 ## Unreleased
 
+### Changed
+
+- **`lt` lives in the ligus repository** (`crates/ligus-term`) and builds
+  against the Ligus crates next to it, so it has the Ligus version and is
+  always on the current crates, with no pin to move.
+
 ### Added
 
 - **Agents can split work (fan-out).** On the Ligus crates after 0.7.0, an

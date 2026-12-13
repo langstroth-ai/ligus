@@ -5,29 +5,31 @@ How an agent (or a person) builds, tests and runs `lt`. Read
 
 ## Build
 
+`lt` is the `ligus-term` crate of the ligus workspace (`crates/ligus-term`).
+From the repository root:
+
 ```sh
-export CARGO_TARGET_DIR="$PWD/target"   # keep build output in the repo (gitignored)
-cargo build --locked
+cargo build --locked -p ligus-term
 ```
 
-The Ligus crates are git dependencies on `langstroth-ai/ligus`, pinned to
-a release tag (`tag = ...` in `Cargo.toml`), or between releases to an
-exact commit (`rev = ...`; today the passkey hand-off's, until Ligus 0.5 is
-tagged). Cargo fetches them, so no sibling checkout is needed.
+It depends on `ligus-core` and `ligus-runtime` by path, through the
+workspace, so it always builds against the crates next to it and shares the
+workspace's `Cargo.lock`, version and `deny.toml`.
 
 Rust 1.94 or newer, edition 2024. The binary is `target/debug/lt`.
 
 ## Test
 
-Run all of these before committing. CI runs the same on Linux and macOS
-(`.github/workflows/ci.yml`):
+Run all of these before committing, from the repository root. The
+workspace CI (`.github/workflows/ci.yml`) runs the tests on Linux and macOS
+as part of the whole workspace:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets --locked -- -D warnings
-cargo test --locked
-cargo deny check            # licenses, advisories, sources (if installed)
-scripts/check-no-test-relay.sh  # test-only crate features stay out of lt
+cargo fmt -p ligus-term --check
+cargo clippy -p ligus-term --all-targets --locked -- -D warnings
+cargo test --locked -p ligus-term
+cargo deny check                      # licenses, advisories, sources (if installed)
+scripts/check-no-test-presence.sh     # test-only crate features stay out of lt
 ```
 
 What the tests cover:
@@ -136,11 +138,11 @@ colourless silhouette in mono, and never appears in plain mode.
 `src/help_links.rs` holds the docs page and section behind every `?`
 explanation ("Learn more", opened with ctrl-o). It is generated from the
 map in the ligus repo (`web/src/lib/helpLinks.json`, which the desktop uses
-too); never edit it by hand. After the map changes, from a ligus checkout:
+too); never edit it by hand. After the map changes, from the repository root:
 
 ```sh
-python3 docs-site/tools/help_links.py rust ../ligus-term/src/help_links.rs
-python3 docs-site/tools/help_links.py rust ../ligus-term/src/help_links.rs --check   # in sync?
+python3 docs-site/tools/help_links.py rust crates/ligus-term/src/help_links.rs
+python3 docs-site/tools/help_links.py rust crates/ligus-term/src/help_links.rs --check   # in sync?
 ```
 
 A new `?` here uses a help id from that map; add the id there first (ligus
@@ -149,15 +151,15 @@ CI checks every mapped anchor exists in the built docs).
 ## Dependencies
 
 Direct dependencies are pinned to releases that were at least 7 days old
-when chosen, and so is everything in `Cargo.lock`. After adding or updating
-a dependency, check:
+when chosen. After adding or updating a dependency, check:
 
 ```sh
-python3 scripts/check-dep-age.py 7    # lists anything newer than 7 days
+python3 crates/ligus-term/scripts/check-dep-age.py 7    # lists anything newer than 7 days
 cargo update -p NAME@NEW --precise OLD
 ```
 
 ## Commits
 
-Small, logical commits. Don't push; the GitHub repo
-(`langstroth-ai/ligus-term`) is created at release.
+Small, logical commits, through pull requests to the ligus repository.
+Releasing `lt` from this repository is described in
+[RELEASING.md](RELEASING.md).
