@@ -5,7 +5,7 @@ import { deriveParticipants, participantGroups, participantStateLabel, participa
 import { Avatar } from "@/components/Avatar";
 import { ChatRepoChip } from "@/components/ChatRepoChip";
 import { IconBranch, IconChevronDown, IconChevronRight, IconDiffFile, IconGauge, IconX } from "@/lib/icons";
-import { transcriptTurn } from "@/lib/nav";
+import { transcriptTurn, turnScrollBehavior } from "@/lib/nav";
 
 /// A quiet column beside the chat: where its work lives (branch, changes,
 /// context), what waits on you in it, and who is in it. Every number is one
@@ -69,7 +69,8 @@ export function ChatContextCard({
       const turnId = waiting.find((a) => a.askId === askId)?.turnId;
       if (turnId) transcriptTurn(turnId);
     }
-    document.querySelector(sel)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const card = document.querySelector(sel);
+    card?.scrollIntoView({ behavior: turnScrollBehavior(card), block: "center" });
   };
   const summary = participantsSummary(people);
   const groups = participantGroups(people);

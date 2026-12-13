@@ -1,8 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { enablePerfProbe, probeGet, probeSum, resetPerfProbe } from "@/lib/perfProbe";
-import { flashMessage } from "@/lib/nav";
+import { flashMessage, nextTranscriptTurnBy } from "@/lib/nav";
+import { revealHandoffReply } from "@/components/work/HandoffLine";
+import type { HandoffCard } from "@/lib/flow";
 
 // The transcript of a long chat: windowed rendering, and what a streamed
 // token re-renders.
@@ -44,12 +46,12 @@ import { ChatView } from "./ChatView";
 
 const runtimes = [{ id: "r1", label: "gateway", provider: "gateway", model: "m", location: "local" }];
 
-function mount() {
+function mount(sessionId = "c1") {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={qc}>
       {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
-      <ChatView sessionId="c1" runtimes={runtimes as any} currentRuntimeId="r1" />
+      <ChatView sessionId={sessionId} runtimes={runtimes as any} currentRuntimeId="r1" />
     </QueryClientProvider>,
   );
   return { qc, ...view };
@@ -111,6 +113,112 @@ describe("a long transcript", () => {
   });
 });
 
+describe("jumping in a long transcript", () => {
+  // jsdom has no layout: give every turn 100px and the chat's scroller a 600px
+  // view over the list, so measuring, following the end and anchoring run.
+  const ROW = 100;
+  const restore: (() => void)[] = [];
+  const scroller = (el: Element) => el.classList.contains("chat-scroll");
+  beforeEach(() => {
+    for (const key of ["clientHeight", "scrollHeight"] as const) {
+      const prev = Object.getOwnPropertyDescriptor(Element.prototype, key)!;
+      Object.defineProperty(HTMLElement.prototype, key, {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (!scroller(this)) return prev.get!.call(this);
+          if (key === "clientHeight") return 600;
+          return parseFloat(this.querySelector<HTMLElement>(".vlist")?.style.height ?? "") || 0;
+        },
+      });
+      restore.push(() => delete (HTMLElement.prototype as unknown as Record<string, unknown>)[key]);
+    }
+    const rect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function (this: Element) {
+      const box = (top: number, height: number) => ({ top, left: 0, right: 0, bottom: top + height, width: 0, height, x: 0, y: top, toJSON() {} }) as DOMRect;
+      if (this.hasAttribute("data-vrow")) return box(0, ROW);
+      if (this.classList.contains("vlist")) return box(-(this.closest(".chat-scroll")?.scrollTop ?? 0), 0);
+      return rect.call(this);
+    };
+    restore.push(() => {
+      Element.prototype.getBoundingClientRect = rect;
+    });
+    window.matchMedia = ((q: string) => ({ matches: false, media: q })) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    while (restore.length) restore.pop()!();
+  });
+
+  async function frames(n: number) {
+    for (let i = 0; i < n; i++) await act(async () => new Promise<void>((r) => requestAnimationFrame(() => r())));
+  }
+
+  it("lands on a turn outside the window while following the end, and stays there", async () => {
+    state.messages = longChat(2000);
+    // A chat of its own: another test's saved reading position doesn't apply.
+    const { container } = mount("jump-pinned");
+    await waitFor(() => expect(container.querySelectorAll(".tt[data-message-id]").length).toBeGreaterThan(0));
+    const el = container.querySelector<HTMLElement>(".chat-scroll")!;
+    await frames(4);
+    // Following the end.
+    expect(el.scrollTop + 600).toBeGreaterThanOrEqual(el.scrollHeight);
+    const spy = vi.mocked(Element.prototype.scrollIntoView);
+    spy.mockClear();
+    act(() => flashMessage("m1500", 0));
+    await frames(4);
+    const row = container.querySelector('.tt[data-message-id="m1500"]')!.closest<HTMLElement>("[data-vrow]")!;
+    const top = parseFloat(row.style.top);
+    // In view, not pulled back to the end by the rows the jump measured.
+    expect(top).toBeGreaterThanOrEqual(el.scrollTop);
+    expect(top + ROW).toBeLessThanOrEqual(el.scrollTop + 600);
+    // The jump already centred it: the flash's scroll is instant, not a smooth
+    // scroll that the rows' corrections would cut short.
+    expect(spy).toHaveBeenCalledWith({ block: "center", behavior: "auto" });
+  });
+
+  it("comes back to where the reader was when the chat is opened again", async () => {
+    state.messages = longChat(2000);
+    const first = mount("restore");
+    await waitFor(() => expect(first.container.querySelectorAll(".tt[data-message-id]").length).toBeGreaterThan(0));
+    await frames(4);
+    const el = first.container.querySelector<HTMLElement>(".chat-scroll")!;
+    // The scroll event the pin to the end fires in a browser, then the reader
+    // scrolls up to turn 700.
+    act(() => {
+      el.dispatchEvent(new Event("scroll"));
+    });
+    act(() => {
+      el.scrollTop = 700 * ROW;
+      el.dispatchEvent(new Event("scroll"));
+    });
+    await frames(2);
+    expect(first.container.querySelector('.tt[data-message-id="m700"]')).not.toBeNull();
+    first.unmount();
+    const again = mount("restore");
+    await waitFor(() => expect(again.container.querySelectorAll(".tt[data-message-id]").length).toBeGreaterThan(0));
+    await frames(4);
+    const el2 = again.container.querySelector<HTMLElement>(".chat-scroll")!;
+    expect(el2.scrollTop).toBe(700 * ROW);
+    // The scroll event a browser fires for that restore brings the rows there in.
+    act(() => {
+      el2.dispatchEvent(new Event("scroll"));
+    });
+    expect(again.container.querySelector('.tt[data-message-id="m700"]')).not.toBeNull();
+  });
+
+  it("finds a hand-off's reply that is outside the window", async () => {
+    state.messages = longChat(2000);
+    const { container } = mount();
+    await waitFor(() => expect(container.querySelectorAll(".tt[data-message-id]").length).toBeGreaterThan(0));
+    expect(nextTranscriptTurnBy("m1500", "Ligus")).toBe("m1501");
+    const card = { id: "h1", toName: "Ligus", messageId: "m1500", quality: {} } as unknown as HandoffCard;
+    act(() => {
+      expect(revealHandoffReply(card)).toBe(true);
+    });
+    const flashed = container.querySelector(".ligus-flash");
+    expect(flashed?.getAttribute("data-message-id")).toBe("m1501");
+  });
+});
+
 describe("streaming into a chat", () => {
   it("doesn't re-render finished turns as tokens arrive", async () => {
     state.messages = longChat(10);
@@ -140,5 +248,27 @@ describe("streaming into a chat", () => {
     await screen.findByText("abcdef");
     // One render for the burst (plus at most one for its layout), not six.
     expect(probeGet("bubble:live")).toBeLessThanOrEqual(2);
+  });
+
+  it("keeps a reply stopped whose first token hadn't been drawn yet", async () => {
+    state.messages = longChat(4);
+    mount("stop-queued");
+    await screen.findByText("Message number 3");
+    const send = (text: string) =>
+      listeners.get("chat://stream")?.({ payload: { sessionId: "stop-queued", messageId: "live", phase: "delta", text } });
+    const box = document.querySelector<HTMLTextAreaElement>("textarea[data-composer]")!;
+    fireEvent.change(box, { target: { value: "go" } });
+    await act(async () => {
+      fireEvent.keyDown(box, { key: "Enter" });
+    });
+    const stop = await screen.findByRole("button", { name: "Stop generating" });
+    // The first token is queued for the next frame when Stop is clicked.
+    await act(async () => {
+      send("first");
+      fireEvent.click(stop);
+    });
+    await stream({ sessionId: "stop-queued", messageId: "live", phase: "delta", text: "tail" });
+    expect(screen.queryByText(/tail/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/first/)).not.toBeInTheDocument();
   });
 });

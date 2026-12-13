@@ -111,7 +111,7 @@ import { applyStreamDeltas, createDeltaBatcher, retireStream, turnSince, type De
 import { pinToBottom, pinAfterScroll, jumpHint } from "@/lib/autoscroll";
 import { detectSlash } from "@/lib/slash";
 import { parseSetupCommand, setupSlashItems } from "@/lib/setup";
-import { openSetup, registerTranscriptRevealer } from "@/lib/nav";
+import { openSetup, registerTranscriptFinder, registerTranscriptRevealer } from "@/lib/nav";
 import { VirtualList, type VirtualListHandle } from "@/components/kit/VirtualList";
 import { probeCount, probeDuration } from "@/lib/perfProbe";
 import { confirmThen } from "@/lib/confirm";
@@ -543,7 +543,12 @@ export function ChatView({
     });
   }, []);
   useEffect(() => () => cancelPin.current?.(), []);
-  useEffect(() => () => deltaBatcher.current?.clear(), []);
+  useEffect(
+    () => () => {
+      deltaBatcher.current?.clear();
+    },
+    [],
+  );
   // Read by the transcript list after it re-lays out: follow the end, or keep
   // the reader's place.
   const isPinned = useCallback(() => atBottomRef.current, []);
@@ -1058,8 +1063,8 @@ export function ChatView({
     } finally {
       // Retire what was live, so the stopped turn's late delta or terminal
       // can't touch the next turn's state.
-      for (const id of [...streams.keys(), ...activity.keys()]) retiredIdsRef.current.add(id);
-      deltaBatcher.current?.clear();
+      const queued = deltaBatcher.current?.clear() ?? [];
+      for (const id of [...streams.keys(), ...activity.keys(), ...queued]) retiredIdsRef.current.add(id);
       setStreams(new Map());
       setActivity(new Map());
       setSending(false);
@@ -1459,7 +1464,36 @@ export function ChatView({
   useEffect(() => {
     if (transcriptHeights.size > TRANSCRIPT_HEIGHTS_MAX) transcriptHeights.clear();
   }, [sessionId]);
-  useEffect(() => registerTranscriptRevealer((id) => transcriptList.current?.scrollToKey(id) ?? false), []);
+  // The jump leaves the end, so unpin first: otherwise measuring the rows it
+  // brings in would see the view still pinned and snap it back to the end.
+  useEffect(
+    () =>
+      registerTranscriptRevealer((id) => {
+        const list = transcriptList.current;
+        if (!list) return false;
+        const was = atBottomRef.current;
+        atBottomRef.current = false;
+        if (!list.scrollToKey(id)) {
+          atBottomRef.current = was;
+          return false;
+        }
+        cancelPin.current?.();
+        setAtBottom(false);
+        return true;
+      }),
+    [],
+  );
+  const transcriptLatest = useRef(transcript);
+  transcriptLatest.current = transcript;
+  useEffect(
+    () =>
+      registerTranscriptFinder((afterId, author) => {
+        const list = transcriptLatest.current;
+        const from = afterId ? list.findIndex((m) => m.id === afterId) : -1;
+        return list.slice(from + 1).find((m) => m.author === author)?.id ?? null;
+      }),
+    [],
+  );
 
   return (
     <div className={`flex h-full min-w-0 flex-col ${embedded ? "" : "chat-col"}`}>
@@ -1629,9 +1663,9 @@ export function ChatView({
                   onClick={() => {
                     void resetChatDispatch(sessionId)
                       .then(() => {
-                        deltaBatcher.current?.clear();
+                        const queued = deltaBatcher.current?.clear() ?? [];
                         setStreams(new Map());
-                        for (const id of [...streams.keys(), ...activity.keys()]) retiredIdsRef.current.add(id);
+                        for (const id of [...streams.keys(), ...activity.keys(), ...queued]) retiredIdsRef.current.add(id);
                         setActivity(new Map());
                         setSending(false);
                         setOptimisticUser(null);

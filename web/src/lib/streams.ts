@@ -28,7 +28,9 @@ export function applyStreamDeltas(prev: Map<string, string>, batch: Map<string, 
 export interface DeltaBatcher {
   push(messageId: string, text: string): void;
   flush(): void;
-  clear(): void;
+  /// Drop what is queued. Returns the ids it held, so a caller retiring the
+  /// live turns (Stop) can retire one whose first text hadn't landed yet.
+  clear(): string[];
 }
 
 export function createDeltaBatcher(
@@ -66,7 +68,9 @@ export function createDeltaBatcher(
     clear() {
       if (handle !== null) cancelRaf(handle);
       handle = null;
+      const ids = [...pending.keys()];
       pending = new Map();
+      return ids;
     },
   };
 }

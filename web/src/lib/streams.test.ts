@@ -172,7 +172,10 @@ describe("createDeltaBatcher", () => {
     expect(applied).toHaveLength(1);
     expect(f.size()).toBe(0);
     b.push("a", "late");
-    b.clear();
+    b.push("b", "first");
+    // It says which messages it dropped, so a Stop can retire them too.
+    expect(b.clear().sort()).toEqual(["a", "b"]);
+    expect(b.clear()).toEqual([]);
     f.frame();
     b.flush();
     expect(applied).toHaveLength(1);

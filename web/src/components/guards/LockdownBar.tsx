@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clearChatLockdown, getChatLockdown, type LockdownSignalDto } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
 import { IconAlertTriangle } from "@/lib/icons";
-import { transcriptTurn } from "@/lib/nav";
+import { transcriptTurn, turnScrollBehavior } from "@/lib/nav";
 import { Banner, LinkButton } from "@/components/ui";
 
 /// Human wording for a lockdown signal. Exported for tests.
@@ -40,7 +40,7 @@ export function revealLockdownCause(detail: string, messageId?: string): boolean
   const target: HTMLElement | null = card ?? turn;
   if (!target) return false;
   if (card) card.open = true;
-  target.scrollIntoView({ block: "center", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  target.scrollIntoView({ block: "center", behavior: turnScrollBehavior(target) });
   target.classList.remove("ligus-flash");
   void target.offsetWidth;
   target.classList.add("ligus-flash");

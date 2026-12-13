@@ -26,6 +26,8 @@ const SAMPLES: Record<string, string> = {
   tasks: "- [ ] todo\n- [x] done\n\ntext",
   refs: "See [the docs][d].\n\n[d]: https://example.com/docs",
   footnote: "A claim[^1].\n\n[^1]: The source.",
+  quotedRef: "see [x]\n\n> [x]: http://e.com",
+  listRef: "see [y]\n\n- [y]: http://e.com\n\nafter",
   htmlComment: "<!-- a\n\nb -->\n\ntext",
   mention: "Thanks @you, here it is.\n\nAnd again @you.",
   thematic: "above\n\n---\n\nbelow\n\n* * *\n\nend",

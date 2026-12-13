@@ -8,7 +8,8 @@
 // where it is when rows above it are measured or inserted; while `pinned`
 // says the view follows the end, it stays at the end instead. Rows holding the
 // text selection or keyboard focus stay mounted when they scroll away, so a
-// selection can be copied and focus isn't lost.
+// selection can be copied and focus isn't lost; a selection over more than
+// KEEP_SELECTION_MAX rows keeps only the rows its ends are in.
 
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode, Ref, RefObject } from "react";
@@ -32,19 +33,29 @@ export function visibleRange(offsets: number[], scrollTop: number, viewport: num
   return [Math.max(0, lo - overscan), Math.min(n - 1, end + overscan)];
 }
 
+/// A selection spanning more rows than this keeps only the rows at its two ends
+/// mounted (so the selection itself survives), not every row between: Select
+/// All in a 2,000-turn chat must not mount 2,000 turns at once.
+export const KEEP_SELECTION_MAX = 200;
+
 /// The indexes to render: the window, plus rows kept for a selection or focus.
-/// Exported for tests.
+/// A selection longer than KEEP_SELECTION_MAX keeps only `ends`, the rows its
+/// two ends are in (an end outside the list holds no row). Exported for tests.
 export function renderedIndexes(
   window: [number, number],
-  keep: { selection: [number, number] | null; focus: number | null },
+  keep: { selection: { range: [number, number]; ends: number[] } | null; focus: number | null },
   count: number,
 ): number[] {
   const set = new Set<number>();
   for (let i = window[0]; i <= window[1]; i++) set.add(i);
   if (keep.selection) {
-    const lo = Math.max(0, keep.selection[0]);
-    const hi = Math.min(count - 1, keep.selection[1]);
-    for (let i = lo; i <= hi; i++) set.add(i);
+    const lo = Math.max(0, keep.selection.range[0]);
+    const hi = Math.min(count - 1, keep.selection.range[1]);
+    if (hi - lo + 1 > KEEP_SELECTION_MAX) {
+      for (const e of keep.selection.ends) if (e >= 0 && e < count) set.add(e);
+    } else {
+      for (let i = lo; i <= hi; i++) set.add(i);
+    }
   }
   if (keep.focus != null && keep.focus < count) set.add(keep.focus);
   return [...set].sort((a, b) => a - b);
@@ -53,6 +64,9 @@ export function renderedIndexes(
 export interface VirtualListHandle {
   /// Scroll so the row with `key` is in view and rendered (synchronously, so a
   /// caller can find its element right after). False when no row has the key.
+  /// The view stops following the end; a list inside a `scrollParent` must
+  /// have `pinned` return false first, or measuring the rows brought in snaps
+  /// the view back to the end.
   scrollToKey(key: string): boolean;
 }
 
@@ -108,8 +122,10 @@ export function VirtualList<T>({
   const [version, setVersion] = useState(0);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewport, setViewport] = useState(600);
-  const [keepSelection, setKeepSelection] = useState<[number, number] | null>(null);
-  const [keepFocus, setKeepFocus] = useState<number | null>(null);
+  // Kept by key, not index, so rows inserted or removed above don't move what
+  // is kept onto another row. A selection end outside the list is null.
+  const [keepSelection, setKeepSelection] = useState<{ from: string | null; to: string | null } | null>(null);
+  const [keepFocus, setKeepFocus] = useState<string | null>(null);
   const atBottom = useRef(true);
   const windowed = items.length >= windowFrom;
   const windowedRef = useRef(windowed);
@@ -153,30 +169,43 @@ export function VirtualList<T>({
     return list.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
   }, [scroller, scrollParent]);
 
-  const readScroll = useCallback(() => {
-    const el = scroller();
-    if (!el) return;
-    const rel = el.scrollTop - listTop();
-    setScrollTop(rel);
-    if (!scrollParent) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-  }, [scroller, listTop, scrollParent]);
+  const scrollTopRef = useRef(scrollTop);
+  scrollTopRef.current = scrollTop;
+  const viewportRef = useRef(viewport);
+  viewportRef.current = viewport;
+  const readScroll = useCallback(
+    (sync = false) => {
+      const el = scroller();
+      if (!el) return;
+      const rel = el.scrollTop - listTop();
+      // A jump of more than a screen (opening at the end, a jump to a turn)
+      // lands where no rows are rendered yet: render them before the next
+      // paint rather than show a blank frame. A small scroll stays a normal
+      // update, still inside the overscan.
+      if (sync && windowedRef.current && Math.abs(rel - scrollTopRef.current) > viewportRef.current) flushSync(() => setScrollTop(rel));
+      else setScrollTop(rel);
+      if (!scrollParent) atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    },
+    [scroller, listTop, scrollParent],
+  );
+  const onScrollEvent = useCallback(() => readScroll(true), [readScroll]);
 
   useLayoutEffect(() => {
     const el = scroller();
     if (!el) return;
     setViewport(el.clientHeight || 600);
     readScroll();
-    if (scrollParent) el.addEventListener("scroll", readScroll, { passive: true });
+    if (scrollParent) el.addEventListener("scroll", onScrollEvent, { passive: true });
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(() => setViewport(el.clientHeight || 600));
       ro.observe(el);
     }
     return () => {
-      if (scrollParent) el.removeEventListener("scroll", readScroll);
+      if (scrollParent) el.removeEventListener("scroll", onScrollEvent);
       ro?.disconnect();
     };
-  }, [scroller, readScroll, scrollParent]);
+  }, [scroller, readScroll, onScrollEvent, scrollParent]);
 
   // After the layout moves (a row measured, rows inserted): follow the end when
   // pinned, otherwise shift by however much the row at the top of the view
@@ -225,13 +254,17 @@ export function VirtualList<T>({
       if (ends.every((e) => e === "outside-before" || e === "outside-after" || e === null)) {
         // The selection doesn't touch this list unless it spans it.
         const spans = ends.includes("outside-before") && ends.includes("outside-after");
-        setKeepSelection((k) => (spans ? same(k, [0, keysRef.current.length - 1]) : k ? null : k));
+        setKeepSelection((k) => (spans ? same(k, { from: null, to: null }) : k ? null : k));
         return;
       }
-      const idx = ends.map((e) => (e === "outside-before" ? 0 : e === "outside-after" ? keysRef.current.length - 1 : e ?? -1));
-      const lo = Math.min(...idx.filter((i) => i >= 0));
-      const hi = Math.max(...idx);
-      setKeepSelection((k) => same(k, [lo, hi]));
+      // Order the ends; an end that is in the list but in no row counts as
+      // the other end.
+      const pos = ends.map((e) => (e === "outside-before" ? -1 : e === "outside-after" ? Infinity : e));
+      const rows = pos.filter((p): p is number => p != null);
+      const lo = Math.min(...rows);
+      const hi = Math.max(...rows);
+      const keyAt = (p: number) => (p === -1 || p === Infinity ? null : keysRef.current[p] ?? null);
+      setKeepSelection((k) => same(k, { from: keyAt(lo), to: keyAt(hi) }));
     };
     document.addEventListener("selectionchange", onSel);
     return () => document.removeEventListener("selectionchange", onSel);
@@ -247,6 +280,10 @@ export function VirtualList<T>({
         const offs = offsetsRef.current;
         const rowH = offs[i + 1] - offs[i];
         const rel = Math.max(0, offs[i] - Math.max(0, (el.clientHeight - rowH) / 2));
+        // A jump leaves the end: measuring the rows it brings in must not pull
+        // the view back there. (With a scrollParent, `pinned` is the caller's
+        // to clear before it calls this.)
+        atBottom.current = false;
         el.scrollTop = listTop() + rel;
         flushSync(() => setScrollTop(rel));
         return true;
@@ -255,8 +292,20 @@ export function VirtualList<T>({
     [indexOfKey, scroller, listTop],
   );
 
+  let selection: { range: [number, number]; ends: number[] } | null = null;
+  if (keepSelection) {
+    const lo = keepSelection.from == null ? 0 : indexOfKey.get(keepSelection.from);
+    const hi = keepSelection.to == null ? keys.length - 1 : indexOfKey.get(keepSelection.to);
+    const ends = [keepSelection.from, keepSelection.to].flatMap((k) => {
+      const i = k == null ? undefined : indexOfKey.get(k);
+      return i == null ? [] : [i];
+    });
+    if (lo != null && hi != null) selection = { range: [lo, hi], ends };
+    else if (ends.length) selection = { range: [ends[0], ends[0]], ends };
+  }
+  const focusIndex = keepFocus == null ? null : indexOfKey.get(keepFocus) ?? null;
   const indexes = windowed
-    ? renderedIndexes(visibleRange(offsets, scrollTop, viewport, overscan), { selection: keepSelection, focus: keepFocus }, keys.length)
+    ? renderedIndexes(visibleRange(offsets, scrollTop, viewport, overscan), { selection, focus: focusIndex }, keys.length)
     : keys.map((_, i) => i);
 
   const rows: ReactNode[] = indexes.map((i) => {
@@ -275,7 +324,7 @@ export function VirtualList<T>({
       style={windowed ? { height: total, position: "relative" } : { position: "relative" }}
       onFocus={(e) => {
         const row = (e.target as HTMLElement).closest?.("[data-vrow]") as HTMLElement | null;
-        setKeepFocus(row ? Number(row.dataset.index) : null);
+        setKeepFocus(row ? keysRef.current[Number(row.dataset.index)] ?? null : null);
       }}
       onBlur={(e) => {
         const to = e.relatedTarget as Node | null;
@@ -301,15 +350,16 @@ export function VirtualList<T>({
       aria-relevant={role === "log" ? "additions" : undefined}
       className={`overflow-y-auto ${className}`}
       style={{ position: "relative", ...style }}
-      onScroll={readScroll}
+      onScroll={onScrollEvent}
     >
       {list}
     </div>
   );
 }
 
-function same(prev: [number, number] | null, next: [number, number]): [number, number] {
-  return prev && prev[0] === next[0] && prev[1] === next[1] ? prev : next;
+type KeptSelection = { from: string | null; to: string | null };
+function same(prev: KeptSelection | null, next: KeptSelection): KeptSelection {
+  return prev && prev.from === next.from && prev.to === next.to ? prev : next;
 }
 
 /// The row index holding `node` inside `list`, or where `node` lies relative to

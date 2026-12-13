@@ -22,6 +22,32 @@ export function registerTranscriptRevealer(fn: TranscriptRevealer): () => void {
   };
 }
 
+/// The id of the first turn after `afterId` (or from the start) written by
+/// `author`, from the open transcript's whole message list rather than the
+/// rendered window.
+type TranscriptFinder = (afterId: string | undefined, author: string) => string | null;
+const finders = new Set<TranscriptFinder>();
+
+export function registerTranscriptFinder(fn: TranscriptFinder): () => void {
+  finders.add(fn);
+  return () => {
+    finders.delete(fn);
+  };
+}
+
+/// The next turn by `author` after `afterId` in the open transcript, whether
+/// or not it is rendered. Null when no open transcript has one.
+export function nextTranscriptTurnBy(afterId: string | undefined, author: string): string | null {
+  for (const find of finders) {
+    const id = find(afterId, author);
+    if (id) return id;
+  }
+  return null;
+}
+
+// Rows brought into the window by a jump, until the jump scrolls to them.
+const revealed = new WeakSet<Element>();
+
 /// The rendered element of a transcript turn, bringing it into the window
 /// first when the open transcript has it but hasn't rendered it. Null when no
 /// open transcript has the turn.
@@ -30,7 +56,23 @@ export function transcriptTurn(messageId: string): HTMLElement | null {
   const el = document.querySelector<HTMLElement>(sel);
   if (el) return el;
   for (const reveal of revealers) if (reveal(messageId)) break;
-  return document.querySelector<HTMLElement>(sel);
+  const got = document.querySelector<HTMLElement>(sel);
+  if (got) revealed.add(got.closest("[data-vrow]") ?? got);
+  return got;
+}
+
+/// How a jump scrolls `target` (a turn, or something inside its row) into
+/// view: instantly when the turn had to be brought into the window, since
+/// that already centred it and a smooth scroll across rows still being
+/// measured gets cut short by their corrections; instantly with reduced
+/// motion; smoothly otherwise.
+export function turnScrollBehavior(target: Element): ScrollBehavior {
+  const row = target.closest("[data-vrow]") ?? target;
+  if (revealed.has(row)) {
+    revealed.delete(row);
+    return "auto";
+  }
+  return window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 }
 
 /// Scroll a transcript turn into view and flash it, once it has rendered.
@@ -41,8 +83,7 @@ export function flashMessage(messageId: string, tries = 20) {
     if (tries > 0) window.setTimeout(() => flashMessage(messageId, tries - 1), 60);
     return;
   }
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  el.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+  el.scrollIntoView({ block: "center", behavior: turnScrollBehavior(el) });
   el.classList.remove("ligus-flash");
   void el.offsetWidth;
   el.classList.add("ligus-flash");

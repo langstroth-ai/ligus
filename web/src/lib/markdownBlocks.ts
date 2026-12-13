@@ -16,9 +16,12 @@
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const LIST_ITEM = /^\s*(?:[-+*]|\d{1,9}[.)])(?:\s|$)/;
 const BLANK = /^\s*$/;
-// Link reference definitions and footnotes bind across the whole document;
-// these HTML block kinds run until their end tag, across blank lines.
-const UNSPLITTABLE = /^ {0,3}\[[^\]\n]+\]:|\[\^|^ {0,3}<(?:pre|script|style|textarea|!--|\?|![A-Za-z]|!\[CDATA\[)/im;
+// Link reference definitions and footnotes bind across the whole document,
+// including a definition inside a blockquote or list item (`> [x]: url`,
+// `- [x]: url`); these HTML block kinds run until their end tag, across blank
+// lines.
+const UNSPLITTABLE =
+  /^[ \t]*(?:(?:>|[-+*]|\d{1,9}[.)])[ \t]*)*\[[^\]\n]+\]:|\[\^|^ {0,3}<(?:pre|script|style|textarea|!--|\?|![A-Za-z]|!\[CDATA\[)/im;
 
 export function splitMarkdownBlocks(src: string): string[] {
   if (!src) return [];
