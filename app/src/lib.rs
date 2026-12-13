@@ -10488,7 +10488,12 @@ pub(crate) async fn off_main<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&
 /// discarded; the chat is free to accept a new message immediately. No-op if
 /// nothing is generating.
 #[tauri::command]
-fn stop_turn(state: State<AppState>, session_id: String, message_id: Option<String>) -> Result<(), String> {
+async fn stop_turn(ligus_app: tauri::AppHandle, session_id: String, message_id: Option<String>) -> Result<(), String> {
+    // Off the main thread: finding this device's person takes the service lock.
+    crate::off_main(ligus_app, move |ligus_app| stop_turn_sync(tauri::Manager::state::<AppState>(ligus_app), session_id, message_id)).await
+}
+
+pub(crate) fn stop_turn_sync(state: State<AppState>, session_id: String, message_id: Option<String>) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
     let mid = message_id.as_deref().map(Uuid::parse_str).transpose().map_err(map_err)?;
     // Without a message: only the turns this device's person started, never
