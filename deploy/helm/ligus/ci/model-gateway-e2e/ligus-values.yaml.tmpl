@@ -3,6 +3,7 @@ relayUrl: http://langstroth-relay.langstroth-relay-gwe2e.svc.cluster.local:8443
 workspace: {existingSecret: ws-gwe2e}
 serviceAccount: {create: true, name: ligus-serve}
 serve:
+  admission: {existingSecret: ws-gwe2e-serve-admission}
   persistence: {size: 1Gi, accessMode: ReadWriteOnce}
   home: {size: 256Mi}
   resources:

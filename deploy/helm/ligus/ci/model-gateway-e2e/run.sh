@@ -63,7 +63,27 @@ $K create ns langstroth-relay-gwe2e >/dev/null; $K label ns langstroth-relay-gwe
 $HELM install langstroth-relay "$CHART"/charts/langstroth-relay-*.tgz -n langstroth-relay-gwe2e --set image.repository=langstroth-relay \
   --set image.tag="$RELAY_TAG" --set image.pullPolicy=Never --set database.mode=none --set topology=single --set tunnel.mode=open --wait --timeout 4m >/dev/null
 $K create ns ligus-gw-e2e >/dev/null; $K label ns ligus-gw-e2e pod-security.kubernetes.io/enforce=restricted >/dev/null
-$K -n ligus-gw-e2e create secret generic ws-gwe2e --from-literal=room="k8s-test-$(uuidgen | tr A-Z a-z)" --from-literal=key="$(openssl rand -base64 36)" >/dev/null
+ROOM="k8s-test-$(uuidgen | tr A-Z a-z)"
+KEY="$(openssl rand -base64 36)"
+$K -n ligus-gw-e2e create secret generic ws-gwe2e --from-literal=room="$ROOM" --from-literal=key="$KEY" >/dev/null
+# Found the throwaway workspace and issue a single-use box admission for serve
+# (boxes never found a workspace; matches .github/workflows/kind-e2e.yml).
+$K -n langstroth-relay-gwe2e port-forward svc/langstroth-relay 18444:8443 >/dev/null 2>&1 &
+PF=$!
+for _ in $(seq 30); do (exec 3<>/dev/tcp/127.0.0.1/18444) 2>/dev/null && break; sleep 1; done
+FDIR=$(umask 077; mktemp -d)
+founder() {
+  docker run --rm --network host --user "$(id -u):$(id -g)" -v "$FDIR:/work" -e HOME=/work -e LIGUS_DATA_DIR=/work/founder \
+    -e LIGUS_SECRET_BACKEND=file -e LIGUS_RELAY_URL=http://127.0.0.1:18444 \
+    -e LIGUS_WORKSPACE="$ROOM" -e LIGUS_WORKSPACE_KEY="$KEY" "ligus:$TAG" "$@"
+}
+founder new founding >/dev/null
+founder recovery-key create --out /work/recovery-words
+founder admit issue --recovery-words-file /work/recovery-words --ttl 2h --out /work/serve.code
+founder sync
+$K -n ligus-gw-e2e create secret generic ws-gwe2e-serve-admission --from-file=admission="$FDIR/serve.code" >/dev/null
+kill "$PF" 2>/dev/null || true
+rm -rf "$FDIR"
 $K -n ligus-gw-e2e create secret generic llm-gw-ca --from-file=ca.crt="$W/ca.crt" >/dev/null
 $K -n ligus-gw-e2e create secret generic gw-attr --from-literal=key="$(openssl rand -hex 32)" >/dev/null
 $K -n ligus-gw-e2e create secret generic litellm-key --from-literal=key="$LKEY" >/dev/null

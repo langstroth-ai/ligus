@@ -573,6 +573,13 @@ impl ChatService {
         self.refuse_turn(session_id, workspace_id, trigger, agent, note)
     }
 
+    /// Whether `agent`'s turn on `trigger` (`None`: the primary's) was
+    /// refused silently here ([`Self::note_refusal`] rate limited its note):
+    /// nothing else should speak for it in the chat either.
+    pub fn turn_refusal_hushed(&self, trigger: Uuid, agent: Option<Uuid>) -> bool {
+        self.refusals.hushed(trigger, &ligus_core::flow::agent_key(agent)).is_some()
+    }
+
     /// Check `agent_id`'s turn and, when refused, answer it with the note
     /// (rate limited, [`Self::note_refusal`]). `Ok(Ok(use))` = run it (with
     /// who it's counted against); `Ok(Err(note))` = refused.
