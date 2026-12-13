@@ -487,8 +487,28 @@ pub(crate) fn routed_target(
     local_only: bool,
     links: &ligus_core::DeviceLinks,
 ) -> (Option<DispatchTarget>, Option<RouteDecision>) {
-    let base = crate::dispatch_target(body, session, local_only, links);
-    route_target(state, svc, session, trigger_id, body, base)
+    let (targets, decision) = routed_targets(state, svc, session, trigger_id, body, local_only, links);
+    (targets.into_iter().next(), decision)
+}
+
+/// [`routed_target`] for every runtime the message triggers: each agent it
+/// mentions is its own turn ([`crate::dispatch_targets`]). Routing only
+/// ever picks for an un-addressed message, which has one target.
+pub(crate) fn routed_targets(
+    state: &AppState,
+    svc: &ChatService,
+    session: &ChatSession,
+    trigger_id: Uuid,
+    body: &str,
+    local_only: bool,
+    links: &ligus_core::DeviceLinks,
+) -> (Vec<DispatchTarget>, Option<RouteDecision>) {
+    let mut targets = crate::dispatch_targets(body, session, local_only, links);
+    if targets.len() > 1 {
+        return (targets, None);
+    }
+    let (target, decision) = route_target(state, svc, session, trigger_id, body, targets.pop());
+    (target.into_iter().collect(), decision)
 }
 
 /// Record a routing decision for `trigger_id` if the log doesn't have one
