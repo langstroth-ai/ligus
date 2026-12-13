@@ -62,8 +62,10 @@ spec:
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args: ["worker", "--label", {{ $inst.name | quote }}, "--health-listen", "0.0.0.0:8788"]
           securityContext:
-            {{- $sc := $inst.securityContext | default dict }}
-            {{- toYaml (ternary $sc $.Values.securityContext (gt (len $sc) 0)) | nindent 12 }}
+            {{- $podSc := include "ligus.mergeSecurityContext" (dict "defaults" $.Values.podSecurityContext "override" $inst.podSecurityContext) | fromYaml }}
+            {{- $sc := include "ligus.mergeSecurityContext" (dict "defaults" $.Values.securityContext "override" $inst.securityContext) | fromYaml }}
+            {{- include "ligus.requireRestricted" (dict "what" (printf "worker.instances %s" $inst.name) "pod" $podSc "ctr" $sc) }}
+            {{- toYaml $sc | nindent 12 }}
           # Probes only: the NetworkPolicy admits no other pod to this port.
           ports:
             - name: health
