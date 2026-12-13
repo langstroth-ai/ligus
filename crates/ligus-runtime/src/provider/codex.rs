@@ -47,6 +47,17 @@ pub fn confine_args(c: super::claude_code::Confine) -> Vec<String> {
     }
 }
 
+/// Env var overriding how long `codex exec --json` may print nothing before
+/// the turn is declared wedged (seconds).
+pub const CODEX_IDLE_TIMEOUT_ENV: &str = "LIGUS_CODEX_IDLE_TIMEOUT_SECS";
+
+/// Codex's idle budget: 30 minutes by default, far above the shared turn idle
+/// timeout, because `codex exec --json` prints nothing while a long command
+/// (a build, a test suite) runs. Paused time doesn't count.
+fn codex_idle_timeout() -> std::time::Duration {
+    super::env_secs(CODEX_IDLE_TIMEOUT_ENV, 1800)
+}
+
 /// Stream a reply from the Codex CLI. `program` is the binary (default `codex`);
 /// `model` maps to `-m`; `extra_args` are appended before the prompt.
 pub async fn stream_reply(
@@ -111,7 +122,7 @@ pub async fn stream_reply(
     let mut reader = super::bounded::BoundedLines::new(BufReader::new(stdout));
 
     let mut assembled = String::new();
-    let idle = super::turn_idle_timeout();
+    let idle = codex_idle_timeout();
     loop {
         let line = match crate::agent_turn::idle_timeout(idle, reader.next_line()).await {
             Ok(Ok(Some(line))) => line,
@@ -119,7 +130,7 @@ pub async fn stream_reply(
             Ok(Err(e)) => return Err(ProviderError::Subprocess(format!("{program}: {e}"))),
             Err(_) => {
                 return Err(ProviderError::Subprocess(format!(
-                    "{program} produced no output for {}s — it may be waiting on sign-in or a blocked tool. Raise LIGUS_TURN_IDLE_TIMEOUT_SECS for long silent steps.",
+                    "{program} produced no output for {}s — it may be waiting on sign-in or a blocked tool. Raise {CODEX_IDLE_TIMEOUT_ENV} for long silent steps.",
                     idle.as_secs()
                 )));
             }

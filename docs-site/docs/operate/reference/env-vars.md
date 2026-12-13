@@ -64,6 +64,7 @@ first time it is created; after that, Settings is the source of truth.
 | `LIGUS_AGENT_MAX_LINE_BYTES` | `8388608` | desktop and CLI | longest stdout line an agent CLI or ACP adapter may write; a longer one ends the turn |
 | `LIGUS_AGENT_MAX_OUTPUT_BYTES` | `268435456` | desktop and CLI | most stdout one agent turn may produce |
 | `LIGUS_TURN_IDLE_TIMEOUT_SECS` | `300` | desktop and CLI | how long a streaming model may produce nothing before the turn fails |
+| `LIGUS_CODEX_IDLE_TIMEOUT_SECS` | `1800` | desktop and CLI | how long the Codex CLI may print nothing before the turn fails (it is silent while a long command runs; paused time doesn't count) |
 | `LIGUS_TURN_TIMEOUT_SECS` | `3600` | desktop and CLI | total backstop for one turn (the desktop adds 300 s) |
 | `LIGUS_PATCH_LEAVING_CALLS` | `12` | desktop and CLI | tool calls in a row without measurable progress before the agent must check in; `0` turns the rule off |
 | `LIGUS_PREFLIGHT_TEST` | unset | desktop | the test command a proposal-set pre-flight runs. Device-local on purpose: the repository's git config is never read. It runs in the agent sandbox, offline unless `LIGUS_SANDBOX_EGRESS_ALLOW` names hosts or the `package-registries` preset is on |
