@@ -70,6 +70,7 @@ mod link_code_ui;
 mod link_request_ui;
 mod link_more;
 mod revoke_everywhere_ui;
+mod stream_coalesce;
 mod turn_host;
 mod attention;
 mod notices;
@@ -10230,6 +10231,7 @@ async fn run_prepared_turn_inner(
             base: scope.repo.as_ref().map(|r| (r.tip.clone(), r.base_branch.clone())),
         },
         primed,
+        stream: crate::turn_host::stream_for(app, session_id),
     };
     let input = ligus_runtime::turn_engine::TurnInput {
         workspace_id,
