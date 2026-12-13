@@ -13,10 +13,11 @@
 //! common cross-script look-alikes), so a list of people can flag two
 //! different accounts whose names look the same.
 
-/// Whether `c` is removed from a displayed name: bidi embeddings, overrides,
-/// isolates and marks, zero-width and other invisible format characters,
-/// fillers that render as blank, and control characters.
-pub fn is_hidden_name_char(c: char) -> bool {
+/// Whether `c` is an invisible or bidirectional format character (bidi
+/// embeddings/overrides/isolates/marks, zero-width chars, tag characters,
+/// variation selectors, fillers that render blank). Single canonical table
+/// shared across display names, identity links, attachments, and memory.
+pub fn is_invisible_format_char(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'                  // soft hyphen
@@ -35,7 +36,14 @@ pub fn is_hidden_name_char(c: char) -> bool {
         | '\u{FFF9}'..='\u{FFFB}'   // interlinear annotations
         | '\u{1D173}'..='\u{1D17A}' // musical format characters
         | '\u{E0000}'..='\u{E0FFF}' // tags, variation selectors supplement, unassigned format block
-    ) || c.is_control()
+    )
+}
+
+/// Whether `c` is removed from a displayed name: bidi embeddings, overrides,
+/// isolates and marks, zero-width and other invisible format characters,
+/// fillers that render as blank, and control characters.
+pub fn is_hidden_name_char(c: char) -> bool {
+    is_invisible_format_char(c) || c.is_control()
 }
 
 /// The name as it is shown: hidden and control characters removed, runs of

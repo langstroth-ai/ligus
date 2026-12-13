@@ -94,6 +94,8 @@ pub async fn stream_reply(
     let mut child = cmd
         .spawn()
         .map_err(|e| ProviderError::Subprocess(format!("spawn {program}: {e}")))?;
+    // Dropped on Stop or any return: ends what codex started too.
+    let mut group = crate::executor::ProcessGroup::of(&child);
 
     let stdout = child
         .stdout
@@ -124,8 +126,11 @@ pub async fn stream_reply(
         .wait()
         .await
         .map_err(|e| ProviderError::Subprocess(format!("wait: {e}")))?;
+    // The CLI is done: end what it left running, which may hold stderr
+    // open, and wait for the rest of stderr only briefly.
+    group.end();
     let stderr = match stderr_task {
-        Some(task) => task.await.unwrap_or_default(),
+        Some(task) => tokio::time::timeout(crate::executor::GROUP_KILL_GRACE, task).await.ok().and_then(Result::ok).unwrap_or_default(),
         None => String::new(),
     };
     if !status.success() {

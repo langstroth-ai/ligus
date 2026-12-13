@@ -128,7 +128,7 @@ async fn edit_connections<T>(s: &Shared, f: impl FnOnce(&mut Connections) -> Api
     let _forges = ligus_forge::conn::ForgesLock::acquire_async(&s.cfg.data_dir).await.map_err(forge_err)?;
     let out = {
         let _g = s.repos.bindings.lock().unwrap_or_else(|e| e.into_inner());
-        let mut all = Connections::load(&s.cfg.data_dir);
+        let mut all = Connections::load_checked(&s.cfg.data_dir).map_err(forge_err)?;
         let out = f(&mut all)?;
         all.save(&s.cfg.data_dir).map_err(forge_err)?;
         out

@@ -469,6 +469,13 @@ fn text_ok(s: &str, max: usize, newlines: bool) -> bool {
 /// grapheme joiner, Hangul and Mongolian fillers, interlinear annotation
 /// marks and musical formatting characters.
 pub fn is_invisible(c: char) -> bool {
+    ligus_proto::names::is_invisible_format_char(c)
+}
+
+/// The invisible characters a title refused before rules 6. The fold keeps
+/// this table so logs written under older rules fold exactly as they did;
+/// rules 6 adds [`title_refusal`] with the full table.
+fn is_invisible_before_rules6(c: char) -> bool {
     matches!(
         c,
         '\u{00ad}'
@@ -496,8 +503,12 @@ pub fn is_invisible(c: char) -> bool {
 
 /// A character a title refuses: an invisible one (an emoji's own
 /// presentation selector excepted) or a line or paragraph separator.
+fn title_refuses_with(c: char, invisible: fn(char) -> bool) -> bool {
+    (invisible(c) && !matches!(c, '\u{fe0e}' | '\u{fe0f}')) || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 fn title_refuses(c: char) -> bool {
-    (is_invisible(c) && !matches!(c, '\u{fe0e}' | '\u{fe0f}')) || matches!(c, '\u{2028}' | '\u{2029}')
+    title_refuses_with(c, is_invisible)
 }
 
 /// Whether a reader whose egress is `reader` may see content written under
@@ -559,12 +570,23 @@ fn unique(ids: &[Uuid], max: usize) -> bool {
     ids.len() <= max && ids.iter().all(|i| seen.insert(*i))
 }
 
-/// Whether `title`, `body` and `tags` are within bounds.
+/// Whether `title`, `body` and `tags` are within bounds, as a writer checks
+/// them (the full invisible table, what every rules version accepts).
 pub fn content_ok(title: &str, body: &str, tags: &[String]) -> Result<(), &'static str> {
+    content_ok_with(title, body, tags, is_invisible)
+}
+
+/// The fold's check, on every rules version: the title table before rules 6
+/// (rules 6 adds [`title_refusal`] in authz).
+fn fold_content_ok(title: &str, body: &str, tags: &[String]) -> Result<(), &'static str> {
+    content_ok_with(title, body, tags, is_invisible_before_rules6)
+}
+
+fn content_ok_with(title: &str, body: &str, tags: &[String], invisible: fn(char) -> bool) -> Result<(), &'static str> {
     if !text_ok(title, MAX_TITLE_CHARS, false) {
         return Err("a memory title is 1 to 120 characters, on one line");
     }
-    if title.chars().any(title_refuses) {
+    if title.chars().any(|c| title_refuses_with(c, invisible)) {
         return Err("a memory title has no invisible or direction-changing characters");
     }
     if !text_ok(body, MAX_BODY_CHARS, true) {
@@ -622,7 +644,7 @@ pub fn judge_op(m: &MemoryState, op: &MemoryOp, resolves: &[Uuid], author: &str)
     }
     match op {
         MemoryOp::Create { entry_id, title, body, tags } => {
-            content_ok(title, body, tags)?;
+            fold_content_ok(title, body, tags)?;
             if m.entries.contains_key(entry_id) {
                 return Err("that memory entry id is already used");
             }
@@ -641,7 +663,7 @@ pub fn judge_op(m: &MemoryState, op: &MemoryOp, resolves: &[Uuid], author: &str)
             Ok(Outcome::Created)
         }
         MemoryOp::Edit { entry_id, base, title, body, tags } => {
-            content_ok(title, body, tags)?;
+            fold_content_ok(title, body, tags)?;
             judge_change(m, *entry_id, *base, resolves, false)
         }
         MemoryOp::Remove { entry_id, base } => judge_change(m, *entry_id, *base, resolves, true),
@@ -747,6 +769,25 @@ fn evictable(tasks: &[TaskSlot]) -> Option<usize> {
         .map(|(i, _)| i)
 }
 
+/// Rules 6: why a memory record's title is refused under the full
+/// invisible and bidi table ([`is_invisible`]): a write, a proposal, or the
+/// acceptance of a proposal whose title it refuses.
+pub fn title_refusal(flow: &FlowState, record: &FlowRecord) -> Option<&'static str> {
+    fn of(op: &MemoryOp) -> Option<&str> {
+        match op {
+            MemoryOp::Create { title, .. } | MemoryOp::Edit { title, .. } => Some(title.as_str()),
+            MemoryOp::Remove { .. } => None,
+        }
+    }
+    let title = match record {
+        FlowRecord::MemoryWritten(w) => Some(w.title.as_str()),
+        FlowRecord::MemoryProposed(p) => of(&p.op),
+        FlowRecord::MemoryProposalDecided(d) if d.accepted => flow.memory.proposals.get(&d.proposal_id).and_then(|p| of(&p.proposal.op)),
+        _ => None,
+    };
+    title.filter(|t| t.chars().any(title_refuses)).map(|_| "a memory title has no invisible or direction-changing characters")
+}
+
 /// The fold rule for a memory or task-state record (None for any other
 /// record): bounds and semantics that need only the fold so far, the
 /// signer and the author (the stamp's actor id). Role and identity rules
@@ -813,13 +854,13 @@ fn validate_proposal(m: &MemoryState, p: &MemoryProposal, signer: Option<Uuid>) 
             if *entry_id != p.proposal_id {
                 return Err("a proposed new entry's id is the proposal's id");
             }
-            content_ok(title, body, tags)?;
+            fold_content_ok(title, body, tags)?;
             if m.entries.contains_key(entry_id) {
                 return Err("that memory entry id is already used");
             }
         }
         MemoryOp::Edit { entry_id, title, body, tags, .. } => {
-            content_ok(title, body, tags)?;
+            fold_content_ok(title, body, tags)?;
             if !m.entries.get(entry_id).is_some_and(|e| e.live()) {
                 return Err("no such memory entry");
             }
