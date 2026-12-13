@@ -129,6 +129,10 @@ pub struct ChatMessageDto {
     /// On a coordinator's message that fanned out: its workers.
     #[serde(default)]
     pub fan_out: Option<FanOutDto>,
+    /// The id of the message a reply answers (its `reply_to_message_id`),
+    /// so the UI can tie a send to its own reply. None on other messages.
+    #[serde(default)]
+    pub reply_to_id: Option<String>,
 }
 
 /// The workers a coordinator's message started (`ligus_fan_out`).

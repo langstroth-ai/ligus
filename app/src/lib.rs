@@ -2643,6 +2643,7 @@ fn message_dto(m: &ChatMessage, agents: &[WorkspaceAgent], viewer: Viewer) -> Ch
         route: None,
         thread_of: None,
         fan_out: None,
+        reply_to_id: m.reply_to_message_id.map(|r| r.to_string()),
     }
 }
 
