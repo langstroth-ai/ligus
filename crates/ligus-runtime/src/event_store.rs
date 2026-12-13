@@ -2303,10 +2303,11 @@ impl EventStore {
     }
 
     /// A log's events stored at row ids in (`after`, `upto`], each with the
-    /// key epoch it arrived sealed under, in row order.
+    /// key epoch it arrived sealed under (in no particular order: the fold
+    /// orders them).
     fn events_between(&self, workspace_id: Uuid, session_id: Uuid, after: i64, upto: i64) -> Result<Vec<SessionEventEnvelope>> {
         self.query_envelopes_sealed(
-            "SELECT envelope_json, sealed_epoch FROM events WHERE session_id = ?1 AND workspace_id = ?2 AND row_id > ?3 AND row_id <= ?4 ORDER BY row_id",
+            "SELECT envelope_json, sealed_epoch FROM events WHERE session_id = ?1 AND workspace_id = ?2 AND row_id > ?3 AND row_id <= ?4",
             rusqlite::params![session_id.to_string(), workspace_id.to_string(), after, upto],
         )
     }
