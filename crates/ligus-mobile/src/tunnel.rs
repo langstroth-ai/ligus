@@ -1075,7 +1075,7 @@ mod tests {
         NoiseHandshake::build(
             unhex(s(k, "phoneStaticPrivHex")),
             b64(s(k, "hostStaticPub")),
-            s(&t, "hostId"),
+            s(t, "hostId"),
             psk,
             Some(unhex(s(v, "phoneEphemeralPrivHex"))),
         )
