@@ -2093,6 +2093,12 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
                 }
             }
         }
+        // Replies whose completion couldn't be written when their turn
+        // ended (a storage error): completed now.
+        let finished = svc.lock().unwrap_or_else(|e| e.into_inner()).finish_deferred_completions();
+        if finished > 0 {
+            println!("worker: completed {finished} reply(s) whose completion failed earlier");
+        }
         // A transient store/DB error inside a tick must NOT kill the daemon —
         // log it and retry on the next tick (bare `?` here used to abort the loop).
         worker::apply_tick(&ctx, &svc);

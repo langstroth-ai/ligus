@@ -716,8 +716,33 @@ pub struct TurnStopRequest {
     pub at_ms: i64,
 }
 
-/// Stop requests a chat keeps folded (the oldest drop first).
+/// Stop requests a chat keeps folded. Past it, the oldest request of the
+/// requester with the most drops first, so one member asking over and over
+/// can't push another's (an Admin's) pending request out.
 pub const MAX_STOP_REQUESTS: usize = 256;
+/// Stop requests a chat keeps per requester (their oldest drops first).
+pub const MAX_STOP_REQUESTS_PER_REQUESTER: usize = 8;
+
+/// Bound `list` after a request from `requester` was added: at most
+/// [`MAX_STOP_REQUESTS_PER_REQUESTER`] each, and [`MAX_STOP_REQUESTS`] in
+/// all, taken from whoever holds the most (ties: the one whose oldest request
+/// is oldest). Deterministic, so every device folds the same list.
+fn cap_stop_requests(list: &mut Vec<TurnStopRequest>, requester: &str) {
+    if list.iter().filter(|x| x.requester == requester).count() > MAX_STOP_REQUESTS_PER_REQUESTER {
+        if let Some(at) = list.iter().position(|x| x.requester == requester) {
+            list.remove(at);
+        }
+    }
+    while list.len() > MAX_STOP_REQUESTS {
+        let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+        for x in list.iter() {
+            *counts.entry(x.requester.as_str()).or_default() += 1;
+        }
+        let most = counts.values().copied().max().unwrap_or(0);
+        let Some(at) = list.iter().position(|x| counts.get(x.requester.as_str()) == Some(&most)) else { break };
+        list.remove(at);
+    }
+}
 
 /// An ask and its settlement, as folded.
 ///
@@ -1124,10 +1149,7 @@ impl FlowState {
             FlowRecord::TurnStopRequested(r) => {
                 if !self.stop_requests.iter().any(|x| x.message_id == r.message_id && x.requester == r.requester) {
                     self.stop_requests.push(r.clone());
-                    if self.stop_requests.len() > MAX_STOP_REQUESTS {
-                        let drop = self.stop_requests.len() - MAX_STOP_REQUESTS;
-                        self.stop_requests.drain(..drop);
-                    }
+                    cap_stop_requests(&mut self.stop_requests, &r.requester);
                 }
             }
             FlowRecord::Unknown => {}
@@ -1183,6 +1205,36 @@ mod tests {
         assert!(t.asks[&ask.ask_id].answer.is_none() && !t.asks[&ask.ask_id].is_open());
         // Wire tags.
         assert!(serde_json::to_string(&FlowRecord::HumanAsk(ask)).unwrap().contains("\"type\":\"humanAsk\""));
+    }
+
+    /// One member asking to stop over and over can't push another's
+    /// pending request out of the fold: each requester keeps their own
+    /// newest few, and a full list gives up the biggest requester's oldest.
+    #[test]
+    fn stop_requests_are_capped_per_requester() {
+        let req = |n: u128, who: &str| {
+            FlowRecord::TurnStopRequested(TurnStopRequest { message_id: Uuid::from_u128(n), trigger_id: None, agent_id: None, requester: who.into(), at_ms: n as i64 })
+        };
+        let mut s = FlowState::default();
+        s.apply(&req(1, "admin"));
+        for n in 0..1000 {
+            s.apply(&req(10 + n, "spammer"));
+        }
+        assert!(s.stop_requests.iter().any(|r| r.requester == "admin" && r.message_id == Uuid::from_u128(1)), "the Admin's request stays");
+        let spam: Vec<_> = s.stop_requests.iter().filter(|r| r.requester == "spammer").collect();
+        assert_eq!(spam.len(), MAX_STOP_REQUESTS_PER_REQUESTER);
+        assert_eq!(spam.last().unwrap().message_id, Uuid::from_u128(1009), "the newest kept");
+
+        // Many requesters: the list stays bounded, taking from the biggest.
+        let mut t = FlowState::default();
+        t.apply(&req(1, "admin"));
+        for who in 0..100u128 {
+            for n in 0..MAX_STOP_REQUESTS_PER_REQUESTER as u128 {
+                t.apply(&req(100 + who * 100 + n, &format!("m{who}")));
+            }
+        }
+        assert_eq!(t.stop_requests.len(), MAX_STOP_REQUESTS);
+        assert!(t.stop_requests.iter().any(|r| r.requester == "admin"), "the smallest requester keeps theirs");
     }
 
     #[test]

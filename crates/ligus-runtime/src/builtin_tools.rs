@@ -913,14 +913,16 @@ async fn run_shell(command: &str, dir: &Path, timeout: Duration, max_output: usi
     let spec = crate::executor::SpawnSpec::new(crate::executor::Purpose::Tool, shell, [flag, command]).cwd(Some(dir));
     let (mut cmd, _sandbox) = crate::executor::tokio_command(spec).map_err(|e| format!("cannot start command: {e}"))?;
     // The executor starts the child in a new session (`setsid`), which also
-    // makes it its own process group (pgid = pid) for the timeout kill below.
-    // Don't set a process group here: a group leader can't `setsid`, and the
-    // child would keep the controlling terminal.
+    // makes it its own process group (pgid = pid), ended on a timeout or a
+    // Stop below. Don't set a process group here: a group leader can't
+    // `setsid`, and the child would keep the controlling terminal.
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     cmd.env("TERM", "dumb").env("NO_COLOR", "1").env("CI", "1").env("GIT_TERMINAL_PROMPT", "0");
 
     let mut child = cmd.spawn().map_err(|e| format!("cannot start command: {e}"))?;
-    let pid = child.id();
+    // Dropped on a Stop (the turn's future dropped) or the timeout: SIGTERM
+    // to the command's whole group, SIGKILL after the grace.
+    let mut group = crate::executor::ProcessGroup::of(&child);
 
     async fn drain(mut r: impl AsyncRead + Unpin, cap: usize) -> (Vec<u8>, bool) {
         let mut kept = Vec::new();
@@ -942,16 +944,15 @@ async fn run_shell(command: &str, dir: &Path, timeout: Duration, max_output: usi
     let err_task = tokio::spawn(drain(child.stderr.take().expect("piped"), max_output));
 
     let status = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(s) => Some(s.map_err(|e| format!("command failed: {e}"))?),
+        Ok(s) => {
+            let s = s.map_err(|e| format!("command failed: {e}"))?;
+            // It finished: a job it started in the background on purpose
+            // keeps running, as it always has.
+            group.release();
+            Some(s)
+        }
         Err(_) => {
-            #[cfg(unix)]
-            if let Some(pid) = pid {
-                // "--" is required: procps-ng kill reads "-<pgid>" after a
-                // signal as another option and exits 0 without killing.
-                let _ = std::process::Command::new("kill").args(["-KILL", "--"]).arg(format!("-{pid}")).status();
-            }
-            #[cfg(not(unix))]
-            let _ = pid;
+            group.end();
             let _ = child.kill().await;
             None
         }
@@ -1414,6 +1415,44 @@ mod tests {
         assert!(out.contains("timed out after 1s") && out.contains("start"), "{out}");
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!root.join("late").exists());
+    }
+
+    /// A Stop (the turn's future dropped mid-command) ends the command's
+    /// whole process group: a background job that ignores SIGTERM is gone
+    /// after the grace, not only the shell.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_stop_mid_command_ends_its_process_group() {
+        let (_tmp, root) = setup();
+        let t = with_commands(&root, |_| {});
+        let input = json!({"command": "trap '' TERM; sleep 300 & echo $! > bg.pid; wait", "timeout_secs": 120});
+        let pidfile = root.join("bg.pid");
+        let pid: libc::pid_t = {
+            let call = t.call(RUN_COMMAND, &input);
+            tokio::pin!(call);
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                tokio::select! {
+                    (out, _) = &mut call => panic!("the command ended on its own: {out}"),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                if let Some(p) = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse().ok()) {
+                    break p;
+                }
+                assert!(std::time::Instant::now() < deadline, "no pid file");
+            }
+            // The call is dropped here: the Stop.
+        };
+        let deadline = std::time::Instant::now() + crate::executor::GROUP_KILL_GRACE + Duration::from_secs(5);
+        // SAFETY: probes a pid with signal 0.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            if std::time::Instant::now() > deadline {
+                // SAFETY: as above; don't leave it behind on failure.
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+                panic!("the background job {pid} outlived the stop");
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
     }
 
     #[cfg(unix)]
