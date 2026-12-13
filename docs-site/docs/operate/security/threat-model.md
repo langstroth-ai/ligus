@@ -616,6 +616,22 @@ Residual risks:
   claim goes quiet (25 seconds, or 2 minutes for a holder that's still
   online), so this delays an answer and doesn't block it.
 
+### Workspace rules 6 {#rules-6}
+
+Ligus 0.9 founds every new workspace on rules 6; an existing one moves to it
+when an Owner switches it, with a passkey (from rules 3, 4 or 5, straight to
+6; it never goes back). A build that doesn't know rules 6 (0.8 and earlier)
+opens such a workspace read-only and says to update. Rules 6 keeps every
+rules-5 check and adds these; each is judged by the rules at the event's
+position, so events before the switch fold as they did.
+
+| Threat | Mitigation under rules 6 |
+|---|---|
+| An Admin strips a peer Admin's, another Owner's or the founder's passkeys, so that account's next passkey registers on a device key alone | Passkey removal follows the same ranks as removing a member: nobody removes the founder's, only the founder removes another Owner's, and an Admin removes only those of members ranked below them. Before rules 6 an Admin could remove a peer Admin's. |
+| A member's device files open questions without end in one chat, growing every device's fold | A chat holds at most 256 open questions: a new one is refused unless it has a free slot or an answered one to replace. |
+| A dearth mode with thousands of protected paths, or paths built to make matching slow | A dearth mode carries at most 256 paths, each within a review rule's size and `**` limits. |
+| A file name or memory title that hides text, or reads in another order, with a character outside the older lists | File names and memory titles refuse every character on the one invisible and bidi list display names use. |
+
 ### Someone with your phone {#lost-phone}
 
 The phone app holds a credential that lets it act through your box with the

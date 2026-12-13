@@ -69,7 +69,7 @@ use crate::session::ChatSession;
 pub struct RulesVersion(pub u32);
 
 /// The highest rules version this build enforces.
-pub const RULES_SUPPORTED: u32 = 5;
+pub const RULES_SUPPORTED: u32 = 6;
 /// Rules version 3 (identity model v2, "Rules 3 in 0.4"): a certificate
 /// counts only with its device's own acceptance, a retired member is
 /// removed, inline credentials and member records whose ids disagree are
@@ -84,10 +84,18 @@ pub const RULES_V4: u32 = 4;
 /// run it, the chat's creator ([`rules5`], G15). Builds before 0.6 are
 /// read-only on a workspace that sets it.
 pub const RULES_V5: u32 = 5;
+/// Rules version 6 (0.9): an Admin removes the passkeys of members strictly
+/// below them only (the cut hierarchy, [`rank_cut_denied`]), a chat holds at
+/// most [`crate::flow::MAX_ASKS_PER_CHAT`] open questions, a dearth mode's
+/// brood paths are bounded, and attachment names and memory titles refuse
+/// the full invisible and bidi table
+/// ([`ligus_proto::names::is_invisible_format_char`]). Builds before 0.9 are
+/// read-only on a workspace that sets it.
+pub const RULES_V6: u32 = 6;
 /// The rules a workspace founded by this build starts at (decision D11:
 /// new workspaces start on the newest rules; existing ones stay until an
 /// Owner switches).
-pub const RULES_NEW_WORKSPACE: u32 = RULES_V5;
+pub const RULES_NEW_WORKSPACE: u32 = RULES_V6;
 /// The rules every workspace starts at (the seed's roster), and the lowest
 /// version a `WorkspaceRulesSet` may name.
 pub const RULES_GENESIS: u32 = 2;
@@ -317,6 +325,10 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
     if !lease_signer_ok(env, fold) {
         return Decision::deny("coordinator write not signed by the lease holder or the run's creator");
     }
+    // The rules at the event's position: on the config log, the roster
+    // folded so far; on a chat, the config roster at its frontier.
+    let on_config = env.session_id == crate::channel::workspace_config_session_id(env.workspace_id);
+    let rules_here = if on_config { ctx.running.rules } else { ctx.workspace.map(|w| w.rules).unwrap_or(ctx.running.rules) };
     // Bounds hold everywhere, the device-local workspace included.
     match &env.payload {
         SessionEvent::ChatLockdownRaised { chat_id, lockdown } => {
@@ -340,13 +352,13 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
                 return Decision::deny("the auto-archive setting is kept on the workspace config log");
             }
         }
-        SessionEvent::DearthModeChanged { dearth } => {
+        SessionEvent::DearthModeChanged { dearth } if rules_here >= RULES_V6 => {
             if !bounds::dearth_within_bounds(dearth) {
                 return Decision::deny("dearth mode brood_paths bound reached");
             }
         }
         SessionEvent::FlowRecorded { record } => {
-            if !bounds::flow_within_bounds(fold, record) {
+            if !bounds::flow_within_bounds(fold, record, rules_here) {
                 return Decision::deny("flow state bound reached");
             }
             if let Some(why) = fan_out_refusal(env, record, author) {
@@ -385,6 +397,12 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
             if let Some(Err(why)) = crate::memory::validate(&fold.flow, record, env.signer_device_id, author) {
                 return Decision::deny(why);
             }
+            // Rules 6: memory titles refuse the full invisible and bidi table.
+            if rules_here >= RULES_V6 {
+                if let Some(why) = crate::memory::title_refusal(&fold.flow, record) {
+                    return Decision::deny(why);
+                }
+            }
             // A daily outcome summary speaks for the device that signed it:
             // the fold keys summaries by (agent, host, day), so another
             // member's device must not replace or invent a host's numbers.
@@ -409,7 +427,6 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
     // config log, the roster folded so far; on a chat (checked), the config
     // roster at its frontier. Self-validating trust publications are exempt,
     // and a self-enrollment is judged by its invite below.
-    let on_config = env.session_id == crate::channel::workspace_config_session_id(env.workspace_id);
     // B1 old-epoch policy: an event that arrived sealed under epoch `e` is
     // accepted only if `e` is at least the authorized epoch at its author's
     // frontier (an author who had seen a rotation must have used it).
@@ -417,7 +434,7 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
         return Decision::deny(why);
     }
     // File attachments (issue #118): what holds on every log and tier.
-    if let Some(why) = attachments::payload_refusal(env, on_config, ctx.checked && !on_config, if ctx.checked { ctx.workspace } else { None }, ctx.running) {
+    if let Some(why) = attachments::payload_refusal(env, on_config, ctx.checked && !on_config, if ctx.checked { ctx.workspace } else { None }, ctx.running, rules_here) {
         return Decision::deny(why);
     }
     // Agent-signed events (A3): judged by the Agent tier, capped by the
@@ -635,7 +652,6 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
 
     // Rules 3 (identity model v2): records whose ids disagree, and model
     // keys stored in the workspace, are refused.
-    let rules_here = if on_config { ctx.running.rules } else { ctx.workspace.map(|w| w.rules).unwrap_or(ctx.running.rules) };
     if rules_here >= RULES_V3 {
         if let Some(why) = rules3_refusal(&env.payload) {
             return Decision::deny(why);

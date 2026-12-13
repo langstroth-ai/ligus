@@ -1,12 +1,31 @@
 # Workspace rules
 
 A workspace's **rules** decide what every device accepts on it. New
-workspaces start on **rules 5**. A workspace made with an older Ligus stays on
+workspaces start on **rules 6**. A workspace made with an older Ligus stays on
 the rules it has until its Owner upgrades it, from **Settings → Workspace
 rules** on the desktop or with `ligus workspace rules upgrade`. An upgrade
-goes straight to rules 5, from rules 3 or 4.
+goes straight to rules 6, from rules 3, 4 or 5.
+
+## What rules 6 changes {#rules-6}
+
+- **An Admin removes passkeys only of members ranked below them**, as with
+  removing a member or changing a role. Nobody removes the founder's
+  passkeys, only the founder removes another Owner's, and an Admin can't
+  remove another Admin's.
+- **Limits on what one event can pile up**: a chat holds at most 256 open
+  questions (a new one needs a slot, or an answered one to replace), and a
+  dearth mode protects at most 256 paths, each within the same size limits
+  as a review rule's.
+- **File names and memory titles refuse every invisible or
+  direction-changing character**, the same list display names use.
+- **Devices on Ligus before 0.9 go read-only** on the workspace, as below.
+
+The checks are in the
+[threat model](../../operate/security/threat-model.md#rules-6).
 
 ## What rules 5 changes {#rules-5}
+
+Upgrading from rules 3 or 4 also brings what rules 5 adds:
 
 - **A chat's Ligus answers only from the devices of the person who started
   the chat.** `@ligus` already runs there. Before rules 5, a teammate's
@@ -14,9 +33,10 @@ goes straight to rules 5, from rules 3 or 4.
   question answered so your own devices never answered it. Every device now
   refuses that reply, so your question stays open and your device answers
   it. Named agents and **Run here this time** are unchanged.
-- **Devices on Ligus before 0.6 go read-only** on the workspace: they still
-  read it, but can't change anything in it until they're updated. That
-  includes `lt` and `ligus serve` builds before 0.6.
+- **Devices on a Ligus that doesn't know the newest rules go read-only** on
+  the workspace (before 0.9 for rules 6): they still read it, but can't
+  change anything in it until they're updated. That includes `lt` and
+  `ligus serve` builds.
 - **There is no going back** to the older rules.
 
 The full list of checks is in the
@@ -50,11 +70,11 @@ Only the workspace's **Owner** upgrades it. **Settings → Workspace rules**
 shows **Upgrade workspace rules** with:
 
 - **The readiness list**, one line each:
-    - devices whose last report says they run Ligus before 0.6, by name and
-      build: "lt on mike-mbp (Mike) is on 0.5.0: it goes read-only here until
+    - devices whose last report says they run Ligus before 0.9, by name and
+      build: "lt on mike-mbp (Mike) is on 0.8.2: it goes read-only here until
       it's updated";
     - devices that haven't said which Ligus they run (older builds don't):
-      any of them before 0.6 goes read-only too;
+      any of them before 0.9 goes read-only too;
     - from rules 3 only: agents placed on a host that wouldn't count under
       rules 4 (removed, revoked, or a host record that isn't its own
       device's): choose where they run again; members with no account (they
@@ -65,7 +85,7 @@ shows **Upgrade workspace rules** with:
   you want them to keep working here.
 - **What changes**, behind a disclosure.
 - One button, **Upgrade workspace rules**. It asks for your passkey once, then
-  every device applies rules 5 from that point on. Events before it are never
+  every device applies rules 6 from that point on. Events before it are never
   judged again.
 
 Your account needs a passkey and a recovery key first (Settings → Passkeys &

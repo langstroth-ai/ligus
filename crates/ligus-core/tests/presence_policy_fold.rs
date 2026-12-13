@@ -123,7 +123,7 @@ fn only_the_owner_sets_the_policy_or_the_version() {
     assert_eq!(w.verdict(by_owner), Verdict::Allowed);
 }
 
-/// Passkey removal follows the same rank hierarchy as member cuts:
+/// Rules 6: passkey removal follows the same rank hierarchy as member cuts:
 /// nobody removes the founder's passkeys, only the founder removes another
 /// Owner's, and an Admin cannot remove a peer Admin's passkeys.
 #[test]
@@ -133,6 +133,10 @@ fn passkey_removal_follows_rank_rules_and_protects_founder() {
     w.admit("owner", "ada", WorkspaceRole::Admin);
     w.admit("owner", "bob", WorkspaceRole::Admin);
     w.admit("owner", "mara", WorkspaceRole::Contributor);
+    for v in 3..=ligus_core::authz::RULES_V6 {
+        w.push("owner", SessionEvent::WorkspaceRulesSet { version: v, presence: None });
+    }
+    assert_eq!(w.roster().rules, ligus_core::authz::RULES_V6);
 
     let owner_pk = soft_for("ligus.ai");
     let coowner_pk = soft_for("ligus.ai");

@@ -122,15 +122,20 @@ pub fn removal_ok(
     if role.rank() < WorkspaceRole::Admin.rank() {
         return Err("only the account itself or an Admin removes a passkey".into());
     }
-    // Follow the exact same rank hierarchy as member cuts (`rank_rules`):
+    let mine = fold.members.iter().filter(|m| m.actor.account_id == Some(account_id));
+    if roster.rules < super::RULES_V6 {
+        // Never someone above you: stripping an Owner's credentials would let
+        // that account's next passkey register on a device key alone (TOFU).
+        let target = mine.map(|m| m.role.rank()).max().unwrap_or(0);
+        if target > role.rank() {
+            return Err("an Admin can't remove the passkeys of a member above them".into());
+        }
+        return Ok(());
+    }
+    // Rules 6: the same rank hierarchy as member cuts (`rank_rules`):
     // nobody strips the founder's passkeys, only the founder strips another
     // Owner's, and an Admin cannot strip a peer Admin's passkeys.
-    let targets: Vec<String> = fold
-        .members
-        .iter()
-        .filter(|m| m.actor.account_id == Some(account_id))
-        .map(|m| m.id.clone())
-        .collect();
+    let targets: Vec<String> = mine.map(|m| m.id.clone()).collect();
     if let Some(why) = super::rank_cut_denied(author, role, &targets, &roster.founder, |id| {
         roster.role_of(id).or_else(|| fold.members.iter().find(|m| m.id == id).map(|m| m.role))
     }) {

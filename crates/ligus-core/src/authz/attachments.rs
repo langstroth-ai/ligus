@@ -34,8 +34,9 @@ use crate::session::ChatSession;
 /// the agent and phone tiers return): config kinds stay on the config log,
 /// chat kinds on chat logs, a policy is well formed, a hash is a hash, the
 /// blocklist is bounded, and a proposal that carries a file is allowed by the
-/// workspace's policy at its position.
-pub fn payload_refusal(env: &SessionEventEnvelope, on_config: bool, checked: bool, at: Option<&RosterState>, running: &RosterState) -> Option<String> {
+/// workspace's policy at its position. `rules` is the workspace rules
+/// version at the event's position.
+pub fn payload_refusal(env: &SessionEventEnvelope, on_config: bool, checked: bool, at: Option<&RosterState>, running: &RosterState, rules: u32) -> Option<String> {
     match &env.payload {
         SessionEvent::AttachmentPolicySet { policy } => {
             if !on_config {
@@ -64,7 +65,7 @@ pub fn payload_refusal(env: &SessionEventEnvelope, on_config: bool, checked: boo
             if on_config {
                 return Some("a proposal is filed in a chat".into());
             }
-            if let Err(e) = attachment::check_ref(a, false) {
+            if let Err(e) = attachment::check_ref(a, false, rules) {
                 return Some(format!("proposed attachment: {e}"));
             }
             if proposal.kind != crate::proposals::ProposalKind::Decision {
@@ -103,7 +104,7 @@ pub fn payload_refusal(env: &SessionEventEnvelope, on_config: bool, checked: boo
 
 /// `AttachmentShared` against the workspace roster `at` at its position.
 pub fn share_ok(env: &SessionEventEnvelope, a: &AttachmentRef, fold: &ChatSession, at: &RosterState, author: &str, role: WorkspaceRole) -> Result<(), String> {
-    attachment::check_ref(a, true)?;
+    attachment::check_ref(a, true, at.rules)?;
     let rules = &at.attachments;
     let kind = at.members.get(author).map(|m| m.kind).unwrap_or(ActorKind::Human);
     if let Some(why) = rules.policy.sharer_refusal(kind, role) {

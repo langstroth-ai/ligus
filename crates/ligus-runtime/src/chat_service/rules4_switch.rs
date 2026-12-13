@@ -1,5 +1,5 @@
 //! Switching an existing workspace to the newest rules (rules 4: workspace
-//! model v3, 15.2; rules 5: 0.6), and the notices that come with rules 4
+//! model v3, 15.2; rules 5: 0.6; rules 6: 0.9), and the notices that come with rules 4
 //! (5.5, 11, M13).
 //!
 //! - [`ChatService::rules4_report`]: the readiness list an Owner reads
@@ -43,10 +43,19 @@ pub const RULES5_CHANGES: &[&str] = &[
     "A chat's Ligus answers only from the devices of the person who started the chat: a reply as Ligus from anyone else's device is refused.",
 ];
 
+/// What switching to rules 6 changes.
+pub const RULES6_CHANGES: &[&str] = &[
+    "An Admin removes passkeys only of members ranked below them; nobody removes the founder's.",
+    "A chat holds at most 256 unanswered questions, and a dearth mode at most 256 protected paths.",
+    "File names and memory titles refuse every invisible and direction-changing character.",
+];
+
 /// The oldest Ligus build that enforces `rules` (`(major, minor)`): older
 /// ones go read-only on a workspace that sets it.
 pub fn min_build_for(rules: u32) -> (u64, u64) {
-    if rules >= ligus_core::authz::RULES_V5 {
+    if rules >= ligus_core::authz::RULES_V6 {
+        (0, 9)
+    } else if rules >= ligus_core::authz::RULES_V5 {
         (0, 6)
     } else if rules >= ligus_core::authz::RULES_V4 {
         (0, 5)
@@ -79,7 +88,10 @@ pub fn rules_changes(from: u32) -> Vec<String> {
     if from < ligus_core::authz::RULES_V4 {
         out.extend(RULES4_CHANGES.iter().map(|s| s.to_string()));
     }
-    out.extend(RULES5_CHANGES.iter().map(|s| s.to_string()));
+    if from < ligus_core::authz::RULES_V5 {
+        out.extend(RULES5_CHANGES.iter().map(|s| s.to_string()));
+    }
+    out.extend(RULES6_CHANGES.iter().map(|s| s.to_string()));
     out.push(format!("Devices on Ligus before {major}.{minor} can still read this workspace, but can't change anything in it."));
     out.push("There is no going back to the older rules.".into());
     out
@@ -488,11 +500,11 @@ mod tests {
         let _ = w.chat;
     }
 
-    /// The rules-5 switch (0.6) from a rules-4 workspace: the readiness
-    /// list names a 0.5 device (it goes read-only), says nothing more about
-    /// rules 4, and the switch takes one passkey.
+    /// The switch to the newest rules from a rules-4 workspace: the
+    /// readiness list names a 0.5 device (it goes read-only), says nothing
+    /// more about rules 4, and the switch takes one passkey.
     #[test]
-    fn a_rules4_workspace_with_a_0_5_device_switches_to_rules_5() {
+    fn a_rules4_workspace_with_a_0_5_device_switches_to_the_newest_rules() {
         let mut w = world(ligus_core::authz::RULES_V4);
         let ws = w.ws;
         let mut lt = w.open();
@@ -503,19 +515,22 @@ mod tests {
         presence.record_status(&lt_id, now_seq(), ligus_core::HostStatus { build: "0.5.0".into(), ..Default::default() });
         w.desk.set_host_presence(presence);
         let r = w.desk.rules4_report(ws).unwrap();
-        assert_eq!((r.rules, r.latest), (4, 5));
+        assert_eq!((r.rules, r.latest), (4, 6));
         assert_eq!(r.lines(), vec!["lt on zaz-mbp (Mara) is on 0.5.0: it goes read-only here until it's updated".to_string()]);
         let changes = super::rules_changes(r.rules);
         assert!(changes.iter().any(|c| c.contains("person who started the chat")), "{changes:?}");
         assert!(!changes.iter().any(|c| c.contains("model choice")), "rules 4's changes are in already: {changes:?}");
-        assert!(changes.iter().any(|c| c.contains("before 0.6")), "{changes:?}");
+        assert!(changes.iter().any(|c| c.contains("ranked below them")), "{changes:?}");
+        assert!(changes.iter().any(|c| c.contains("before 0.9")), "{changes:?}");
+        let from5 = super::rules_changes(ligus_core::authz::RULES_V5);
+        assert!(!from5.iter().any(|c| c.contains("person who started the chat")) && from5.iter().any(|c| c.contains("ranked below them")), "{from5:?}");
         let asked = Arc::new(AtomicUsize::new(0));
         w.desk.set_presence_provider(Some(Arc::new(Counting(w.account, asked.clone()))));
         assert!(w.desk.upgrade_workspace_rules(ws).unwrap().is_some());
         assert_eq!(asked.load(Ordering::SeqCst), 1, "one passkey");
-        assert_eq!(w.desk.workspace_config(ws).unwrap().unwrap().session().authz.rules, ligus_core::authz::RULES_V5);
+        assert_eq!(w.desk.workspace_config(ws).unwrap().unwrap().session().authz.rules, ligus_core::authz::RULES_V6);
         assert!(w.desk.upgrade_workspace_rules(ws).unwrap().is_none());
-        assert!(super::rules_changes(5).is_empty());
+        assert!(super::rules_changes(6).is_empty());
         assert!(w.desk.set_workspace_rules(ws, ligus_core::authz::RULES_V4).is_err(), "never back");
     }
 
@@ -525,6 +540,7 @@ mod tests {
         assert!(build_enforces("0.5.0", 4) && !build_enforces("0.4.1", 4));
         assert!(build_enforces("0.6.0", 5) && build_enforces("v1.0", 5) && build_enforces("dev", 5));
         assert!(!build_enforces("0.5.3", 5) && !build_enforces("0.4.1", 5));
+        assert!(build_enforces("0.9.0", 6) && !build_enforces("0.8.2", 6));
     }
 
     /// Only the Owner switches.
