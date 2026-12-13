@@ -8768,6 +8768,19 @@ fn device_links_of(svc: &ChatService, workspace_id: Uuid) -> ligus_core::DeviceL
     svc.device_links(workspace_id).unwrap_or_default()
 }
 
+/// Who a turn answering `trigger` runs for, as a chat's Stop compares it
+/// (`TurnStops::stop_requested_by`): the nearest person behind the trigger.
+/// `None` (unattributed, any Stop reaches it) when no person is traced.
+fn turn_requester(svc: &ChatService, workspace_id: Uuid, session_id: Uuid, trigger: Option<Uuid>) -> Option<String> {
+    let links = device_links_of(svc, workspace_id);
+    svc.people_behind(workspace_id, session_id, trigger?, &links).ok().flatten().and_then(|p| p.into_iter().next())
+}
+
+/// This device's person in `workspace_id`, as [`turn_requester`] names people.
+fn local_person(svc: &ChatService, workspace_id: Uuid) -> String {
+    device_links_of(svc, workspace_id).person(&svc.author().id).to_string()
+}
+
 
 
 // `cascade_depth` now lives on `ligus_core::ChatSession` (shared with the worker
@@ -10125,8 +10138,10 @@ async fn run_prepared_turn_inner(
     sandbox_policy.denials = child_policy.denials.clone();
     // Honor the Stop button on every dispatch path (send_message,
     // maybe_respond, workflow stages): the engine races the stop signal.
-    // This turn's own signal, registered while it runs.
-    let stop_guard = state.turn_stops.register(session_id);
+    // This turn's own signal, registered while it runs, for the person
+    // behind it (a chat's Stop on this device leaves a teammate's turn be).
+    let requester = turn_requester(&state.service.lock().unwrap(), workspace_id, session_id, reply_to);
+    let stop_guard = state.turn_stops.register_as(session_id, requester);
     let stop = stop_guard.signal();
     let host = crate::turn_host::DesktopHost {
         app,
@@ -10437,7 +10452,14 @@ pub(crate) async fn off_main<T: Send + 'static>(app: AppHandle, f: impl FnOnce(&
 fn stop_turn(state: State<AppState>, session_id: String, message_id: Option<String>) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
     let mid = message_id.as_deref().map(Uuid::parse_str).transpose().map_err(map_err)?;
-    state.turn_stops.stop(sid, mid);
+    // Without a message: only the turns this device's person started, never
+    // a teammate's turn that runs here.
+    let me = {
+        let svc = state.service.lock().unwrap();
+        let ws = svc.load_resolving(sid).ok().flatten().map_or_else(|| state.active_workspace_id(), |c| c.workspace_id);
+        local_person(&svc, ws)
+    };
+    state.turn_stops.stop_requested_by(sid, mid, &me);
     Ok(())
 }
 
@@ -10455,7 +10477,8 @@ async fn reset_chat_dispatch(ligus_app: tauri::AppHandle, session_id: String) ->
 
 pub(crate) fn reset_chat_dispatch_sync(state: State<AppState>, session_id: String) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
-    // 1. Abort any turn still running for this chat.
+    // 1. Abort any turn still running for this chat (whoever started it: a
+    //    wedged teammate's turn holds the slot too).
     state.turn_stops.stop(sid, None);
     // 2. Free the per-chat busy slot — the wedge itself: a stuck turn left this set,
     //    so every later message was rejected as "already responding".
@@ -10579,7 +10602,11 @@ fn arm_dispatch_watch(
 ) {
     let app = app.clone();
     // Registered before the wait, so the chat's Stop reaches it.
-    let guard = app.state::<AppState>().turn_stops.register(session_id);
+    let guard = {
+        let state = app.state::<AppState>();
+        let requester = turn_requester(&state.service.lock().unwrap(), workspace_id, session_id, Some(trigger_id));
+        state.turn_stops.register_as(session_id, requester)
+    };
     tauri::async_runtime::spawn(async move {
         // Stop cancels a pending fallback: the user asked for silence, not for a
         // late answer.
@@ -10704,7 +10731,12 @@ async fn send_message(
     let local_actor_id = state.local_actor_id();
     // The cascade's stop signal: the chat's Stop button fires it (with each
     // turn's own), breaking the cascade loop below.
-    let cascade = state.turn_stops.register(sid);
+    let me = {
+        let svc = state.service.lock().unwrap();
+        let ws = svc.load_resolving(sid).ok().flatten().map_or_else(|| state.active_workspace_id(), |c| c.workspace_id);
+        local_person(&svc, ws)
+    };
+    let cascade = state.turn_stops.register_as(sid, Some(me));
     let stop = cascade.signal();
 
     // Record the user turn, then decide who (if anyone) answers it.
