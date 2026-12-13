@@ -18,7 +18,7 @@ goes straight to rules 6, from rules 3, 4 or 5.
   as a review rule's.
 - **File names and memory titles refuse every invisible or
   direction-changing character**, the same list display names use.
-- **Devices on Ligus before 0.9 go read-only** on the workspace, as below.
+- **Devices on Ligus before 0.10 go read-only** on the workspace, as below.
 
 The checks are in the
 [threat model](../../operate/security/threat-model.md#rules-6).
@@ -34,7 +34,7 @@ Upgrading from rules 3 or 4 also brings what rules 5 adds:
   refuses that reply, so your question stays open and your device answers
   it. Named agents and **Run here this time** are unchanged.
 - **Devices on a Ligus that doesn't know the newest rules go read-only** on
-  the workspace (before 0.9 for rules 6): they still read it, but can't
+  the workspace (before 0.10 for rules 6): they still read it, but can't
   change anything in it until they're updated. That includes `lt` and
   `ligus serve` builds.
 - **There is no going back** to the older rules.
@@ -70,11 +70,11 @@ Only the workspace's **Owner** upgrades it. **Settings → Workspace rules**
 shows **Upgrade workspace rules** with:
 
 - **The readiness list**, one line each:
-    - devices whose last report says they run Ligus before 0.9, by name and
+    - devices whose last report says they run Ligus before 0.10, by name and
       build: "lt on mike-mbp (Mike) is on 0.8.2: it goes read-only here until
       it's updated";
     - devices that haven't said which Ligus they run (older builds don't):
-      any of them before 0.9 goes read-only too;
+      any of them before 0.10 goes read-only too;
     - from rules 3 only: agents placed on a host that wouldn't count under
       rules 4 (removed, revoked, or a host record that isn't its own
       device's): choose where they run again; members with no account (they

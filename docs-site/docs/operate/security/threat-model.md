@@ -618,7 +618,7 @@ Residual risks:
 
 ### Workspace rules 6 {#rules-6}
 
-Ligus 0.9 founds every new workspace on rules 6; an existing one moves to it
+Ligus 0.10 founds every new workspace on rules 6; an existing one moves to it
 when an Owner switches it, with a passkey (from rules 3, 4 or 5, straight to
 6; it never goes back). A build that doesn't know rules 6 (0.8 and earlier)
 opens such a workspace read-only and says to update. Rules 6 keeps every

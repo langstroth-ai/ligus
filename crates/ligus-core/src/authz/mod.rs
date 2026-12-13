@@ -84,12 +84,12 @@ pub const RULES_V4: u32 = 4;
 /// run it, the chat's creator ([`rules5`], G15). Builds before 0.6 are
 /// read-only on a workspace that sets it.
 pub const RULES_V5: u32 = 5;
-/// Rules version 6 (0.9): an Admin removes the passkeys of members strictly
+/// Rules version 6 (0.10): an Admin removes the passkeys of members strictly
 /// below them only (the cut hierarchy, [`rank_cut_denied`]), a chat holds at
 /// most [`crate::flow::MAX_ASKS_PER_CHAT`] open questions, a dearth mode's
 /// brood paths are bounded, and attachment names and memory titles refuse
 /// the full invisible and bidi table
-/// ([`ligus_proto::names::is_invisible_format_char`]). Builds before 0.9 are
+/// ([`ligus_proto::names::is_invisible_format_char`]). Builds before 0.10 are
 /// read-only on a workspace that sets it.
 pub const RULES_V6: u32 = 6;
 /// The rules a workspace founded by this build starts at (decision D11:

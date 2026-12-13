@@ -175,7 +175,7 @@ paste it into the **Relay access token** field above.
 
 What every device accepts on this workspace. Below rules 6 the Owner sees
 **Upgrade workspace rules**: the readiness list (devices on Ligus before
-0.9 by name and build, which go read-only there; from rules 3, also agents
+0.10 by name and build, which go read-only there; from rules 3, also agents
 whose host wouldn't count, members with no account and model server
 addresses kept on the workspace), **What changes** behind a disclosure, and
 one button that asks for the passkey once and can't be undone. Other members

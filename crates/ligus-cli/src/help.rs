@@ -1351,7 +1351,7 @@ pub const COMMANDS: &[Cmd] = &[
         summary: "show the rules version and readiness; upgrade an existing workspace to the newest rules (6)",
         purpose: "Shows the workspace's rules version. Below the newest rules (6) it lists what the switch changes and \
                   the readiness list: devices whose signed beat reports a build that doesn't enforce rules 6 (before \
-                  0.9), by name and build (\"lt on zaz-mbp (Ana) is on 0.5.0\": they go read-only on this workspace \
+                  0.10), by name and build (\"lt on zaz-mbp (Ana) is on 0.5.0\": they go read-only on this workspace \
                   until they're updated), and devices that haven't said which build they run. Below rules 4 it also \
                   lists agents whose placement wouldn't resolve, host records not signed by their own device, members \
                   with no account, and model server addresses kept on the workspace (they keep working; rules 4 refuses \

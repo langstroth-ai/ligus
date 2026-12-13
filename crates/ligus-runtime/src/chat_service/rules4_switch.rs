@@ -1,5 +1,5 @@
 //! Switching an existing workspace to the newest rules (rules 4: workspace
-//! model v3, 15.2; rules 5: 0.6; rules 6: 0.9), and the notices that come with rules 4
+//! model v3, 15.2; rules 5: 0.6; rules 6: 0.10), and the notices that come with rules 4
 //! (5.5, 11, M13).
 //!
 //! - [`ChatService::rules4_report`]: the readiness list an Owner reads
@@ -54,7 +54,7 @@ pub const RULES6_CHANGES: &[&str] = &[
 /// ones go read-only on a workspace that sets it.
 pub fn min_build_for(rules: u32) -> (u64, u64) {
     if rules >= ligus_core::authz::RULES_V6 {
-        (0, 9)
+        (0, 10)
     } else if rules >= ligus_core::authz::RULES_V5 {
         (0, 6)
     } else if rules >= ligus_core::authz::RULES_V4 {
@@ -521,7 +521,7 @@ mod tests {
         assert!(changes.iter().any(|c| c.contains("person who started the chat")), "{changes:?}");
         assert!(!changes.iter().any(|c| c.contains("model choice")), "rules 4's changes are in already: {changes:?}");
         assert!(changes.iter().any(|c| c.contains("ranked below them")), "{changes:?}");
-        assert!(changes.iter().any(|c| c.contains("before 0.9")), "{changes:?}");
+        assert!(changes.iter().any(|c| c.contains("before 0.10")), "{changes:?}");
         let from5 = super::rules_changes(ligus_core::authz::RULES_V5);
         assert!(!from5.iter().any(|c| c.contains("person who started the chat")) && from5.iter().any(|c| c.contains("ranked below them")), "{from5:?}");
         let asked = Arc::new(AtomicUsize::new(0));
@@ -540,7 +540,7 @@ mod tests {
         assert!(build_enforces("0.5.0", 4) && !build_enforces("0.4.1", 4));
         assert!(build_enforces("0.6.0", 5) && build_enforces("v1.0", 5) && build_enforces("dev", 5));
         assert!(!build_enforces("0.5.3", 5) && !build_enforces("0.4.1", 5));
-        assert!(build_enforces("0.9.0", 6) && !build_enforces("0.8.2", 6));
+        assert!(build_enforces("0.10.0", 6) && !build_enforces("0.8.2", 6));
     }
 
     /// Only the Owner switches.

@@ -1,4 +1,4 @@
-//! Rules version 6 (0.9): what the fold adds to rules 5 once a workspace
+//! Rules version 6 (0.10): what the fold adds to rules 5 once a workspace
 //! sets it. Each case folds the same event on rules 5 (as before) and on
 //! rules 6 (refused).
 
