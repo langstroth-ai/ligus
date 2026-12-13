@@ -4,6 +4,35 @@ Changes in each release, newest first, with links to where each is documented.
 Full release notes are on the
 [GitHub releases page](https://github.com/langstroth-ai/ligus/releases).
 
+## 0.8.2
+
+Chats no longer get stuck on "generating" or draw your message twice. Stop and
+turn-taking behave in chats with several people and agents, and Ligus finds
+MCP servers you've already set up for other tools. Update the desktop app, and
+`ligus serve` and workers.
+
+### New
+
+- **MCP servers found for you.** Servers set up for Claude Code, Claude
+  Desktop, Cursor, Windsurf, VS Code or `.mcp.json` are listed under **Found
+  on this device** in Settings → Tools & MCP. **Add** connects one. Only the
+  names of environment variables and headers are read, never their values.
+- **Agents can ask to connect a tool**, on a card you answer with **Allow**
+  or **Not now**.
+
+### Fixed
+
+- **No reply stays on "generating".** A stopped, timed-out or failed turn
+  always closes its reply. A reply whose device went quiet shows as
+  **Interrupted**.
+- **Your message shows once**, and "Still working…" clears when the reply
+  to it arrives.
+- **Stop stops your own turn**, not a teammate's turn that runs on your
+  device. **Reset chat** only touches that chat.
+- **Hand-offs between agents** follow the reply that made them.
+- **An agent on a box that can't run says so** in the chat ("@agent did not
+  run: …"), and an empty reply says why.
+
 ## 0.8.1
 
 Fixes for automatic assignment, agents that know Ligus's settings, and a

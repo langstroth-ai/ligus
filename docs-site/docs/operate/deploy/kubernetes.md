@@ -9,7 +9,7 @@
     | `langstroth-relay` image | yes, 0.6.0 (amd64, arm64) | `ghcr.io/langstroth-ai/langstroth-relay:0.6.0` |
     | `langstroth-auth` chart | yes, 0.1.4 | `oci://ghcr.io/langstroth-ai/charts/langstroth-auth --version 0.1.4` |
     | `langstroth-auth` image | yes, 0.5.0 | `ghcr.io/langstroth-ai/langstroth-auth:0.5.0` |
-    | `ligus` chart | no | [`deploy/helm/ligus`](https://github.com/langstroth-ai/ligus/tree/main/deploy/helm/ligus) in this repository (chart 0.8.1) |
+    | `ligus` chart | no | [`deploy/helm/ligus`](https://github.com/langstroth-ai/ligus/tree/main/deploy/helm/ligus) in this repository (chart 0.8.2) |
     | `ligus` image | no | build it from [`deploy/container/Dockerfile`](https://github.com/langstroth-ai/ligus/blob/main/deploy/container/Dockerfile) |
 
     The relay pieces are pulled anonymously; no registry login is needed.
@@ -205,8 +205,8 @@ build:
 
 ```sh
 # in a ligus checkout at v0.8.0
-docker build -f deploy/container/Dockerfile -t registry.example.com/ligus:0.8.1 .
-docker push registry.example.com/ligus:0.8.1
+docker build -f deploy/container/Dockerfile -t registry.example.com/ligus:0.8.2 .
+docker push registry.example.com/ligus:0.8.2
 ```
 
 ### Relay
@@ -309,7 +309,7 @@ kubectl -n ligus-ws-acme create secret generic acme-workspace \
 kubectl -n ligus-ws-acme create secret generic acme-serve-admission \
   --from-file=admission=./serve-admission.txt
 helm install acme deploy/helm/ligus -n ligus-ws-acme \
-  --set image.repository=registry.example.com/ligus --set image.tag=0.8.1 \
+  --set image.repository=registry.example.com/ligus --set image.tag=0.8.2 \
   --set relayUrl=https://relay.example.com \
   --set workspace.existingSecret=acme-workspace \
   --set workspace.relayAccessToken=true \
