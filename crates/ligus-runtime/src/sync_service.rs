@@ -33,7 +33,8 @@ pub async fn sync_round(engine: &mut SyncEngine, store: &mut EventStore) -> Resu
     let paused = matches!(engine.attention(), Some(crate::sync_engine::SyncAttention::WritesPaused { .. }));
     // One bounded round of relay pages; `engine.is_behind()` says another is due.
     let pulled = engine.pull_round(store).await?;
-    if !paused {
+    // Only once caught up: a competing claim can sit in a page not pulled yet.
+    if !paused && !engine.is_behind() {
         note_settled(engine.room_workspace(), mark);
     }
     Ok((pushed, pulled))
@@ -44,7 +45,7 @@ pub async fn sync_round(engine: &mut SyncEngine, store: &mut EventStore) -> Resu
 /// that ([`settled_through`]).
 static SETTLED: Mutex<std::collections::BTreeMap<Uuid, i64>> = Mutex::new(std::collections::BTreeMap::new());
 
-pub(crate) fn note_settled(workspace: Uuid, row: i64) {
+pub fn note_settled(workspace: Uuid, row: i64) {
     let mut g = SETTLED.lock().unwrap_or_else(|e| e.into_inner());
     let e = g.entry(workspace).or_insert(row);
     *e = (*e).max(row);

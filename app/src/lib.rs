@@ -14416,6 +14416,10 @@ async fn sync_pull_once(
     }
     // Split steps keep the store's borrow out of any `.await`.
     let before_row = store.max_row_id().unwrap_or(i64::MAX);
+    // Every row stored by now is pushed in this round: once the pull after
+    // it completes, this device's claims up to here have settled
+    // (`sync_service::settled_through`, which contested turns wait on).
+    let settle_mark = store.max_row_id().ok();
     let outcome: Result<usize, ligus_runtime::SyncError> = async {
         let to_push = eng.take_unpushed(store)?;
         eng.push_envelopes(&to_push).await?;
@@ -14427,6 +14431,10 @@ async fn sync_pull_once(
     .await;
     match outcome {
         Ok(pulled) => {
+            let paused = matches!(eng.attention(), Some(ligus_runtime::sync_engine::SyncAttention::WritesPaused { .. }));
+            if let Some(mark) = settle_mark.filter(|_| !paused && !eng.is_behind()) {
+                ligus_runtime::sync_service::note_settled(eng.room_workspace(), mark);
+            }
             // Sync works, but something needs the person (the relay refused
             // this room's writes: workspace full, organisation quota; or the
             // room was truncated): a "limited" state with the reason, shown
