@@ -18,6 +18,7 @@ import { IconPlus } from "@/lib/icons";
 import { toast, errMsg } from "@/components/Toast";
 import { promptDialog } from "@/components/Dialog";
 import { Sheet } from "@/components/kit/Sheet";
+import { FoundMcpList } from "@/components/FoundMcpList";
 
 /// Tools & MCP: install and configure MCP servers. Settings owns installing +
 /// configuring; the chat Tools pane links here and only attaches/selects.
@@ -229,6 +230,7 @@ export function ToolsSection() {
           ))}
         </RowList>
       )}
+      <FoundMcpList />
     </Section>
   );
 }

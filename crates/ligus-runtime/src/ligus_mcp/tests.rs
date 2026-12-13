@@ -20,6 +20,10 @@ pub(crate) struct Host {
     pub started: Mutex<Vec<(Uuid, Uuid, Uuid)>>,
     pub forge: Mutex<Option<super::forge_tools::ForgeBinding>>,
     pub staged: Mutex<Vec<(String, Vec<u8>)>>,
+    /// What `detect_mcp` returns (`None`: the host doesn't look).
+    pub detected: Mutex<Option<Vec<crate::mcp_detect::DetectedMcp>>>,
+    /// The setup surface `connect_tool` runs the flow on (`None`: none).
+    pub setup: Mutex<Option<crate::setup::fake::Fake>>,
 }
 
 impl LigusHost for Host {
@@ -35,6 +39,15 @@ impl LigusHost for Host {
     fn stage_attachment(&self, _proposal_id: Uuid, sha256: &str, bytes: &[u8]) -> Result<(), String> {
         self.staged.lock().unwrap().push((sha256.to_string(), bytes.to_vec()));
         Ok(())
+    }
+    fn detect_mcp(&self, _ws: Uuid, _chat: Uuid) -> Option<Vec<crate::mcp_detect::DetectedMcp>> {
+        self.detected.lock().unwrap().clone()
+    }
+    fn connect_tool(&self, _ws: Uuid, inputs: &crate::setup::Inputs, dry_run: bool) -> Option<crate::setup::Outcome> {
+        let mut g = self.setup.lock().unwrap();
+        let ops = g.as_mut()?;
+        let opts = crate::setup::RunOpts { dry_run, ..Default::default() };
+        Some(crate::setup::run(crate::setup::FlowId::Tool, ops, inputs, &crate::setup::Secrets::new(), &opts))
     }
 }
 
@@ -75,7 +88,7 @@ pub(crate) fn world() -> World {
     let trigger = svc.post_user_message(chat.id, wid, "please fix the bug").unwrap();
     // The turn's placeholder answers the request, as a host's turn does.
     let reply = svc.begin_assistant_message(chat.id, wid, "coder", "rt", Some(agent_id), Some(trigger.id)).unwrap();
-    let host = Arc::new(Host { svc: Mutex::new(svc), started: Mutex::new(Vec::new()), forge: Mutex::new(None), staged: Mutex::new(Vec::new()) });
+    let host = Arc::new(Host { svc: Mutex::new(svc), started: Mutex::new(Vec::new()), forge: Mutex::new(None), staged: Mutex::new(Vec::new()), detected: Mutex::new(None), setup: Mutex::new(None) });
     let mcp = LigusMcp::new(host.clone());
     World { host, mcp, wid, chat: chat.id, agent: agent_id, reviewer, reply, _dir: dir }
 }

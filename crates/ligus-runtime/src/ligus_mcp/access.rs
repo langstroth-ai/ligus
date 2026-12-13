@@ -441,7 +441,7 @@ impl LigusMcp {
     }
 
     /// One more access card for `person` this hour, if under the cap.
-    fn take_card_slot(&self, person: &str, now: i64) -> bool {
+    pub(crate) fn take_card_slot(&self, person: &str, now: i64) -> bool {
         let mut m = self.access_rate.lock().unwrap_or_else(|e| e.into_inner());
         if m.len() > 4096 {
             m.clear();

@@ -332,6 +332,8 @@ function QuestionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskD
     onError: (e) => toast.error(`Couldn't send your answer: ${errMsg(e)}`),
   });
   const grant = ask.kind !== "question" ? ask.effect ?? null : null;
+  // An agent asking to connect an MCP server on this device (Allow / Not now).
+  const connect = !!grant && ask.kind === "permission" && grant.tool.startsWith("mcp-connect:");
   const host = grant?.hostLabel || "its host";
 
   if (!ask.live || hidden) {
@@ -419,13 +421,15 @@ function QuestionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskD
             <div>Too large to review here. Answer at the terminal.</div>
           ) : (
             <div>
-              {grant.standing
+              {connect
+                ? `Allow connects this tool for every agent on ${host}. It runs:`
+                : grant.standing
                 ? `Allow for the rest of the session lets ${ask.agentName} run calls like this on ${host} without asking again:`
                 : `Allow once lets ${ask.agentName} run this once on ${host}:`}
             </div>
           )}
           <Detail text={grant.detail || grant.tool} />
-          {grant.title && <div className="mt-1">{`${ask.agentName} describes it as: ${grant.title}`}</div>}
+          {grant.title && <div className="mt-1">{connect ? `${ask.agentName} says: “${grant.title}”` : `${ask.agentName} describes it as: ${grant.title}`}</div>}
           {grant.presenceRequired && <div className="mt-1">Allowing asks for your passkey.</div>}
         </div>
       )}
@@ -443,9 +447,11 @@ function QuestionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskD
                     {ask.options[0]}
                   </HoldButton>
                 ))}
-              <Button disabled={send.isPending} onClick={() => choose({ optionIndex: 1 })}>
-                {ask.options[1] ?? "Deny"}
-              </Button>
+              {!connect && (
+                <Button disabled={send.isPending} onClick={() => choose({ optionIndex: 1 })}>
+                  {ask.options[1] ?? "Deny"}
+                </Button>
+              )}
             </>
           ) : (
             ask.options.map((o, i) => (
