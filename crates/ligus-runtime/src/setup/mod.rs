@@ -45,7 +45,7 @@ pub mod validate;
 #[cfg(test)]
 mod edit_tests;
 #[cfg(test)]
-mod fake;
+pub(crate) mod fake;
 #[cfg(test)]
 mod tests;
 

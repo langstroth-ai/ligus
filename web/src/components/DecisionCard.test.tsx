@@ -169,6 +169,29 @@ describe("DecisionCard", () => {
     expect(ipc.answerAsk).toHaveBeenCalledWith("c1", "a1", { optionIndex: 0 });
   });
 
+  it("an agent asking to connect a tool gets Allow (held) and Not now, with the command and its reason", async () => {
+    vi.useFakeTimers();
+    const ipc = await import("@/lib/ipc");
+    const { container } = mount(
+      ask({
+        ...grant({ tool: "mcp-connect:memory", title: "to remember the plan", detail: "npx -y @modelcontextprotocol/server-memory" }),
+        options: ["Allow", "Not now"],
+      }),
+    );
+    expect(container.querySelector('[data-part="effect"]')!.textContent).toContain("Allow connects this tool for every agent on Mike's mbp. It runs:");
+    expect(screen.getByTestId("ask-detail").textContent).toBe("npx -y @modelcontextprotocol/server-memory");
+    expect(screen.getByText("Builder says: “to remember the plan”")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Not now" })).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
+    await act(async () => {});
+    expect(ipc.answerAsk).toHaveBeenCalledWith("c1", "a1", { decline: true });
+    const allow = screen.getByRole("button", { name: /^Allow \(hold/ });
+    fireEvent.pointerDown(allow);
+    act(() => vi.advanceTimersByTime(HOLD_MS));
+    await act(async () => {});
+    expect(ipc.answerAsk).toHaveBeenCalledWith("c1", "a1", { optionIndex: 0 });
+  });
+
   it("a call too large to review offers only Deny", () => {
     mount(ask(grant({ tooLarge: true })));
     expect(screen.queryByRole("button", { name: /Allow/ })).toBeNull();

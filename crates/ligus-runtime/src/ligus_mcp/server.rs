@@ -118,6 +118,8 @@ impl Budgets {
 pub mod decision;
 #[path = "access.rs"]
 pub mod access;
+#[path = "connect.rs"]
+pub mod connect;
 
 /// What the server needs from its host.
 pub trait LigusHost: Send + Sync {
@@ -139,6 +141,19 @@ pub trait LigusHost: Send + Sync {
     /// uploaded. A host that can't keep files refuses offers.
     fn stage_attachment(&self, _proposal_id: Uuid, _sha256: &str, _bytes: &[u8]) -> Result<(), String> {
         Err("this host can't offer files".into())
+    }
+    /// MCP servers other tools set up on this device, for a chat of
+    /// `workspace_id` ([`crate::mcp_detect`]: names only, never env or
+    /// header values). `None`: this host doesn't look.
+    fn detect_mcp(&self, _workspace_id: Uuid, _chat_id: Uuid) -> Option<Vec<crate::mcp_detect::DetectedMcp>> {
+        None
+    }
+    /// Run the Connect a tool setup flow on this device for `workspace_id`
+    /// as its person (`dry_run`: the gates and checks only, nothing
+    /// written or started). Blocking (the handshake starts the server).
+    /// `None`: this host can't connect tools.
+    fn connect_tool(&self, _workspace_id: Uuid, _inputs: &crate::setup::Inputs, _dry_run: bool) -> Option<crate::setup::Outcome> {
+        None
     }
 }
 
@@ -515,7 +530,7 @@ impl LigusMcp {
             "ligus_propose_diff" | "ligus_propose_decision" | "ligus_propose_command" | "ligus_propose_workflow" | "ligus_open_alternatives"
             | "ligus_offer_file" => Some(0),
             "ligus_handoff" => Some(1),
-            "ligus_ask_human" | "ligus_ask_person" | "ligus_ask_room" | "ligus_request_access" => Some(2),
+            "ligus_ask_human" | "ligus_ask_person" | "ligus_ask_room" | "ligus_request_access" | "ligus_add_mcp_server" => Some(2),
             _ => None,
         };
         if let Some(k) = kind {
@@ -525,7 +540,7 @@ impl LigusMcp {
                 _ => (&mut c.asks, b.max_asks, "maxAsks", &mut cc.asks, cb.max_asks, "cascadeAsks"),
             };
             // A card past the asks budget posts nothing (section 4.1).
-            let card = matches!(tool, "ligus_ask_person" | "ligus_ask_room" | "ligus_request_access");
+            let card = matches!(tool, "ligus_ask_person" | "ligus_ask_room" | "ligus_request_access" | "ligus_add_mcp_server");
             let over = |name: &str| if card { ToolResult::err(Outcome::Budget, json!({"error": "ask_budget", "budget": name})) } else { exhausted(name) };
             if *n >= max {
                 return Err(over(name));
@@ -952,6 +967,8 @@ impl LigusMcp {
             "ligus_ask_person" => Box::pin(self.ask_card(st, &ctx, args, true)).await,
             "ligus_ask_room" => Box::pin(self.ask_card(st, &ctx, args, false)).await,
             "ligus_request_access" => Box::pin(self.request_access(st, &ctx, args)).await,
+            "ligus_add_mcp_server" => Box::pin(self.add_mcp_server(st, &ctx, args)).await,
+            "ligus_detect_mcp_servers" => (self.detect_mcp_servers(&ctx).await, None),
             "ligus_report" => {
                 let status = s("status");
                 if !matches!(status.as_str(), "done" | "blocked" | "needsReview") {

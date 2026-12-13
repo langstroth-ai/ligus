@@ -44,6 +44,27 @@ impl LigusHost for AppHost {
         crate::attachments::stage(&state.data_dir, proposal_id, sha256, bytes)
     }
 
+    /// `ligus_detect_mcp_servers`: the configs of this device's person and
+    /// of the chat's workspace folders (its own checkout first).
+    fn detect_mcp(&self, workspace_id: Uuid, chat_id: Uuid) -> Option<Vec<ligus_runtime::mcp_detect::DetectedMcp>> {
+        let state = self.app.state::<AppState>();
+        let checkout = crate::repos_ui::chat_checkout(&state, chat_id);
+        Some(crate::setup_ui::detect_mcp(&state, workspace_id, checkout))
+    }
+
+    /// `ligus_add_mcp_server`: the desktop's own Connect a tool flow for the
+    /// chat's workspace, run as this device's person once they allowed it.
+    fn connect_tool(&self, workspace_id: Uuid, inputs: &ligus_runtime::setup::Inputs, dry_run: bool) -> Option<ligus_runtime::setup::Outcome> {
+        use ligus_runtime::setup::{self, FlowId, RunOpts, Secrets};
+        let mut ops = crate::setup_ui::DesktopOps::in_workspace(&self.app, workspace_id);
+        let out = setup::run(FlowId::Tool, &mut ops, inputs, &Secrets::new(), &RunOpts { dry_run, ..Default::default() });
+        if !dry_run && out.done {
+            // The Tools pane and Settings list the new server.
+            let _ = self.app.emit("workspace://synced", 1);
+        }
+        Some(out)
+    }
+
     /// The code host of the turn's own chat (review F14): its repo's
     /// checkout on this device, else its workspace's bound folder; never
     /// the folder the window happens to show (another chat's forge and

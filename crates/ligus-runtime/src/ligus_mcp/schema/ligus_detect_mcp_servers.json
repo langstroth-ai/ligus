@@ -1,0 +1,9 @@
+{
+  "description": "List the MCP servers other tools already set up on this device (Claude Code, Claude Desktop, Cursor, Windsurf, VS Code, a project's .mcp.json): each server's id, its command or URL, where it was found, whether Ligus already has it, and why it can't be added in one click (problem) or that it needs a token the person must enter (needsToken). Read-only; environment variable and header values are never read out. To add one, call ligus_add_mcp_server with its id as detected.",
+  "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "type": "object"
+  },
+  "name": "ligus_detect_mcp_servers"
+}
