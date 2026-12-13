@@ -318,6 +318,10 @@ pub enum FlowRecord {
     MemoryProposalDecided(crate::memory::MemoryDecision),
     /// One writer's live task state on this chat (chat log).
     TaskState(crate::memory::TaskStateUpdate),
+    /// A person asks the host running a turn to stop it (chat log; humans
+    /// only, as themselves). The running host honours it if the requester
+    /// may stop that turn.
+    TurnStopRequested(TurnStopRequest),
     /// A record type from a newer build — kept in the log, inert here.
     #[serde(other)]
     Unknown,
@@ -350,6 +354,7 @@ impl FlowRecord {
             FlowRecord::MemoryProposed(_) => "memoryProposed",
             FlowRecord::MemoryProposalDecided(_) => "memoryProposalDecided",
             FlowRecord::TaskState(_) => "taskState",
+            FlowRecord::TurnStopRequested(_) => "turnStopRequested",
             FlowRecord::Unknown => "unknown",
         }
     }
@@ -447,6 +452,9 @@ pub struct FlowState {
     /// Live task-state slots (chat log).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tasks: Vec<crate::memory::TaskSlot>,
+    /// Requests to stop a running turn, oldest first (chat log).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stop_requests: Vec<TurnStopRequest>,
 }
 
 /// Bounds on asks and tool summaries (fold rules, `authz::bounds`).
@@ -686,6 +694,30 @@ pub struct HumanAnswered {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub revokes: bool,
 }
+
+/// A Stop pressed on one device for a turn another device or host runs: a
+/// signed request the running host reads after a sync and honours through
+/// its own `TurnStops`, if `requester` may stop the turn (the person whose
+/// message started it, the agent's owner, or a workspace Admin). An older
+/// build decodes it as [`FlowRecord::Unknown`] and never acts on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TurnStopRequest {
+    /// The turn's reply placeholder.
+    pub message_id: Uuid,
+    /// The message the turn answers, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_id: Option<Uuid>,
+    /// The responding agent (`None`: the chat's primary runtime).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<Uuid>,
+    /// The actor who asked; must be the event's signed author.
+    pub requester: String,
+    pub at_ms: i64,
+}
+
+/// Stop requests a chat keeps folded (the oldest drop first).
+pub const MAX_STOP_REQUESTS: usize = 256;
 
 /// An ask and its settlement, as folded.
 ///
@@ -1089,6 +1121,15 @@ impl FlowState {
             | FlowRecord::MemoryProposed(_)
             | FlowRecord::MemoryProposalDecided(_)
             | FlowRecord::TaskState(_) => {}
+            FlowRecord::TurnStopRequested(r) => {
+                if !self.stop_requests.iter().any(|x| x.message_id == r.message_id && x.requester == r.requester) {
+                    self.stop_requests.push(r.clone());
+                    if self.stop_requests.len() > MAX_STOP_REQUESTS {
+                        let drop = self.stop_requests.len() - MAX_STOP_REQUESTS;
+                        self.stop_requests.drain(..drop);
+                    }
+                }
+            }
             FlowRecord::Unknown => {}
         }
     }

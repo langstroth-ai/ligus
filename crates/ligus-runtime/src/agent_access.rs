@@ -488,6 +488,12 @@ impl ChatService {
         Ok(day)
     }
 
+    /// Take back a turn [`Self::record_agent_turn`] counted on `day` (one
+    /// stopped before its model ran).
+    pub fn refund_agent_turn(&self, agent: Uuid, requester: &str, day: &str) -> Result<()> {
+        Ok(self.store().refund_agent_turn(agent, requester, day)?)
+    }
+
     /// Add a finished turn's estimated cost to `day`'s count (`None`: the
     /// runtime reported no usage).
     pub fn record_agent_cost(&self, workspace_id: Uuid, agent: Uuid, requester: &str, day: &str, usd: Option<f64>) -> Result<()> {
