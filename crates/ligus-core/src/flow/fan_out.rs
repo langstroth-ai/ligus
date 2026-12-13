@@ -71,12 +71,13 @@ impl Group<'_> {
         self.workers.len() >= self.expected && self.workers.iter().all(|w| w.reply.is_some())
     }
 
-    /// The last worker reply, by transcript position.
-    fn last_reply<'s>(&self, session: &'s ChatSession) -> Option<(usize, Uuid)> {
+    /// The last worker reply, by transcript position (where it finished,
+    /// not where its placeholder went): its index in `transcript`.
+    fn last_reply(&self, transcript: &[&ChatMessage]) -> Option<(usize, Uuid)> {
         self.workers
             .iter()
             .filter_map(|w| w.reply)
-            .filter_map(|r| session.message_index(r.id).map(|i| (i, r.id)))
+            .filter_map(|r| transcript.iter().position(|m| m.id == r.id).map(|i| (i, r.id)))
             .max_by_key(|(i, _)| *i)
     }
 }
@@ -162,13 +163,14 @@ pub struct Join {
 /// gathered by the device that runs it.)
 pub fn pending_joins(session: &ChatSession) -> Vec<Join> {
     let mut out = Vec::new();
+    let transcript = session.transcript();
     for g in groups(session) {
         let Some(coordinator) = g.coordinator else { continue };
         if !g.complete() {
             continue;
         }
-        let Some((at, trigger)) = g.last_reply(session) else { continue };
-        let answered = session.messages[at + 1..].iter().any(|m| is_reply(m) && m.responder_id == Some(coordinator));
+        let Some((at, trigger)) = g.last_reply(&transcript) else { continue };
+        let answered = transcript[at + 1..].iter().any(|m| is_reply(m) && m.responder_id == Some(coordinator));
         if !answered {
             out.push(Join { group: g.group, coordinator, coordinator_name: g.coordinator_name.clone(), trigger });
         }
@@ -283,6 +285,28 @@ mod tests {
         let done = reply(lead, "lead", rb_id, "Both parts are in.");
         assert_eq!(thread_anchor(&s, &done), None);
         s.messages.push(done);
+        assert!(pending_joins(&s).is_empty());
+    }
+
+    /// The join answers the worker that finished last, not the one whose
+    /// placeholder came last.
+    #[test]
+    fn the_join_answers_the_last_reply_to_finish() {
+        use crate::SessionEvent;
+        let (mut s, lead, a, b, anchor, _) = world();
+        let mut ra = reply(a, "a", anchor, "");
+        ra.is_streaming = true;
+        let mut rb = reply(b, "b", anchor, "");
+        rb.is_streaming = true;
+        let (ra_id, rb_id) = (ra.id, rb.id);
+        s.apply(&SessionEvent::MessageAppended { message: ra });
+        s.apply(&SessionEvent::MessageAppended { message: rb });
+        s.apply(&SessionEvent::MessageCompleted { message_id: rb_id, body: "b done".into(), outcome: None });
+        s.apply(&SessionEvent::MessageCompleted { message_id: ra_id, body: "a done".into(), outcome: None });
+        let joins = pending_joins(&s);
+        assert_eq!(joins.iter().map(|j| j.trigger).collect::<Vec<_>>(), [ra_id]);
+        // A coordinator reply posted after it answers the join.
+        s.apply(&SessionEvent::MessageAppended { message: reply(lead, "lead", ra_id, "Both parts are in.") });
         assert!(pending_joins(&s).is_empty());
     }
 

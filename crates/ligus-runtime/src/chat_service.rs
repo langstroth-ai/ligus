@@ -192,6 +192,10 @@ pub struct ChatService {
     /// so "how long has this holder been silent" restarts at every new
     /// holder whichever path asks (both gates, the watcher, the worker).
     dispatch_seen: std::collections::HashMap<Uuid, (Option<Uuid>, u32, std::time::Instant)>,
+    /// Contested turns this device holds and waits to see settled before it
+    /// runs them: per claim key, the store row its claim is at or below and
+    /// since when ([`ChatService::dispatch_turn`]).
+    settling: std::collections::HashMap<Uuid, (i64, std::time::Instant)>,
     /// Where every append is published ([`ChatService::subscribe`]).
     changes: ChangeFeed,
 }
@@ -262,6 +266,7 @@ impl ChatService {
             chunk_flushed: std::collections::HashMap::new(),
             reply_runs: std::collections::HashMap::new(),
             dispatch_seen: std::collections::HashMap::new(),
+            settling: std::collections::HashMap::new(),
             changes: ChangeFeed::default(),
         }
     }
@@ -1835,9 +1840,49 @@ impl ChatService {
     /// chat's repo, how long it has waited and whether the holder is live
     /// on the presence channel. Whether the holder is gone (revoked, or no
     /// longer a member's) is read from the current roster here.
+    ///
+    /// A contested turn (`ctx.contested`: several hosts may claim it at once)
+    /// runs only once this device's claim has settled: the relay took it and
+    /// a pull after that still leaves this device the holder in the fold's
+    /// claim order. Until then it is a short [`Step::Wait`]
+    /// ([`Self::settling`] says so), at most
+    /// [`ligus_core::dispatch::SETTLE_TIMEOUT`].
+    ///
+    /// [`Step::Wait`]: ligus_core::dispatch::Step::Wait
     pub fn dispatch_turn(&mut self, session_id: Uuid, workspace_id: Uuid, trigger: Uuid, agent: Option<Uuid>, ctx: DispatchCtx) -> Result<ligus_core::dispatch::Step> {
-        use ligus_core::dispatch::{self as d, Step};
         let key = ligus_core::turn_claim_key(trigger, agent);
+        // Read before the fold: a pull that settled through it is in it.
+        let settled = crate::sync_service::settled_through(workspace_id);
+        let contested = ctx.contested;
+        let step = self.dispatch_step(session_id, workspace_id, trigger, key, ctx)?;
+        if !contested || step != ligus_core::dispatch::Step::Run {
+            self.settling.remove(&key);
+            return Ok(step);
+        }
+        if self.settling.len() >= 8192 {
+            self.settling.clear();
+        }
+        let now = std::time::Instant::now();
+        let (row, since) = match self.settling.get(&key) {
+            Some(x) => *x,
+            // The claim (written now, or before) is at or below this row.
+            None => *self.settling.entry(key).or_insert((self.store.max_row_id()?, now)),
+        };
+        if settled.is_some_and(|s| s >= row) || now.duration_since(since) >= ligus_core::dispatch::SETTLE_TIMEOUT {
+            self.settling.remove(&key);
+            return Ok(step);
+        }
+        Ok(ligus_core::dispatch::Step::Wait(SETTLE_POLL))
+    }
+
+    /// Whether this device holds the contested turn `trigger` (for `agent`)
+    /// and is waiting to see its claim settled before running it.
+    pub fn settling(&self, trigger: Uuid, agent: Option<Uuid>) -> bool {
+        self.settling.contains_key(&ligus_core::turn_claim_key(trigger, agent))
+    }
+
+    fn dispatch_step(&mut self, session_id: Uuid, workspace_id: Uuid, trigger: Uuid, key: Uuid, ctx: DispatchCtx) -> Result<ligus_core::dispatch::Step> {
+        use ligus_core::dispatch::{self as d, Step};
         let Some(session) = self.load_in(workspace_id, session_id)? else { return Ok(Step::StandDown) };
         // How long this device has watched the current holder (or, with no
         // holder, the unclaimed turn): the caller's word, or this service's
@@ -3981,6 +4026,9 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
 /// hand-off starts its receiver wherever that agent runs, exactly once: a
 /// duplicate delivery folds to the same card, and the receiver's reply
 /// (stamped as answering the handing reply) clears it.
+/// How often a contested turn's claim is looked at while it settles.
+pub const SETTLE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// What only a dispatch site knows about a turn ([`ChatService::dispatch_turn`]).
 pub struct DispatchCtx<'a> {
     /// `turn_runs_here` at this gate (a local-only or solo device always is).
@@ -3991,13 +4039,17 @@ pub struct DispatchCtx<'a> {
     pub waited: std::time::Duration,
     /// Whether a device beats on the presence channel now.
     pub holder_live: &'a dyn Fn(Uuid) -> bool,
+    /// Several hosts may claim this turn at once (a pool agent, "Run here
+    /// this time"): run it only once the claim has settled over the relay.
+    /// `false` for an uncontested turn and a local-only workspace.
+    pub contested: bool,
 }
 
 impl<'a> DispatchCtx<'a> {
     /// An eligible device with no repo to cover, that hasn't waited, and
     /// sees every holder as live (so it never hands a turn over).
     pub fn plain(holder_live: &'a dyn Fn(Uuid) -> bool) -> Self {
-        Self { eligible: true, coverage: ligus_core::dispatch::Coverage::NoRepo, waited: std::time::Duration::ZERO, holder_live }
+        Self { eligible: true, coverage: ligus_core::dispatch::Coverage::NoRepo, waited: std::time::Duration::ZERO, holder_live, contested: false }
     }
 }
 
@@ -4586,7 +4638,7 @@ mod tests {
         fn silent(_: Uuid) -> bool {
             false
         }
-        let ctx = |waited, holder_live: &'static dyn Fn(Uuid) -> bool| DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited, holder_live };
+        let ctx = |waited, holder_live: &'static dyn Fn(Uuid) -> bool| DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited, holder_live, contested: false };
         assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(std::time::Duration::ZERO, &silent)).unwrap(), Step::Wait(_)));
         assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(CLAIM_TIMEOUT, &live)).unwrap(), Step::Wait(_)), "a live holder keeps it");
         assert_eq!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(CLAIM_TIMEOUT, &silent)).unwrap(), Step::Run);
@@ -4606,6 +4658,47 @@ mod tests {
         assert!(s.messages.iter().find(|m| m.id == late_id).unwrap().superseded);
         assert_eq!(s.turn_dispatch[&trigger].answer, Some(ours));
         assert_eq!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(CLAIM_TIMEOUT, &silent)).unwrap(), Step::StandDown);
+    }
+
+    /// A contested turn (a pool agent) runs only once this device's claim
+    /// has settled over the relay. Device A claimed at the same time and
+    /// its claim sorts first: once the pull brings it in, A runs it and
+    /// this device doesn't, though its own claim was folded first here.
+    #[test]
+    fn a_contested_claim_runs_only_once_it_has_settled() {
+        use ligus_core::dispatch::{Coverage, Step};
+        fn live(_: Uuid) -> bool {
+            true
+        }
+        let ctx = |contested| DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited: std::time::Duration::ZERO, holder_live: &live, contested };
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let chat = svc.create_chat("A", wid, "anthropic").unwrap();
+        // Alone: it waits for the round trip, then runs.
+        let first = svc.post_user_message(chat.id, wid, "@pool go").unwrap().id;
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, first, None, ctx(true)).unwrap(), Step::Wait(_)));
+        assert!(svc.settling(first, None));
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, first, None, ctx(true)).unwrap(), Step::Wait(_)), "not settled yet");
+        crate::sync_service::note_settled(wid, svc.store.max_row_id().unwrap());
+        assert_eq!(svc.dispatch_turn(chat.id, wid, first, None, ctx(true)).unwrap(), Step::Run);
+        assert!(!svc.settling(first, None));
+        // A race: A's claim, made before it saw ours, sorts first.
+        let trigger = svc.post_user_message(chat.id, wid, "@pool again").unwrap().id;
+        let (device_a, key_a) = (Uuid::new_v4(), SigningKeypair::generate().unwrap());
+        let mut env = svc.draft_signed(chat.id, wid, SessionEvent::TurnClaimed { trigger_id: trigger, device_id: device_a, epoch: 0, supersedes: None, repo_id: None }).unwrap();
+        env.event_id = Uuid::from_u128(1);
+        ligus_core::crypto::sign_envelope(&mut env, device_a, &key_a);
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(true)).unwrap(), Step::Wait(_)), "holds it here, but waits");
+        assert_eq!(svc.load(chat.id).unwrap().unwrap().turn_claims[&trigger], svc.device_id());
+        // The round trip brings A's claim in.
+        assert!(svc.store.ingest(&env).unwrap());
+        crate::sync_service::note_settled(wid, svc.store.max_row_id().unwrap());
+        assert_eq!(svc.load(chat.id).unwrap().unwrap().turn_claims[&trigger], device_a);
+        assert!(matches!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx(true)).unwrap(), Step::Wait(_)), "A runs it");
+        assert!(!svc.settling(trigger, None));
+        // Uncontested: today's fast path.
+        let plain = svc.post_user_message(chat.id, wid, "@host go").unwrap().id;
+        assert_eq!(svc.dispatch_turn(chat.id, wid, plain, None, ctx(false)).unwrap(), Step::Run);
     }
 
     /// A turn's takeover age is read from its trigger's signed envelope
@@ -4640,7 +4733,7 @@ mod tests {
             env.timestamp = ligus_core::Timestamp::from_unix_seconds(ligus_core::Timestamp::now().inner().unix_timestamp() - 30);
             ligus_core::crypto::sign_envelope(&mut env, device_a, &key_a);
             assert!(svc.store.ingest(&env).unwrap());
-            let ctx = DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited: CLAIM_TIMEOUT, holder_live: &silent };
+            let ctx = DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited: CLAIM_TIMEOUT, holder_live: &silent, contested: false };
             assert_eq!(svc.dispatch_turn(chat.id, wid, trigger, None, ctx).unwrap(), expect, "envelope_old={envelope_old}");
         }
     }

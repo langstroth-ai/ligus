@@ -66,6 +66,11 @@ pub const TAKEOVER_MAX_AGE: Duration = Duration::from_secs(15 * 60);
 /// At most this many claim generations per turn (a hand-over from a holder
 /// that is gone at its position may go past it).
 pub const MAX_TURN_EPOCH: u32 = 64;
+/// The longest a device waits for its claim on a contested turn (a pool
+/// agent, a "Run here this time") to settle, that is for the relay to take
+/// it and a pull after that to show no earlier claim, before it runs anyway
+/// (the fold still fences a second answer).
+pub const SETTLE_TIMEOUT: Duration = Duration::from_secs(15);
 /// A device holds one turn at most this many times (no hand-over to itself,
 /// and no ping-pong between a member's own devices up to the epoch cap).
 pub const MAX_HOLDS_PER_DEVICE: usize = 2;

@@ -1569,8 +1569,12 @@ export function ChatView({
           )}
           {(() => {
             // Cards whose turn isn't drawn as a stored message yet (it still
-            // streams), or that have no turn (an outside prompt).
-            const shownTurns = new Set(messages.filter((m) => !streams.has(m.id) && !activity.has(m.id)).map((m) => m.id));
+            // streams), whose turn is a fan-out worker's reply (drawn in its
+            // coordinator's strip, not in line), or that have no turn (an
+            // outside prompt).
+            const shownTurns = new Set(
+              messages.filter((m) => !streams.has(m.id) && !activity.has(m.id) && !threaded.has(m.id)).map((m) => m.id),
+            );
             return [...asksByTurn.entries()]
               .filter(([turn]) => !shownTurns.has(turn))
               .flatMap(([, list]) => list.filter((a) => a.live))

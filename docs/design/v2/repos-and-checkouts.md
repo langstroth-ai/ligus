@@ -1026,7 +1026,16 @@ longer a member, in the current roster).
 | otherwise | wait and look again |
 
 A claim is followed by a re-fold; the device runs only if it is then the
-holder. A non-covering holder of a repo chat runs the host gate, which
+holder. A **contested** turn (a `pool` agent on a worker, "Run here this
+time" on a desktop while the host may hold an unsynced claim) runs only
+once the claim has settled: the relay took every event stored up to it and
+a pull completed after that (`sync_service::settled_through`), and the
+re-fold still names this device. Until then the device waits (polling
+every second, at most `SETTLE_TIMEOUT`, 15 s, after which it runs and the
+fold fences a duplicate). The winner is the fold's first claim on every
+device. Uncontested turns and local-only workspaces run at once, as before.
+Residual: a competitor whose claim sorts first but reaches the relay only
+after this device's pull still runs, and one answer is hidden. A non-covering holder of a repo chat runs the host gate, which
 refuses with one reason ("No checkout of WeFit on mac-test"), so a turn
 either runs on a covering host or yields a refusal. A host that is
 **cloning** covers for claiming purposes only after the clone (it reports
