@@ -3927,14 +3927,17 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
                 continue;
             };
             let answered = session.messages[i + 1..].iter().any(|later| {
-                if later.role != MessageRole::Assistant || later.superseded {
+                if !matches!(later.role, MessageRole::Assistant | MessageRole::Agent) || later.superseded {
                     return false;
                 }
+                // By this agent: with several agents mentioned, each is its
+                // own turn, and another agent's reply doesn't answer it.
+                let by_agent = later.responder_id == Some(*aid) || (later.responder_id.is_none() && later.author == agent.name);
                 match later.reply_to_message_id {
                     // Precise per-request match: this reply answers exactly this
                     // mention. Two concurrent tasks to the same agent no longer
                     // collapse — a reply to the *other* task won't clear this one.
-                    Some(answers) => answers == m.id,
+                    Some(answers) => answers == m.id && by_agent,
                     // Legacy reply with no request id (pre-dates the field): fall
                     // back to the old author-name heuristic so existing
                     // transcripts still resolve. This is the only remaining path
@@ -4009,11 +4012,7 @@ impl<'a> DispatchCtx<'a> {
 /// another host.
 pub fn claim_receiver(session: &ChatSession, pm: &PendingMention) -> Option<Uuid> {
     let Some(m) = session.messages.iter().find(|m| m.id == pm.message_id) else { return Some(pm.agent_id) };
-    if m.role != MessageRole::User {
-        return Some(pm.agent_id);
-    }
-    let first = crate::mentions::parse_mentions(&m.body, session).agents.first().copied();
-    (first != Some(pm.agent_id)).then_some(pm.agent_id)
+    crate::turn_dispatch::claim_receiver_of(session, m, Some(pm.agent_id))
 }
 
 pub fn pending_turns(session: &ChatSession) -> Vec<PendingMention> {
@@ -4025,11 +4024,16 @@ pub fn pending_turns(session: &ChatSession) -> Vec<PendingMention> {
         let (Some(agent_id), Some(trigger)) = (ligus_core::flow::agent_from_key(&card.to), card.message_id) else { continue };
         let Some(agent) = session.workspace_agents.iter().find(|a| a.id == agent_id) else { continue };
         let Some(at) = session.messages.iter().position(|m| m.id == trigger) else { continue };
-        // Any later reply by the receiver consumes the hand-off (an @mention
-        // cascade of the same reply may have answered it first).
-        let answered = session.messages[at + 1..]
-            .iter()
-            .any(|m| matches!(m.role, MessageRole::Assistant | MessageRole::Agent) && m.responder_id == Some(agent_id) && !m.superseded);
+        // The hand-off's own answer consumes it: the receiver's reply to the
+        // handing reply (an @mention cascade of the same reply may have
+        // answered it first). Its reply to someone else's later message
+        // leaves the hand-off open.
+        let answered = session.messages[at + 1..].iter().any(|m| {
+            matches!(m.role, MessageRole::Assistant | MessageRole::Agent)
+                && m.responder_id == Some(agent_id)
+                && !m.superseded
+                && m.reply_to_message_id.is_some_and(|r| ligus_core::dispatch::trigger_of(session, r) == trigger)
+        });
         if !answered {
             out.retain(|p| p.agent_id != agent_id);
             out.push(PendingMention { session_id: session.id, message_id: trigger, agent_id, agent_name: agent.name.clone() });
@@ -4076,6 +4080,10 @@ pub fn open_cascade(session: &ChatSession) -> Option<(&ChatMessage, &ligus_core:
 /// hand it to @coder or @chat") used to wake each of them on its host, so a
 /// greeting drew a reply from every agent. The desktop's inline cascade and
 /// every host's queue use this same rule, so exactly one responder runs.
+///
+/// Never an agent already in this cascade ([`cascade_visited`]): an A→B→A
+/// ping-pong stops at B on every path (the inline loop, a sync-triggered
+/// turn, a host's queue), not only in the loop that started it.
 pub fn cascade_target<'a>(session: &'a ChatSession, reply: &ChatMessage) -> Option<&'a ligus_core::WorkspaceAgent> {
     if !matches!(reply.role, MessageRole::Assistant | MessageRole::Agent)
         || reply.superseded
@@ -4092,6 +4100,36 @@ pub fn cascade_target<'a>(session: &'a ChatSession, reply: &ChatMessage) -> Opti
         // The one named first in the reply (ties: roster order, which every
         // device shares).
         .min_by_key(|a| lower.find(&format!("@{}", a.name.to_lowercase())).unwrap_or(usize::MAX))
+        .filter(|a| !cascade_visited(session, reply).contains(&a.id))
+}
+
+/// The agents already in the cascade `reply` belongs to, read from the
+/// transcript so every device and path agrees: the agent of each reply on
+/// its `reply_to` chain back to the person's message (`reply` included),
+/// and every agent that message mentions (each answers it as its own turn).
+pub fn cascade_visited(session: &ChatSession, reply: &ChatMessage) -> Vec<Uuid> {
+    let agent_of = |m: &ChatMessage| match m.responder_id {
+        Some(id) => Some(id),
+        None => session.workspace_agents.iter().find(|a| a.name == m.author).map(|a| a.id),
+    };
+    let mut out = Vec::new();
+    let mut m = reply;
+    // Bounded by the chat's length, so a malformed chain can't loop.
+    for _ in 0..=session.messages.len() {
+        match m.role {
+            MessageRole::User => {
+                out.extend(crate::mentions::parse_mentions(&m.body, session).agents);
+                break;
+            }
+            MessageRole::Assistant | MessageRole::Agent => out.extend(agent_of(m)),
+            MessageRole::System => {}
+        }
+        let Some(to) = m.reply_to_message_id else { break };
+        let to = ligus_core::dispatch::trigger_of(session, to);
+        let Some(next) = session.messages.iter().find(|x| x.id == to) else { break };
+        m = next;
+    }
+    out
 }
 
 /// Resolve a workspace runtime's credential to a usable secret — where a
@@ -4785,6 +4823,96 @@ mod tests {
             !pend.iter().any(|p| p.agent_name == "Scout"),
             "an agent's self-mention never re-triggers itself"
         );
+    }
+
+    /// A reply to `to` by `agent`.
+    fn reply_by(agent: &WorkspaceAgent, to: Uuid, body: &str) -> ligus_core::ChatMessage {
+        let mut m = ligus_core::ChatMessage::new(MessageRole::Agent, &agent.name, body);
+        m.responder_id = Some(agent.id);
+        m.reply_to_message_id = Some(to);
+        m
+    }
+
+    /// "@coder @reviewer …": @coder's reply doesn't answer @reviewer's turn.
+    #[test]
+    fn each_mentioned_agent_stays_queued_until_it_answers() {
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        let (coder, reviewer) = (WorkspaceAgent::new("coder", "r"), WorkspaceAgent::new("reviewer", "r"));
+        s.workspace_agents = vec![coder.clone(), reviewer.clone()];
+        let ask = ligus_core::ChatMessage::new(MessageRole::User, "ana", "@coder @reviewer have a look");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        assert_eq!(pending_mentions(&s).len(), 2);
+        s.messages.push(reply_by(&coder, ask_id, "looks fine"));
+        let pend = pending_mentions(&s);
+        assert_eq!(pend.iter().map(|p| (p.message_id, p.agent_id)).collect::<Vec<_>>(), vec![(ask_id, reviewer.id)]);
+        assert_eq!(claim_receiver(&s, &pend[0]), crate::turn_dispatch::claim_receiver_of(&s, &s.messages[0], Some(reviewer.id)));
+    }
+
+    /// A→B→A: B's reply @mentions A, who already ran in this cascade. No
+    /// path starts A again (the inline loop stopped there; a sync-triggered
+    /// turn and a host's queue read the same rule off the transcript).
+    #[test]
+    fn a_cascade_never_revisits_an_agent() {
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        let (a, b, c) = (WorkspaceAgent::new("alpha", "r"), WorkspaceAgent::new("beta", "r"), WorkspaceAgent::new("gamma", "r"));
+        s.workspace_agents = vec![a.clone(), b.clone(), c.clone()];
+        let ask = ligus_core::ChatMessage::new(MessageRole::User, "ana", "@alpha start");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        let a1 = reply_by(&a, ask_id, "@beta over to you");
+        let a1_id = a1.id;
+        s.messages.push(a1);
+        assert_eq!(open_cascade(&s).map(|(_, x)| x.id), Some(b.id), "a new agent: handed on");
+        s.messages.push(reply_by(&b, a1_id, "@alpha back to you"));
+        assert!(open_cascade(&s).is_none(), "alpha already ran in this cascade");
+        assert!(!pending_mentions(&s).iter().any(|p| p.agent_id == a.id));
+        assert!(cascade_target(&s, s.messages.last().unwrap()).is_none());
+        // A new agent further down the chain is still handed on.
+        s.messages.last_mut().unwrap().body = "@gamma your turn".into();
+        assert_eq!(open_cascade(&s).map(|(_, x)| x.id), Some(c.id));
+    }
+
+    /// A hand-off is consumed by its own answer (the receiver's reply to the
+    /// handing reply), not by the receiver answering someone else.
+    #[test]
+    fn only_its_own_answer_consumes_a_handoff() {
+        let mut s = ligus_core::ChatSession::new("t", Uuid::nil(), "rt");
+        let (scout, nova) = (WorkspaceAgent::new("scout", "r"), WorkspaceAgent::new("nova", "r"));
+        s.workspace_agents = vec![scout.clone(), nova.clone()];
+        let ask = ligus_core::ChatMessage::new(MessageRole::User, "ana", "@scout start");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        let handing = reply_by(&scout, ask_id, "handing this on");
+        let handing_id = handing.id;
+        s.messages.push(handing);
+        s.flow.handoffs.push(ligus_core::flow::HandoffCard {
+            id: Uuid::new_v4(),
+            from: scout.id.to_string(),
+            to: nova.id.to_string(),
+            from_name: scout.name.clone(),
+            to_name: nova.name.clone(),
+            message_id: Some(handing_id),
+            task: "task".into(),
+            task_class: "general".into(),
+            branch: String::new(),
+            files: vec![],
+            quality: Default::default(),
+            via: "tool".into(),
+            parcel: None,
+            at_ms: 0,
+            fan_out: None,
+        });
+        let queued = |s: &ligus_core::ChatSession| pending_turns(s).iter().any(|p| p.agent_id == nova.id && p.message_id == handing_id);
+        assert!(queued(&s));
+        // Another person asks nova something else; nova answers them.
+        let other = ligus_core::ChatMessage::new(MessageRole::User, "ben", "@nova quick question");
+        let other_id = other.id;
+        s.messages.push(other);
+        s.messages.push(reply_by(&nova, other_id, "sure"));
+        assert!(queued(&s), "nova's reply to ben leaves the hand-off open");
+        s.messages.push(reply_by(&nova, handing_id, "on it"));
+        assert!(!queued(&s));
     }
 
     /// A teammate's message that lands after an agent's hand-off doesn't

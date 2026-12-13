@@ -237,7 +237,7 @@ pub(crate) async fn run_turn_here(
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
     let trigger = Uuid::parse_str(&trigger_id).map_err(map_err)?;
     let use_cc = use_claude_code == Some(true);
-    let (workspace_id, responder) = {
+    let (workspace_id, responder, receiver) = {
         let svc = state.service.lock().unwrap();
         let s = svc.load_resolving(sid).map_err(map_err)?.ok_or("unknown chat")?;
         let links = svc.device_links(s.workspace_id).unwrap_or_default();
@@ -257,6 +257,9 @@ pub(crate) async fn run_turn_here(
         let me = svc.author().id.clone();
         let my_person = links.person(&me).to_string();
         let agent = p.agent.clone();
+        // The waiting agent's own turn: a later agent the message mentions
+        // is claimed under its own key.
+        let receiver = ligus_runtime::turn_dispatch::claim_receiver_of(&s, m, agent.as_ref().map(|a| a.id));
         if use_cc {
             if !claude_code_fits(&p.route, agent.as_ref(), &links, &me, &local_host) {
                 return Err("Claude Code stands in only for your own agent's turn that can't run here".into());
@@ -270,12 +273,12 @@ pub(crate) async fn run_turn_here(
         if use_cc {
             responder.runtime = state.claude_code_runtime();
         }
-        (s.workspace_id, responder)
+        (s.workspace_id, responder, receiver)
     };
     if !crate::agent_turn_allowed(&state, sid, workspace_id, trigger, &responder, true) {
         return Err("this agent's access rules don't let it answer that here".into());
     }
-    match crate::dispatch_here(&state, sid, workspace_id, trigger, None, true, std::time::Duration::ZERO)? {
+    match crate::dispatch_here(&state, sid, workspace_id, trigger, receiver, true, std::time::Duration::ZERO)? {
         ligus_core::dispatch::Step::Run => {}
         _ => return Err("another device is answering it".into()),
     }
