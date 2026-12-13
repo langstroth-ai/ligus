@@ -22,6 +22,14 @@ use super::{ChatError, ChatService, Result};
 #[cfg(any(test, feature = "test-presence"))]
 pub use ligus_core::testkit::test_recovery_key;
 
+/// A device-local presence (the sandbox off-switch): how it was confirmed
+/// and whose it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalPresence {
+    pub via: &'static str,
+    pub account: Uuid,
+}
+
 /// What a person confirms: the event and the digest their passkey signs.
 #[derive(Debug, Clone)]
 pub struct PresenceRequest {
@@ -154,7 +162,11 @@ pub fn summarize(payload: &SessionEvent) -> String {
         SessionEvent::ChatLockdownCleared { .. } => "Clear a chat's lockdown".into(),
         SessionEvent::DearthModeChanged { .. } => "Change Guarded mode".into(),
         // The sheet says what agents will reach on every host that runs them.
-        SessionEvent::WorkspaceSandboxSet { grants } => {
+        SessionEvent::WorkspaceSandboxSet { unsandboxed_turns: Some(rule), .. } => match rule {
+            ligus_core::sandbox::UnsandboxedTurns::Forbidden => "Forbid running agents without the sandbox in this workspace, on every device".into(),
+            _ => "Allow members to run their own agents without the sandbox on their own devices in this workspace".into(),
+        },
+        SessionEvent::WorkspaceSandboxSet { grants, .. } => {
             let paths = |g: &ligus_core::sandbox::PathGrants| g.read_only.len() + g.read_write.len();
             let agent_paths: usize = grants.agents.values().map(|a| a.read_only.len() + a.read_write.len()).sum();
             let shells: Vec<String> = grants.agents.iter().filter(|(_, a)| a.shell).map(|(id, _)| id.to_string()).collect();
@@ -306,6 +318,131 @@ impl ChatService {
         if !on {
             self.presence_draft = None;
         }
+    }
+
+    /// A passkey request for this device's person over a device-local
+    /// `challenge` (not an event: the sandbox off-switch), with the relying
+    /// party and credentials of `workspace_id`. `None` when this person has
+    /// no passkey there.
+    pub fn local_presence_request(&self, workspace_id: Uuid, challenge: [u8; 32], kind: &str, summary: &str) -> Result<Option<PresenceRequest>> {
+        let Some(account_id) = self.author.account_id else { return Ok(None) };
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+        let roster = timeline.current();
+        let credential_ids: Vec<String> =
+            roster.passkeys.get(&account_id).map(|m| m.iter().filter(|(_, k)| !k.recovery).map(|(id, _)| id.clone()).collect()).unwrap_or_default();
+        if credential_ids.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(PresenceRequest {
+            policy: roster.presence_policy.clone(),
+            challenge,
+            kind: kind.to_string(),
+            account_id,
+            credential_ids,
+            digest_short: ligus_core::keys::hex(&challenge[..8]),
+            summary: summary.to_string(),
+        }))
+    }
+
+    /// Verify a passkey or recovery-key assertion over a device-local
+    /// `challenge` (the sandbox off-switch) and say whose it is.
+    ///
+    /// On a person's own device the credential must be that person's (its
+    /// own account, or the person its member is linked to). A box (a service
+    /// member) has no person: whoever proves their presence at its terminal
+    /// is the person the switch is for, and must be a current human member
+    /// here and an Admin or Owner of every workspace on the box they are a
+    /// member of (every workspace the switch would apply to), at the current
+    /// roster. Returns how it was confirmed (`passkey` or `recovery-key`) and
+    /// that person's account.
+    pub fn verify_local_presence(&self, challenge: &[u8; 32], a: &PresenceAssertion) -> Result<LocalPresence> {
+        let deny = |why: &str| ChatError::Unauthorized(why.to_string());
+        let a_box = self.author.kind == ligus_core::ActorKind::Service;
+        for ws in self.store.workspace_ids()? {
+            if self.local_workspace_id == Some(ws) {
+                continue;
+            }
+            let Ok((_, timeline)) = self.store.load_config(ws, self.trusted_founder.as_deref(), self.local_workspace_id) else { continue };
+            let roster = timeline.current();
+            let Some((account, key)) = roster.passkeys.iter().find_map(|(acct, m)| m.get(&a.credential_id).map(|k| (*acct, k))) else { continue };
+            if a_box {
+                let human = roster.members.values().any(|m| m.account_id == Some(account) && m.kind == ligus_core::ActorKind::Human);
+                if !human {
+                    return Err(deny("that passkey isn't a current member's"));
+                }
+            } else {
+                let links = self.device_links(ws).unwrap_or_default();
+                let me = links.person(&self.author.id);
+                let mine = self.author.account_id == Some(account) || roster.members.get(me).and_then(|m| m.account_id) == Some(account);
+                if !mine {
+                    return Err(deny("that passkey isn't this device's person's"));
+                }
+            }
+            roster.presence_policy.with(|p| presence::verify_get(a, key, challenge, p)).map_err(|e| deny(&format!("presence: {}", e.0)))?;
+            if a_box {
+                if let Some(why) = self.box_off_switch_refusal(account) {
+                    return Err(deny(&why));
+                }
+            }
+            return Ok(LocalPresence { via: if key.recovery { "recovery-key" } else { "passkey" }, account });
+        }
+        Err(deny("no workspace on this device knows that passkey"))
+    }
+
+    /// The lowest role `account` holds as a human member of `workspace_id`
+    /// at its current roster (through device links: a linked device counts
+    /// as its person), or `None` when it isn't a member there.
+    fn account_role(&self, workspace_id: Uuid, account: Uuid) -> Option<ligus_core::WorkspaceRole> {
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id).ok()?;
+        let roster = timeline.current();
+        let links = self.device_links(workspace_id).unwrap_or_default();
+        roster
+            .members
+            .iter()
+            .filter(|(_, m)| m.account_id == Some(account) && m.kind == ligus_core::ActorKind::Human)
+            .map(|(id, m)| roster.members.get(links.person(id)).map_or(m.role, |p| p.role))
+            .min_by_key(|r| r.rank())
+    }
+
+    /// Whether a box's switch, set by `account`, may cover turns in
+    /// `workspace_id`: they are an Admin or Owner there now.
+    pub fn account_may_unsandbox_a_box(&self, workspace_id: Uuid, account: Uuid) -> bool {
+        self.account_role(workspace_id, account).is_some_and(|r| matches!(r, ligus_core::WorkspaceRole::Owner | ligus_core::WorkspaceRole::Admin))
+    }
+
+    /// Why `account` may not turn this box's sandbox off: on a box the switch
+    /// applies in every workspace where they are a member, so they must be an
+    /// Admin or Owner of each, and of at least one. `None`: they may.
+    pub fn box_off_switch_refusal(&self, account: Uuid) -> Option<String> {
+        let mut any = false;
+        for ws in self.store.workspace_ids().ok()? {
+            if self.local_workspace_id == Some(ws) {
+                continue;
+            }
+            let Some(role) = self.account_role(ws, account) else { continue };
+            any = true;
+            if !matches!(role, ligus_core::WorkspaceRole::Owner | ligus_core::WorkspaceRole::Admin) {
+                return Some(format!(
+                    "on a box, turning the sandbox off needs an Admin or Owner of every workspace it would apply to, and you are a \
+                     {role:?} in workspace {ws}"
+                ));
+            }
+        }
+        (!any).then(|| "that passkey isn't a current member's".to_string())
+    }
+
+    /// The member id `account` holds in `workspace_id` (a person's, through
+    /// device links), if it is a member there.
+    pub fn member_of_account(&self, workspace_id: Uuid, account: Uuid) -> Option<String> {
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id).ok()?;
+        let roster = timeline.current();
+        let links = self.device_links(workspace_id).unwrap_or_default();
+        roster
+            .members
+            .iter()
+            .filter(|(_, m)| m.account_id == Some(account) && m.kind == ligus_core::ActorKind::Human)
+            .map(|(id, _)| links.person(id).to_string())
+            .next()
     }
 
     /// The draft the last refused append captured.

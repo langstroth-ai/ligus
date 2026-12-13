@@ -883,8 +883,19 @@ async fn run_claimed_turn(
         sink.changed();
         return Err(told("refused by the tool role gate"));
     }
-    // No OS sandbox on this box: a CLI agent turn is refused at any tier.
-    if let Err(reason) = ligus_runtime::executor::turn_allowed(rt.provider) {
+    // This box's person may have turned the sandbox off for their own
+    // turns (`ligus sandbox off`): only this agent's owner's turns that only
+    // they started, where the workspace allows it (`sandbox_off::decide`).
+    let off = lock(svc).unsandboxed_turn(ctx.ws, pm.session_id, Some(pm.message_id), Some(agent.id));
+    if let ligus_runtime::sandbox_off::Decision::SandboxBack(note) = &off {
+        if ligus_runtime::sandbox_off::note_once(s.id) {
+            let _ = lock(svc).post_system_note(s.id, s.workspace_id, note.clone());
+        }
+    }
+    let unsandboxed = off.guard();
+    // No OS sandbox on this box: a CLI agent turn is refused at any tier
+    // (unless its person cleared it to run without one, above).
+    if let Err(reason) = ligus_runtime::executor::turn_allowed_for(rt.provider, unsandboxed) {
         let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
         sink.changed();
         return Err(told("refused: no agent sandbox on this host"));
@@ -925,6 +936,7 @@ async fn run_claimed_turn(
     let mut policy = ligus_runtime::executor::TurnPolicy::new(ligus_runtime::executor::HostKind::Worker, envelope.clone(), gate_plan.clone());
     policy.shell_allowed = shell_allowed;
     policy.grants = grants.paths_for(Some(agent.id));
+    policy.unsandboxed = unsandboxed;
     // "Let agents use my GitHub login" on this box (LIGUS_SANDBOX_GITHUB_LOGIN):
     // the turn engine keeps it only for turns every person behind is a
     // workspace Owner, under an open envelope.
