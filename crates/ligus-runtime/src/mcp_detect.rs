@@ -160,8 +160,11 @@ pub fn claude_desktop_config(home: &Path) -> PathBuf {
     if cfg!(target_os = "macos") {
         home.join("Library/Application Support/Claude/claude_desktop_config.json")
     } else if cfg!(windows) {
+        // `APPDATA` only when it is this home's (it always is for the
+        // person; a home passed in from elsewhere, as in tests, uses its own).
         let appdata = std::env::var_os("APPDATA")
             .map(PathBuf::from)
+            .filter(|a| a.starts_with(home))
             .unwrap_or_else(|| home.join("AppData").join("Roaming"));
         appdata.join("Claude").join("claude_desktop_config.json")
     } else {
