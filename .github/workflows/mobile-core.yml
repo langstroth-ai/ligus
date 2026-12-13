@@ -6,11 +6,8 @@ name: mobile-core
 #             tests, and the Kotlin bindings, packed by
 #             crates/ligus-mobile/scripts/package.sh. Kept as workflow
 #             artifacts for 14 days.
-#   publish   only when run by hand with `publish: true`: the same files, with
-#             their .sha256, attached to the release named by `release_tag`
-#             (an existing ligus release) or, when that is empty, to a
-#             prerelease `mobile-core-v<version>` (between ligus releases).
-#             The Android app pins the version and each file's SHA-256.
+# Nothing here publishes: the hash-pinned release job (AAR and XCFramework)
+# is described in crates/ligus-mobile/PACKAGING.md and lands separately.
 on:
   pull_request:
     paths:
@@ -30,16 +27,8 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version in the file names (e.g. 0.6.0-dev.1, or 0.6.0 for a release)"
+        description: "Version in the file names (e.g. 0.6.0-dev.1)"
         required: true
-      publish:
-        description: "Attach the files to a release (otherwise only workflow artifacts)"
-        type: boolean
-        default: false
-      release_tag:
-        description: "Existing ligus release to attach to (e.g. v0.6.0); empty = a mobile-core-v<version> prerelease"
-        required: false
-        default: ""
 
 permissions:
   contents: read
@@ -111,35 +100,3 @@ jobs:
             dist/*.sha256
           retention-days: 14
           if-no-files-found: error
-
-  publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [android, host-macos]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
-        with:
-          path: dist
-          merge-multiple: true
-      - name: Check the checksums
-        working-directory: dist
-        run: sha256sum -c ./*.sha256
-      - name: Attach to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
-        run: |
-          set -euo pipefail
-          files=(dist/*.aar dist/*.zip dist/*.sha256)
-          if [ -n "$RELEASE_TAG" ]; then
-            gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null
-            gh release upload "$RELEASE_TAG" "${files[@]}" --repo "$GITHUB_REPOSITORY"
-          else
-            tag="mobile-core-v$MOBILE_VERSION"
-            gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-              --title "Phone core $MOBILE_VERSION" \
-              --notes "The phone core (crates/ligus-mobile) at $GITHUB_SHA, for the Android app: the AAR (arm64-v8a, x86_64, Kotlin bindings) and the JVM test libraries. Each file has a .sha256."
-          fi
