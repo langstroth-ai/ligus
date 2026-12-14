@@ -942,6 +942,14 @@ pub(crate) async fn phone_enroll_offer_poll(ligus_app: AppHandle) -> Result<Poll
     .await
 }
 
+/// The presence listing the last look before certifying checks: read from
+/// the relay itself, never from the push stream's copy, which can be missing
+/// a second phone's request the relay already holds (its frame not yet
+/// applied, or lost).
+async fn last_look(relay: &ligus_runtime::RelayClient, room: &str) -> Result<HashMap<String, serde_json::Value>, String> {
+    relay.list_presence_fresh(room).await.map_err(|e| format!("Couldn't check that no other phone answered this code: {e}"))
+}
+
 /// **Add this phone**: after the hold, with the compared fingerprint, and
 /// after a last presence look finds no other phone; certifies with the
 /// person's passkey, answers `certified`, and keeps
@@ -963,7 +971,7 @@ pub(crate) async fn phone_enroll_offer_approve(
             .ok_or("No relay connection for this code's workspace, so Ligus can't check that no other phone answered it.")?;
         (ws, relay, room, ring)
     };
-    let blobs = relay.list_presence(&room).await.map_err(|e| format!("Couldn't check that no other phone answered this code: {e}"))?;
+    let blobs = last_look(&relay, &room).await?;
     let (watch, alert, replaced) = crate::off_main(ligus_app, move |app| {
         let state = app.state::<AppState>();
         let (ws, code, previous) = {
