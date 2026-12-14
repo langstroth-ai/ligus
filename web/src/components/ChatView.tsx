@@ -83,7 +83,7 @@ import { safeColorHex } from "@/lib/avatar";
 import { ChatRepoChip, PinnedHostWarning } from "@/components/ChatRepoChip";
 import { OldAgentCopyNotice } from "@/components/OldAgentCopyNotice";
 import { TurnRouteRow, ReplyOutcomeLine } from "@/components/TurnRouteRow";
-import { TurnStatusLine, hostName, revealAsk, turnStatus } from "@/components/TurnStatusLine";
+import { TurnStatusLine, hostName, revealAsk, turnStartedAt, turnStatus } from "@/components/TurnStatusLine";
 import {
   ModelStep,
   effectiveModel,
@@ -93,7 +93,7 @@ import {
   runtimeLabelWithModel,
   useChatModel,
 } from "@/components/ModelPicker";
-import { liveTurns } from "@/state/liveTurns";
+import { liveTurns, useLiveTurns } from "@/state/liveTurns";
 import { Modal, Popover, PopoverItem, candidateKey, ErrorState, isModalOpen } from "@/components/ui";
 import { escStopsTurn } from "@/lib/shortcuts";
 import { Markdown } from "@/components/Markdown";
@@ -112,6 +112,13 @@ import { promptDialog } from "@/components/Dialog";
 import { loadTemplates } from "@/lib/templates";
 import { PeopleTyping, TypingDots } from "@/components/TypingDots";
 import { routeRefetchMs } from "@/lib/routeRefresh";
+
+/// An agent's name as the handle the status line shows: the default agent
+/// ("Ligus") is @ligus.
+function asHandle(name: string): string {
+  const bare = name.replace(/^@/, "");
+  return !bare || namesPrimary(bare) ? PRIMARY_HANDLE : bare;
+}
 
 // Clickable starter prompts shown in an empty chat — concrete examples of what
 // to do, spanning understand / change / git / docs. Clicking fills the composer.
@@ -1258,6 +1265,13 @@ export function ChatView({
   // An open question from this chat's agent: it is waiting on a person, not
   // stalled, so no "Still working…" and no "is thinking".
   const waitingOnPerson = busy && (asks.data ?? []).some((a) => a.live);
+  // The status line reads the chat's own state, not only this composer's
+  // streams (which reset when you switch chats): a turn still running here,
+  // and the oldest open question you may answer.
+  const liveTurn = useLiveTurns().get(sessionId);
+  const lineAsk = (asks.data ?? []).filter((a) => a.live && a.eligible).sort((x, y) => x.atMs - y.atMs)[0];
+  const lineReply = busy ? undefined : [...messages].reverse().find((m) => m.isStreaming);
+  const lineHandle = busy ? streamHandle : lineReply ? asHandle(lineReply.author) : PRIMARY_HANDLE;
   // Time spent waiting on a person isn't the agent stalling: count from
   // when the question opened or was answered.
   useEffect(() => {
@@ -1743,13 +1757,15 @@ export function ChatView({
           )}
           {!embedded && (
             <TurnStatusLine
+              key={sessionId}
               status={turnStatus({
-                busy,
-                waitingOnPerson,
-                handle: streamHandle,
-                host: streamHandle === PRIMARY_HANDLE ? null : hostName(agentWhere(agentByName.get(streamHandle)?.hostId ?? "")),
+                busy: busy || Boolean(liveTurn?.live),
+                asker: lineAsk ? asHandle(lineAsk.agentName) : null,
+                handle: lineHandle,
+                host: lineHandle === PRIMARY_HANDLE ? null : hostName(agentWhere(agentByName.get(lineHandle)?.hostId ?? "")),
                 interrupted: streamError ? "the reply stopped" : messages.at(-1)?.interrupted ? "nothing more came" : null,
               })}
+              startedAt={turnStartedAt(messages, turn.echoId)}
               onStop={() => void handleStop()}
               onAnswer={() => revealAsk(scrollRef.current) || onOpenReview?.()}
               onRetry={() => {

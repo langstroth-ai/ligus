@@ -11,17 +11,19 @@ export type TurnStatus =
   | { kind: "interrupted"; detail: string }
   | null;
 
-/// Which line a chat shows. A question waiting on a person wins over
-/// "working" (the turn is paused on it); an interruption shows only once
-/// nothing runs.
+/// Which line a chat shows. An open question you may answer wins over
+/// "working" (the turn is paused on it) and shows whether or not this view
+/// saw the turn start: the question itself is the signal, as it is for the
+/// sidebar's "Needs you". An interruption shows only once nothing runs.
 export function turnStatus(s: {
   busy: boolean;
-  waitingOnPerson: boolean;
+  /// The agent whose open question waits on you, if any.
+  asker: string | null;
   handle: string;
   host: string | null;
   interrupted: string | null;
 }): TurnStatus {
-  if (s.busy && s.waitingOnPerson) return { kind: "waiting", handle: s.handle };
+  if (s.asker) return { kind: "waiting", handle: s.asker };
   if (s.busy) return { kind: "working", handle: s.handle, host: s.host };
   if (s.interrupted) return { kind: "interrupted", detail: s.interrupted };
   return null;
@@ -32,6 +34,19 @@ export function turnStatus(s: {
 export function hostName(where: string | null | undefined): string | null {
   if (!where) return null;
   return where.replace(/^on /, "");
+}
+
+/// When the running turn started (ms), from the transcript: the message that
+/// started it, else the reply streaming now. Null when neither is known.
+export function turnStartedAt(
+  messages: readonly { id: string; isStreaming: boolean; createdAt: string }[],
+  echoId: string | null,
+): number | null {
+  const echo = echoId ? messages.find((m) => m.id === echoId) : undefined;
+  let reply: (typeof messages)[number] | undefined;
+  for (let i = messages.length - 1; i >= 0 && !reply; i--) if (messages[i].isStreaming) reply = messages[i];
+  const at = Date.parse((echo ?? reply)?.createdAt ?? "");
+  return Number.isFinite(at) ? at : null;
 }
 
 /// 0:42, 12:03, 1:02:09.
@@ -58,21 +73,27 @@ export function revealAsk(container: HTMLElement | null): boolean {
 
 export function TurnStatusLine({
   status,
+  startedAt = null,
   onStop,
   onAnswer,
   onRetry,
 }: {
   status: TurnStatus;
+  /// When the turn really started (see `turnStartedAt`), so the timer
+  /// survives leaving the chat and coming back.
+  startedAt?: number | null;
   onStop: () => void;
   onAnswer: () => void;
   onRetry: () => void;
 }) {
-  // When this turn started working, for the timer. The line can't see the
-  // turn's own start, so it counts from when it first saw it working.
-  const since = useRef<number | null>(null);
+  // When this turn started working, for the timer: the turn's own start
+  // when the transcript has it, else when this line first saw it working.
+  // The caller keys the line by chat, so one chat's start never carries over.
+  const seen = useRef<number | null>(null);
   const working = status?.kind === "working" || status?.kind === "waiting";
-  if (working && since.current === null) since.current = Date.now();
-  if (!working) since.current = null;
+  if (working && seen.current === null) seen.current = Date.now();
+  if (!working) seen.current = null;
+  const since = working ? startedAt ?? seen.current : null;
   const [, tick] = useState(0);
   useEffect(() => {
     if (status?.kind !== "working") return;
@@ -105,9 +126,9 @@ export function TurnStatusLine({
         )}
         {status.kind === "interrupted" && <>Interrupted · {status.detail}</>}
       </span>
-      {status.kind === "working" && since.current !== null && (
-        <span className="shrink-0 tabular-nums" aria-label={`for ${elapsed(Date.now() - since.current)}`}>
-          · {elapsed(Date.now() - since.current)}
+      {status.kind === "working" && since !== null && (
+        <span className="shrink-0 tabular-nums" aria-label={`for ${elapsed(Date.now() - since)}`}>
+          · {elapsed(Date.now() - since)}
         </span>
       )}
       <span className="ml-auto shrink-0">

@@ -1488,6 +1488,7 @@ export function App() {
                   <PaneErrorBoundary label="This panel">
                     <RightRail
                       width={utilityPaneWidth}
+                      workspaceId={activeWorkspaceId}
                       sessionId={selectedId}
                       pane={utilityPane}
                       activeRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}

@@ -1,9 +1,9 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { TurnStatusLine, elapsed, hostName, revealAsk, turnStatus } from "./TurnStatusLine";
+import { TurnStatusLine, elapsed, hostName, revealAsk, turnStartedAt, turnStatus } from "./TurnStatusLine";
 
-const base = { busy: false, waitingOnPerson: false, handle: "ligus", host: null, interrupted: null };
+const base = { busy: false, asker: null, handle: "ligus", host: null, interrupted: null };
 
 describe("turnStatus", () => {
   it("is nothing while idle", () => {
@@ -15,7 +15,11 @@ describe("turnStatus", () => {
   });
 
   it("puts a question waiting on a person before working", () => {
-    expect(turnStatus({ ...base, busy: true, waitingOnPerson: true })).toEqual({ kind: "waiting", handle: "ligus" });
+    expect(turnStatus({ ...base, busy: true, asker: "coder" })).toEqual({ kind: "waiting", handle: "coder" });
+  });
+
+  it("points to an open question even when this view saw no stream (you came back to the chat)", () => {
+    expect(turnStatus({ ...base, busy: false, asker: "ligus" })).toEqual({ kind: "waiting", handle: "ligus" });
   });
 
   it("reports an interruption only once nothing runs", () => {
@@ -51,6 +55,16 @@ describe("helpers", () => {
   });
 });
 
+describe("turnStartedAt", () => {
+  const msg = (id: string, createdAt: string, isStreaming = false) => ({ id, createdAt, isStreaming });
+  it("takes the sent message's time, else the streaming reply's", () => {
+    const ms = [msg("a", "2026-12-14T10:00:00Z"), msg("b", "2026-12-14T10:00:05Z", true)];
+    expect(turnStartedAt(ms, "a")).toBe(Date.parse("2026-12-14T10:00:00Z"));
+    expect(turnStartedAt(ms, null)).toBe(Date.parse("2026-12-14T10:00:05Z"));
+    expect(turnStartedAt([msg("a", "2026-12-14T10:00:00Z")], null)).toBeNull();
+  });
+});
+
 describe("TurnStatusLine", () => {
   afterEach(() => vi.useRealTimers());
   const handlers = () => ({ onStop: vi.fn(), onAnswer: vi.fn(), onRetry: vi.fn() });
@@ -74,6 +88,12 @@ describe("TurnStatusLine", () => {
     expect(screen.getByRole("status")).not.toHaveTextContent("0:42");
     await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole("button", { name: "Stop" }));
     expect(h.onStop).toHaveBeenCalled();
+  });
+
+  it("counts from the turn's real start, not from when the line appeared", () => {
+    vi.useFakeTimers({ now: new Date("2026-12-14T10:01:00Z") });
+    render(<TurnStatusLine status={{ kind: "working", handle: "ligus", host: null }} startedAt={Date.parse("2026-12-14T10:00:00Z")} {...handlers()} />);
+    expect(screen.getByTestId("turn-status")).toHaveTextContent("· 1:00");
   });
 
   it("points to the question when the agent waits for an answer", async () => {

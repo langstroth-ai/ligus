@@ -4,8 +4,8 @@
 // sidebar is collapsed a narrow icon rail repeats the tabs at the panel's
 // edge, with Review's count.
 import { lazy, Suspense, useEffect, useRef, type KeyboardEvent as ReactKeyboardEvent } from "react";
-import { useAsks, useProposals } from "@/lib/queries";
-import { groupProposals } from "@/lib/proposals";
+import { reviewBadge } from "@/lib/needsYou";
+import { useChatAttention } from "@/state/useSessionStates";
 import { PANES, type UtilityPane } from "@/lib/panes";
 import { paneKey, keyLabel } from "@/lib/shortcuts";
 import { LoadingState } from "@/components/ui";
@@ -20,14 +20,9 @@ const ReviewPane = lazy(() => import("./inspector/ReviewPane").then((m) => ({ de
 const PeoplePane = lazy(() => import("./inspector/PeoplePane").then((m) => ({ default: m.PeoplePane })));
 const ToolsPane = lazy(() => import("./inspector/ToolsPane").then((m) => ({ default: m.ToolsPane })));
 
-/// The Review tab's count: what waits on a person in this chat, its active
-/// proposals plus the questions its agents have open.
-export function reviewCount(proposals: Parameters<typeof groupProposals>[0], asks: readonly { live: boolean }[]): number {
-  return groupProposals(proposals).active.length + asks.filter((a) => a.live).length;
-}
-
 export function RightRail({
   width,
+  workspaceId = "",
   sessionId,
   pane,
   activeRuntimeId,
@@ -36,6 +31,8 @@ export function RightRail({
   showPaneRail = false,
 }: {
   width: number;
+  /// The chat's workspace: the Review count reads its attention list.
+  workspaceId?: string;
   sessionId: string;
   pane: UtilityPane;
   activeRuntimeId: string;
@@ -64,12 +61,12 @@ export function RightRail({
   // Workflow runs and definitions change by event, whichever pane shows them.
   useWorkflowEvents(sessionId);
 
-  // Both queries are the ones the transcript and the Review pane read; the
-  // badge adds no fetches of its own.
-  const proposals = useProposals(sessionId, { enabled: Boolean(sessionId) });
-  const asks = useAsks(sessionId, { enabled: Boolean(sessionId), refetchInterval: 4000 });
+  // The Review count is the sidebar's Review count, from the same function
+  // and the same cached list: what waits on you in this chat (proposals for
+  // your vote or ready to apply, questions you may answer).
+  const attention = useChatAttention(workspaceId);
   const badges: Partial<Record<UtilityPane, number>> = {
-    review: reviewCount(proposals.data ?? [], asks.data ?? []),
+    review: reviewBadge(attention.data, sessionId) ?? 0,
   };
 
   const tabRefs = useRef(new Map<UtilityPane, HTMLButtonElement>());

@@ -28,10 +28,11 @@ Open it with the panel icon at the right of the chat header, or **⌘J**.
 **Review** and **Agents & tools** also open from their buttons at the bottom
 of the sidebar; while the sidebar is collapsed, a narrow icon strip at the
 inspector's edge repeats the tabs. On the tabs, the arrow keys, Home and End
-move between panes. The Review tab carries a count: this chat's open
-proposals plus the questions its agents have open. Close the inspector with
-its `×`, the panel icon again, or Esc. Each section's `?` says what it is
-for and links to its part of these docs.
+move between panes. The Review tab carries a count, the same one as the
+sidebar's Review button: this chat's proposals waiting on your vote or
+ready to apply, plus the questions its agents asked that you may answer.
+Close the inspector with the panel icon again, **⌘J**, or Esc. Each
+section's `?` says what it is for and links to its part of these docs.
 
 A pane id from an older build (a saved choice, a link) opens the pane that
 holds that part now: Context and Memory open Session, Workflows, Skills and
@@ -41,8 +42,8 @@ Vaults open Agents & tools.
 
 What this chat is doing, at a glance.
 
-- **Task**: the reply being written now (who is writing it and on which
-  host), the `@agent` mentions queued for this chat, and its workflow runs
+- **Task**: the reply being written now (who is writing it, with which
+  runtime, and when it started), the `@agent` mentions queued for this chat, and its workflow runs
   with their stages and gates. Past runs fold under a line of their own.
   "Nothing running in this chat" when that's so.
 - <span id="context"></span>**Context**: the context budget as a meter (how much of the
@@ -57,9 +58,12 @@ What this chat is doing, at a glance.
 ### The status line
 
 Above the composer, one line says what the chat's turn is doing, with the
-one next action: "@ligus is working on home-server · 0:42" with **Stop**,
+one next action: "@ligus is working · 0:42" with **Stop** (an agent on
+another host is named with it, as in "@builder is working on home-server"),
 "@ligus is waiting for your answer" with **Answer** (it scrolls to the
-question in the transcript), or "Interrupted" with **Retry**. Nothing shows
+question in the transcript), or "Interrupted" with **Retry**. The timer
+counts from when the turn started, and the line is there when you come back
+to a chat whose turn is still running or waiting on you. Nothing shows
 while the chat is idle. Banners across the top are kept for states that
 block work (a chat's lockdown, Guarded mode), and only one shows at a time.
 
