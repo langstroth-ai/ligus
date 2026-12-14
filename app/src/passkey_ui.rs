@@ -61,9 +61,10 @@ pub struct PresencePrompt {
     /// the browser, the recovery key and Cancel) or `local` (the local-mode
     /// confirmation: Confirm and Cancel).
     pub via: String,
-    /// The account has a passkey this request can be confirmed with. When it
-    /// has none, the sheet says what a passkey is and offers to set one up
-    /// (only the sheet's words change; the request is the same).
+    /// The account has a passkey this request can be confirmed with. When a
+    /// `get` has none (outside local mode), the sheet says what a passkey is
+    /// and offers to set one up (only the sheet's words change; the request
+    /// is the same). A local-mode `confirm` never has one and never offers it.
     pub has_passkey: bool,
 }
 
@@ -405,7 +406,7 @@ impl crate::local_mode_ui::ConfirmEvents for ConfirmSheet<'_> {
 
 /// What the sheet shows for a local-mode confirmation.
 fn confirm_prompt(req: &LocalConsentRequest) -> PresencePrompt {
-    PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "confirm".into(), via: "local".into() }
+    PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "confirm".into(), via: "local".into(), has_passkey: false }
 }
 
 impl LocalConsentProvider for DesktopLocalConsent {
@@ -803,7 +804,8 @@ mod tests {
     }
 
     /// The local-mode sheet's prompt: `op: "confirm"`, `via: "local"`, with
-    /// the change's kind, summary and short digest.
+    /// the change's kind, summary and short digest (and no passkey: the sheet
+    /// branches on `op` first, so it never offers a passkey setup).
     #[test]
     fn the_local_confirmation_prompt() {
         let req = LocalConsentRequest {
@@ -815,7 +817,7 @@ mod tests {
         let v = serde_json::to_value(confirm_prompt(&req)).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({ "kind": "workspaceRepoAdded", "summary": "Add repository ligus", "digestShort": "0123456789abcdef", "op": "confirm", "via": "local" })
+            serde_json::json!({ "kind": "workspaceRepoAdded", "summary": "Add repository ligus", "digestShort": "0123456789abcdef", "op": "confirm", "via": "local", "hasPasskey": false })
         );
     }
 
