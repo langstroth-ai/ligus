@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { Onboarding } from "./Onboarding";
 import * as ipc from "@/lib/ipc";
-import { PASSKEY_NOT_CREATED as NOTE } from "@/lib/passkeyNote";
+import { PASSKEY_NOT_CREATED as NOTE, RECOVERY_KEY_NOT_CREATED } from "@/lib/passkeyNote";
 
 // Mock the IPC boundary — this is what makes a full UI flow testable headlessly.
 vi.mock("@/lib/ipc", () => ({
@@ -205,11 +205,13 @@ describe("Onboarding: one screen", () => {
   });
 
   it("a failed recovery key keeps the passkey, and the retry makes only what's missing", async () => {
-    (ipc.recoveryKeyCreate as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("dismissed"));
+    (ipc.recoveryKeyCreate as ReturnType<typeof vi.fn>).mockRejectedValueOnce("cancelled");
     render(<Onboarding onComplete={vi.fn()} />);
     await ready();
     await clickByName("Set up");
-    expect(await screen.findByTestId("first-run-passkey-note")).toHaveTextContent(NOTE);
+    // The passkey was made: the note says only the recovery key wasn't.
+    expect(await screen.findByTestId("first-run-passkey-note")).toHaveTextContent(RECOVERY_KEY_NOT_CREATED);
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
     await clickByName("Create a recovery key");
     await screen.findByTestId("first-run-recovery-words");
     expect(ipc.passkeyRegister).toHaveBeenCalledOnce();
@@ -224,7 +226,6 @@ describe("Onboarding: one screen", () => {
     ["Cancel on the passkey sheet", "cancelled"],
     ["a timeout", "timed out waiting for the passkey"],
     ["the Windows code for a cancelled Hello prompt", "Windows passkey error 0x800704C7"],
-    ["any other error", "the passkey returned a credential for a different challenge"],
   ] as const) {
     it(`a passkey that isn't made (${why}) re-enables every button with one calm line`, async () => {
       (ipc.passkeyRegister as ReturnType<typeof vi.fn>).mockRejectedValueOnce(err);
@@ -242,6 +243,28 @@ describe("Onboarding: one screen", () => {
       expect(await screen.findByTestId("first-run-recovery-words")).toBeInTheDocument();
       expect(ipc.passkeyRegister).toHaveBeenCalledTimes(2);
       expect(screen.queryByTestId("first-run-passkey-note")).not.toBeInTheDocument();
+    });
+  }
+
+  // A real fault is not an optional skip: it shows as the error, and the
+  // screen still comes back whole.
+  for (const [step, err] of [
+    ["passkey", "this device already has one of your Ligus passkeys"],
+    ["passkey", "the passkey returned a credential for a different challenge"],
+    ["recovery key", "couldn't write the keychain item"],
+  ] as const) {
+    it(`a ${step} that fails with "${err}" shows the error, not the calm note`, async () => {
+      const fn = step === "passkey" ? ipc.passkeyRegister : ipc.recoveryKeyCreate;
+      (fn as ReturnType<typeof vi.fn>).mockRejectedValueOnce(err);
+      render(<Onboarding onComplete={vi.fn()} />);
+      await ready();
+      await clickByName("Set up");
+      expect(await screen.findByText(err)).toBeInTheDocument();
+      expect(screen.queryByTestId("first-run-passkey-note")).not.toBeInTheDocument();
+      for (const b of screen.getAllByRole("button")) expect(b).toBeEnabled();
+      await clickByName(step === "passkey" ? "Set up" : "Create a recovery key");
+      expect(await screen.findByTestId("first-run-recovery-words")).toBeInTheDocument();
+      expect(ipc.passkeyRegister).toHaveBeenCalledTimes(step === "passkey" ? 2 : 1);
     });
   }
 

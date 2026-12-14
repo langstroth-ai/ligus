@@ -11,38 +11,42 @@ import { errMsg, toast } from "@/components/Toast";
 /// The first run's Security row, and anywhere a new passkey wasn't made.
 export const PASSKEY_NOT_CREATED = "Passkey not created. You can try again or skip; it's optional.";
 
+/// The first run's Security row, when the passkey was made but the recovery
+/// key wasn't (the passkey stays; the retry makes only the recovery key).
+export const RECOVERY_KEY_NOT_CREATED = "Your passkey is ready; the recovery key wasn't created. You can try again or skip; it's optional.";
+
 /// Settings: a new passkey that wasn't made (there's nothing to skip there).
 export const PASSKEY_NOT_ADDED = "Passkey not created. You can try again.";
 
 /// A confirmation (a change that needs the passkey) that didn't happen.
 export const PASSKEY_NOT_CONFIRMED = "Passkey not confirmed. Nothing changed; you can try again.";
 
-// "cancelled" (the sheet's Cancel, a dismissed system dialog), a timeout,
-// the WebAuthn NotAllowedError and its text, and the Windows codes for a
-// cancelled Hello prompt (ERROR_CANCELLED, NTE_USER_CANCELLED).
-const DISMISSED = [
-  /\bcancel(?:l)?ed\b/i,
-  /\btimed out\b/i,
-  /\btimeout\b/i,
-  /NotAllowedError/,
-  /not allowed/i,
-  /0x800704C7/i,
-  /0x80090036/i,
-  /NTE_USER_CANCELLED/,
-];
+// Only an error that IS a dismissal counts, never one that merely contains
+// the word: "The key rotated, but the setting wasn't recorded: ...cancelled"
+// describes a change that happened, and "operation timed out" from the relay
+// is a fault. A dismissal is the ceremony's own outcome ("cancelled", the
+// sheet's Cancel or a closed system dialog; "timed out waiting for the
+// passkey"), optionally behind the prefixes the confirmation path adds
+// ("unauthorized: passkey confirmation: "), the WebAuthn NotAllowedError, or
+// the Windows codes for a cancelled Hello prompt (ERROR_CANCELLED,
+// NTE_USER_CANCELLED).
+const WRAPPERS = /^(?:unauthorized: )?(?:passkey confirmation: )?/i;
+const DISMISSED = [/^cancel(?:l)?ed\.?$/i, /^timed out waiting for the passkey\.?$/i, /^Windows passkey error 0x(?:800704C7|80090036)$/i, /^NTE_USER_CANCELLED$/];
 
-function text(e: unknown): string {
-  if (e instanceof Error) return `${e.name}: ${e.message}`;
-  if (typeof e === "string") return e;
-  if (e && typeof e === "object" && "name" in e) return `${String((e as { name: unknown }).name)}: ${String((e as { message?: unknown }).message ?? "")}`;
-  return String(e);
+function parts(e: unknown): { name: string; message: string } {
+  if (e instanceof Error) return { name: e.name, message: e.message };
+  if (typeof e === "string") return { name: "", message: e };
+  if (e && typeof e === "object" && "name" in e) return { name: String((e as { name: unknown }).name), message: String((e as { message?: unknown }).message ?? "") };
+  return { name: "", message: String(e) };
 }
 
 /// Whether a passkey step ended because the person didn't go through with it
 /// (closed the dialog, cancelled, let it time out), not because of a fault.
 export function isPasskeyDismissal(e: unknown): boolean {
-  const t = text(e);
-  return DISMISSED.some((r) => r.test(t));
+  const { name, message } = parts(e);
+  if (name === "NotAllowedError" || /^NotAllowedError\b/.test(message)) return true;
+  const m = message.trim().replace(WRAPPERS, "");
+  return DISMISSED.some((r) => r.test(m));
 }
 
 /// A passkey step's failure as a toast: a calm note (`note`) when the person

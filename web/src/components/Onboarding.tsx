@@ -28,7 +28,7 @@ import { InfoTip } from "@/components/ui";
 import { LinkThisDevice } from "@/components/LinkThisDevice";
 import { AddAgentSheet } from "@/components/setup/AddAgentSheet";
 import { fileToAvatarDataUrl } from "@/lib/avatar";
-import { PASSKEY_NOT_CREATED } from "@/lib/passkeyNote";
+import { PASSKEY_NOT_CREATED, RECOVERY_KEY_NOT_CREATED, isPasskeyDismissal } from "@/lib/passkeyNote";
 import { agentsHeadline, canStart, firstWorkspaceName, foundAgents, secureFrom, type SecureState } from "@/lib/firstRun";
 
 // backgroundColor (not the `background` shorthand) so the global `select`
@@ -187,25 +187,34 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
 
   /// Security's one button: the passkey, then the recovery key (each is one
   /// confirmation in the system's passkey dialog). A failure keeps what was
-  /// made; the retry makes only what's missing. However the ceremony ends
-  /// without a passkey (the dialog closed, Cancel, a timeout, an error), the
-  /// row says so in one line and every button works again: Set up retries,
-  /// Start goes on without it.
+  /// made; the retry makes only what's missing. A ceremony the person didn't
+  /// go through with (the dialog closed, Cancel, a timeout) is one calm line
+  /// saying which part wasn't made; any other failure shows as the error it
+  /// is. Either way every button works again: Set up (or Create a recovery
+  /// key) retries, Start goes on without it.
   const secureNow = () => {
     if (needName()) return;
     setSecureNote(null);
     void run(async () => {
       await ensureWorkspace();
-      try {
-        if (secure === "none") {
+      if (secure === "none") {
+        try {
           await passkeyRegister("Passkey");
-          setSecure("passkey");
+        } catch (e) {
+          if (!isPasskeyDismissal(e)) throw e;
+          setSecureNote(PASSKEY_NOT_CREATED);
+          return;
         }
-        setWords(await recoveryKeyCreate());
-        setSecure("words");
-      } catch {
-        setSecureNote(PASSKEY_NOT_CREATED);
+        setSecure("passkey");
       }
+      try {
+        setWords(await recoveryKeyCreate());
+      } catch (e) {
+        if (!isPasskeyDismissal(e)) throw e;
+        setSecureNote(RECOVERY_KEY_NOT_CREATED);
+        return;
+      }
+      setSecure("words");
     });
   };
 

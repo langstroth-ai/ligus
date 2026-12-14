@@ -27,6 +27,27 @@ describe("a passkey step that ended without a passkey", () => {
       expect(isPasskeyDismissal(e), String(e)).toBe(false);
   });
 
+  it("never calls a change that happened, or a fault that mentions a timeout, a dismissal", () => {
+    for (const e of [
+      "The key rotated, but the setting wasn't recorded: unauthorized: passkey confirmation: cancelled",
+      "The key rotated, but the setting wasn't recorded: timed out waiting for the passkey",
+      "error sending request for url (https://relay.example/v1/sync): operation timed out",
+      new Error("request timeout"),
+      "The other device cancelled it. Nothing was confirmed.",
+      "that action is not allowed for your role",
+    ])
+      expect(isPasskeyDismissal(e), String(e)).toBe(false);
+  });
+
+  it("toasts the rotation that happened, not 'Nothing changed'", () => {
+    toast.info.mockClear();
+    toast.error.mockClear();
+    const msg = "The key rotated, but the setting wasn't recorded: unauthorized: passkey confirmation: cancelled";
+    toastPasskeyError(msg);
+    expect(toast.info).not.toHaveBeenCalled();
+    expect(toast.error).toHaveBeenCalledWith(msg);
+  });
+
   it("toasts a calm note for a dismissal, the error otherwise", () => {
     toastPasskeyError("cancelled", PASSKEY_NOT_ADDED);
     expect(toast.info).toHaveBeenCalledWith(PASSKEY_NOT_ADDED);
