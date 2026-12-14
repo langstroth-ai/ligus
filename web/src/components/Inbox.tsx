@@ -11,6 +11,7 @@ import { ackSandboxReminder, approvalDecline, approvalDismissFact, keepUnpairedP
 import { SANDBOX_SWITCH_KEY } from "@/components/settings/UnsandboxedSwitch";
 import { RevokeEverywhereSheet } from "@/components/settings/RevokeEverywhereSheet";
 import { UNPAIRED_KEY } from "@/state/useNeedsYou";
+import { useLocalMode } from "@/lib/securityGate";
 import { approvalTitle, needsYouCount, needsYouLabel, type ApprovalRef, type NeedsYouItem } from "@/lib/needsYou";
 import { COPY as APPROVAL_COPY } from "@/components/ApprovalSheet";
 import { APPROVALS_KEY, approvalSheet } from "@/state/approvals";
@@ -46,6 +47,7 @@ export function Inbox({ items, actions }: { items: readonly NeedsYouItem[]; acti
   // Remove a phone a box unpaired: revoke it everywhere, one sheet.
   const [removing, setRemoving] = useState<{ deviceId: string; name: string } | null>(null);
   const qc = useQueryClient();
+  const localMode = useLocalMode();
   // One request: one line, opening the sheet. Nothing is approved here.
   const approvalRow = (a: ApprovalRef) =>
     a.kind === "phone" ? (
@@ -64,7 +66,7 @@ export function Inbox({ items, actions }: { items: readonly NeedsYouItem[]; acti
     <InboxItem
       key={`approval:${a.rid}`}
       state="idle"
-      title={approvalTitle(a)}
+      title={approvalTitle(a, localMode)}
       detail={a.kind === "presence" && a.summary ? a.summary : undefined}
       when={shortAgo(a.createdAt)}
       whenInline

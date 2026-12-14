@@ -44,17 +44,40 @@ export type SecurityStatusDto = {
   pqRequired?: boolean;
   /** Devices that still receive the workspace key without quantum protection. */
   pqGaps?: string[];
+  /** Security is off (local mode): only the founder, on the computer that made
+   * the workspace, with no passkey yet. Changes a passkey would approve ask for
+   * a click in the app instead. Ends for good once a passkey is created. */
+  localMode?: boolean;
+  /** Local mode ended explicitly on rules below 6: move the workspace to the
+   * current rules before anyone else joins (the turn-on sheet's step 3). */
+  rulesUpgradeNeeded?: boolean;
 };
 /** What the "Confirm with passkey" sheet shows while a ceremony runs. `via`:
  * `browser` (the hand-off page is open), `native` (the system passkey dialog
- * is up), `dismissed` (the system dialog closed, or couldn't open twice). */
+ * is up), `dismissed` (the system dialog closed, or couldn't open twice),
+ * `local` (security is off: `op: "confirm"` asks for a click, no passkey). */
 export type PresencePromptDto = {
   kind: string;
   summary: string;
   digestShort: string;
-  op: "get" | "create";
-  via?: "browser" | "native" | "dismissed";
+  op: "get" | "create" | "confirm";
+  via?: "browser" | "native" | "dismissed" | "local";
 };
+
+/** Confirm the pending local-mode request (security off) whose short digest is
+ * `digestShort`. Only the app's own Confirm button calls it. Cancel with
+ * `presenceCancel`. */
+export const presenceConfirmLocal = (digestShort: string) => invoke<void>("presence_confirm_local", { digestShort });
+/** The start of the runtime's `SECURITY_OFF` refusal (inviting someone or adding
+ * a computer, a phone or a box while security is off). Prefix match. */
+export const SECURITY_OFF_TEXT = "security is off in this workspace (local only)";
+/** Whether `err` is the runtime's "security is off, turn it on first" refusal. */
+export function isSecurityOff(err: unknown): boolean {
+  const text = typeof err === "string" ? err : err instanceof Error ? err.message : err && typeof err === "object" && "message" in err ? String((err as { message: unknown }).message) : String(err ?? "");
+  const t = text.trim().toLowerCase();
+  // Errors arrive bare or behind a short prefix ("Couldn't add it: …").
+  return t.startsWith(SECURITY_OFF_TEXT) || t.includes(`: ${SECURITY_OFF_TEXT}`);
+}
 
 export const securityStatus = () => invoke<SecurityStatusDto>("security_status");
 export const passkeyRegister = (label: string) => invoke<void>("passkey_register", { label });

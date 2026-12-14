@@ -31,6 +31,8 @@ import { helpUrl, openDocs, type HelpId } from "@/lib/helpLinks";
 import { IconAlertTriangle, IconCheck, IconInfo } from "@/lib/icons";
 import { openAdmitBox, requestAddPhone, takeSetupPrefill } from "@/lib/nav";
 import { errMsg } from "@/components/Toast";
+import { useSecurityGate } from "@/components/SecurityGate";
+import { isSecurityOff } from "@/lib/ipc";
 
 /// Fields that change other fields' options (the models of a harness).
 const DEPENDS = ["harness", "source", "runs-on", "kind", "endpoint"];
@@ -504,6 +506,8 @@ function Result({
 function Handoff({ flow, workspaceId, onClose }: { flow: SetupFlowId; workspaceId?: string; onClose: () => void }) {
   const [code, setCode] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // Inviting someone while security is off asks to turn it on first.
+  const gate = useSecurityGate("invite");
   // An invite code is a bearer secret: shown here once, dropped on close.
   useEffect(() => () => setCode(null), []);
   if (flow === "box")
@@ -553,14 +557,17 @@ function Handoff({ flow, workspaceId, onClose }: { flow: SetupFlowId; workspaceI
           disabled={!workspaceId}
           onClick={() => {
             setErr(null);
-            void workspaceInvite(workspaceId!)
-              .then(setCode)
-              .catch((e) => setErr(errMsg(e)));
+            const invite = () =>
+              void workspaceInvite(workspaceId!)
+                .then(setCode)
+                .catch((e) => (isSecurityOff(e) ? gate.ask(invite) : setErr(errMsg(e))));
+            gate.guard(invite);
           }}
         >
           Create invite
         </Button>
         {err && <ErrorState text={err} />}
+        {gate.sheet}
       </div>
     );
   }

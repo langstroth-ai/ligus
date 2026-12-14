@@ -115,7 +115,9 @@ export function quoteLabel(raw: string): string {
 
 /// Verb first, from the request's kind; the label last and quoted:
 /// "A box asks to join: “build-1”".
-export function approvalTitle(a: { kind: string; label: string }): string {
+export function approvalTitle(a: { kind: string; label: string }, localMode = false): string {
+  // Security off (local mode): the device asks for a click, not a passkey.
+  if (a.kind === "presence" && localMode) return `Confirm, asked by your device: ${quoteLabel(a.label)}`;
   const what =
     a.kind === "box"
       ? "A box asks to join"
@@ -170,6 +172,8 @@ export interface NeedsYouSources {
   unpaired?: readonly UnpairedRef[];
   /// Approval facts of the last day.
   approvalFacts?: readonly { key: string; kind: "mismatch" | "didntFinish" | "notMe"; label: string; at: number; text?: string; help?: string }[];
+  /// Security is off in this workspace (local mode): "Confirm" wording, no passkey.
+  localMode?: boolean;
 }
 
 function plural(n: number, one: string, many: string) {
@@ -196,7 +200,7 @@ export function needsYouItems(s: NeedsYouSources): NeedsYouItem[] {
     out.push({ key: "approval:several", kind: "approval", title: `${approvals.length} requests to approve`, approvals, at: approvals[approvals.length - 1].createdAt });
   } else {
     for (const a of approvals) {
-      out.push({ key: `approval:${a.rid}`, kind: "approval", title: approvalTitle(a), approvals: [a], at: a.createdAt });
+      out.push({ key: `approval:${a.rid}`, kind: "approval", title: approvalTitle(a, s.localMode), approvals: [a], at: a.createdAt });
     }
   }
   for (const f of s.approvalFacts ?? []) {

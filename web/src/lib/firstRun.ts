@@ -22,11 +22,13 @@ export function shouldAutoTour(settings: { onboarded: boolean; tourSeen: boolean
 /// to an account that already exists replaces the screen until it ends or
 /// the person goes back.
 ///
-/// Security is a row, not a gate: Start works without it, and inviting
-/// people and other changes that need the passkey stay locked until it's
-/// done. What it never allows is a half-finished key: once the recovery
+/// Security is a row, not a gate: Start works without it. Skipping it
+/// (`skipped`) uses Ligus locally: only this person on this computer, with
+/// changes a passkey would approve confirmed by a click instead. Inviting
+/// people or adding another computer, a phone or a box asks to turn it on
+/// first. What it never allows is a half-finished key: once the recovery
 /// words are on screen, Start waits for "I wrote them down".
-export type SecureState = "none" | "passkey" | "words" | "done";
+export type SecureState = "none" | "skipped" | "passkey" | "words" | "done";
 
 /// Whether Start can run: a name, and no recovery words left unconfirmed.
 export function canStart(name: string, secure: SecureState): boolean {

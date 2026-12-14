@@ -215,6 +215,34 @@ describe("Onboarding: one screen", () => {
     expect(ipc.recoveryKeyCreate).toHaveBeenCalledTimes(2);
   });
 
+  it("Skip uses Ligus locally: no passkey, the row says Off (local only), and Start works", async () => {
+    const onComplete = vi.fn();
+    render(<Onboarding onComplete={onComplete} />);
+    await ready();
+    expect(screen.getByTestId("first-run-secure")).toHaveTextContent(
+      "You can turn it on later in Settings. You'll need it before you invite people or add another computer, a phone or a box.",
+    );
+    await clickByName("Skip — use Ligus locally without a passkey");
+    expect(screen.getByTestId("first-run-secure")).toHaveTextContent("Off (local only)");
+    expect(ipc.passkeyRegister).not.toHaveBeenCalled();
+    expect(ipc.recoveryKeyCreate).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+    await clickByName("Start");
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    expect(ipc.passkeyRegister).not.toHaveBeenCalled();
+  });
+
+  it("a skipped Security row can still be set up", async () => {
+    render(<Onboarding onComplete={vi.fn()} />);
+    await ready();
+    await clickByName("Skip — use Ligus locally without a passkey");
+    await clickByName("Set up");
+    // Back to the row's choice: Set up again makes the passkey and the key.
+    await clickByName("Set up");
+    expect(await screen.findByTestId("first-run-recovery-words")).toHaveTextContent("alpha bravo charlie");
+    expect(ipc.passkeyRegister).toHaveBeenCalledOnce();
+  });
+
   it("a first run started again finds Security already done", async () => {
     (ipc.securityStatus as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
       passkeys: [

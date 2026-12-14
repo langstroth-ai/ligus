@@ -14,17 +14,22 @@ import {
   workspaceRulesSet,
 } from "@/lib/ipc";
 import { confirmDialog } from "@/components/Dialog";
+import { TurnOnSecuritySheet } from "@/components/TurnOnSecuritySheet";
 
 /// Passkeys, the recovery key and the workspace key. Every workspace is on
 /// rules v2 from its first event, so admin actions need a passkey
 /// confirmation; this is where a person registers theirs (at least two, plus
 /// a recovery key).
+///
+/// Security off (local mode: one person on this computer, no passkey yet):
+/// a status row with Turn on, and none of the "add a passkey" reminders.
 export function SecuritySection() {
   const qc = useQueryClient();
   const status = useQuery({ queryKey: ["security-status"], queryFn: securityStatus });
   const [label, setLabel] = useState("");
   const [words, setWords] = useState<string | null>(null);
   const [registering, setRegistering] = useState(false);
+  const [turningOn, setTurningOn] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: ["security-status"] });
   const switchRules = useMutation({
     mutationFn: () => workspaceRulesSet(3),
@@ -92,9 +97,37 @@ export function SecuritySection() {
   const st = status.data;
   const passkeys = st?.passkeys.filter((p) => !p.recovery) ?? [];
   const hasRecovery = st?.passkeys.some((p) => p.recovery) ?? false;
+  const local = st?.localMode === true;
 
   return (
     <>
+      {local && (
+        <Section title="Security">
+          <div className="flex items-center justify-between gap-3" data-testid="security-local-mode">
+            <span className="text-sm">Security: off (local only)</span>
+            <Button variant="primary" size="sm" onClick={() => setTurningOn(true)}>
+              Turn on
+            </Button>
+          </div>
+          <p className="text-xs text-ink-soft">
+            Only you, on this computer, use this workspace. Changes a passkey would approve ask for a click here instead.
+            Turn security on before you invite people or add another computer, a phone or a box.
+          </p>
+        </Section>
+      )}
+      {!local && st?.rulesUpgradeNeeded && (
+        <Section title="Security">
+          <div className="flex items-center justify-between gap-3" data-testid="security-rules-upgrade">
+            <span className="text-xs text-ink-soft">
+              One step left: move this workspace to the current rules before anyone else joins.
+            </span>
+            <Button size="sm" onClick={() => setTurningOn(true)}>
+              Finish
+            </Button>
+          </div>
+        </Section>
+      )}
+      {turningOn && <TurnOnSecuritySheet onClose={() => { setTurningOn(false); refresh(); }} />}
       {st && !st.deviceConfirmed && (
         <Section title="This device">
           <p className="text-xs" style={{ color: "var(--ligus-warn-ink)" }}>
@@ -106,12 +139,16 @@ export function SecuritySection() {
           </Button>
         </Section>
       )}
+      {/* Security off: no passkeys to list, and the status row above says how to add one. */}
+      {!local && (
       <Section
         title="Passkeys"
         action={
-          <Button size="sm" onClick={() => setRegistering(true)}>
-            Register a passkey
-          </Button>
+          local ? undefined : (
+            <Button size="sm" onClick={() => setRegistering(true)}>
+              Register a passkey
+            </Button>
+          )
         }
         help="security.passkeys" info="A passkey confirms that you, not just your device, approved an admin action. Any passkey works: Touch ID and iCloud Keychain, Windows Hello, Google Password Manager, a phone, or a security key. Register at least two."
       >
@@ -135,9 +172,9 @@ export function SecuritySection() {
               actions={[{ label: "Remove", danger: true, disabled: remove.isPending, onSelect: () => remove.mutate(p.credentialId) }]}
             />
           ))}
-          {st && passkeys.length === 0 && <li className="ligus-listrow px-1 text-xs text-ink-soft">No passkeys yet.</li>}
+          {st && !local && passkeys.length === 0 && <li className="ligus-listrow px-1 text-xs text-ink-soft">No passkeys yet.</li>}
         </ul>
-        {passkeys.length === 1 && (
+        {!local && passkeys.length === 1 && (
           <p className="text-xs" style={{ color: "var(--ligus-warn-ink)" }}>
             Register another passkey so losing one device doesn't lock you out.
           </p>
@@ -169,6 +206,8 @@ export function SecuritySection() {
           </Sheet>
         )}
       </Section>
+      )}
+      {!local && (
       <Section title="Recovery key" help="security.recovery-key" info="24 words that stand in for a lost passkey.">
         <p className="text-xs text-ink-soft">Shown once and never stored: write them down and keep them offline.</p>
         {words ? (
@@ -184,13 +223,14 @@ export function SecuritySection() {
           </Button>
         )}
       </Section>
-      {st && (passkeys.length === 0 || !hasRecovery) && (
+      )}
+      {st && !local && (passkeys.length === 0 || !hasRecovery) && (
         <p className="text-xs" style={{ color: "var(--ligus-warn-ink)" }} data-testid="finish-securing">
           Finish securing this workspace: membership, roles, devices and keys need your passkey, and a recovery key
           keeps a lost passkey from locking you out.
         </p>
       )}
-      {st && st.rules < 3 && st.isOwner && (
+      {st && !local && st.rules < 3 && st.isOwner && (
         <Section
           title="Stricter device rules"
           help="rules.rules-3" info="Rules 3: a device counts only once it accepted its approval, duplicate members retire into their person, and model keys are refused on the log. Devices on Ligus 0.3 become read-only here."
@@ -222,7 +262,7 @@ export function SecuritySection() {
           </Button>
         </Section>
       )}
-      {st?.isAdmin && (
+      {st?.isAdmin && !local && (
         <Section
           title="Quantum-safe key delivery"
           help="security.quantum-safe" info="Sealed copies of the workspace key are kept on the relay. Requiring quantum-safe delivery seals every new key so that it stays closed even if today's encryption is broken by a future quantum computer."
@@ -285,9 +325,12 @@ export function SecuritySection() {
           for them. Removed members can't read messages or attachments sent after it.
         </p>
         <div className="text-sm">Key version: {st?.keyVersion ?? "…"}</div>
-        <Button disabled={rotate.isPending} onClick={() => rotate.mutate()}>
-          Rotate workspace key
-        </Button>
+        {/* Only this computer has the key while security is off: nothing to rotate it away from. */}
+        {!local && (
+          <Button disabled={rotate.isPending} onClick={() => rotate.mutate()}>
+            Rotate workspace key
+          </Button>
+        )}
         {st?.secretBackend === "file" && (
           <p className="text-xs" style={{ color: "var(--ligus-warn-ink)" }}>
             This device keeps Ligus's secrets in owner-only files, not an OS secret store.
