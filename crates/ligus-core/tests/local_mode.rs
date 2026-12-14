@@ -555,6 +555,24 @@ fn an_implicit_end_vouches_for_nothing() {
     assert_eq!(w.verdict(honest), Verdict::Denied);
 }
 
+/// A raise that a denied local-path raise blocked in the positional pass
+/// stands through local mode once that raise is withdrawn; an implicit end
+/// withdraws it too, so the log folds the rules as builds before local mode
+/// fold them (both bare raises denied, rules 2).
+#[test]
+fn an_implicit_end_withdraws_a_raise_that_only_stood_once_an_earlier_one_was_withdrawn() {
+    let mut w = local_world(&["owner"]);
+    let six = w.push_bare("owner", SessionEvent::WorkspaceRulesSet { version: authz::RULES_V6, presence: None });
+    let five = w.push_bare("owner", SessionEvent::WorkspaceRulesSet { version: authz::RULES_V5, presence: None });
+    w.register_recovery("owner");
+    assert!(!w.timeline().local_end().unwrap().explicit);
+    assert_eq!(w.verdict(six), Verdict::Denied);
+    assert_eq!(w.verdict(five), Verdict::Denied, "an implicit end vouches for nothing");
+    assert_eq!(w.roster().rules, authz::RULES_GENESIS);
+    assert!(!w.roster().rules_local);
+    assert_order_free(&w, "raises withdrawn in turn");
+}
+
 #[test]
 fn replaying_a_covered_event_is_a_duplicate_and_a_new_id_is_denied() {
     let mut e = ended();
@@ -647,21 +665,25 @@ fn closing_verdicts_never_depend_on_local_path_events() {
     #[derive(Clone, Copy, Debug)]
     enum Op {
         Eligible(u8),
+        // A bare rules raise: on the local path, and judged against the
+        // version an earlier raise left.
+        Raise(u8),
         SecondComputer,
         Recovery,
         End,
         Title,
     }
     let start = local_world(&["owner"]);
-    for seed in 0..40u64 {
+    for seed in 0..400u64 {
         let mut s = seed.wrapping_mul(2862933555777941757).wrapping_add(3037000493);
         let mut next = || {
             s = s.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (s >> 33) as u8
         };
         let ops: Vec<Op> = (0..10)
-            .map(|_| match next() % 9 {
+            .map(|_| match next() % 10 {
                 0..=3 => Op::Eligible(next()),
+                9 => Op::Raise(next()),
                 4 => Op::SecondComputer,
                 5 => Op::Recovery,
                 6 => Op::End,
@@ -676,6 +698,9 @@ fn closing_verdicts_never_depend_on_local_path_events() {
                 Op::Eligible(k) => {
                     let ps = eligible_config_payloads();
                     with.push_bare("owner", ps[*k as usize % ps.len()].1.clone());
+                }
+                Op::Raise(k) => {
+                    with.push_bare("owner", SessionEvent::WorkspaceRulesSet { version: 3 + u32::from(*k % 4), presence: None });
                 }
                 Op::Title => {
                     with.say_config_bare("owner");

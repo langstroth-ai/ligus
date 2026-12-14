@@ -1900,8 +1900,26 @@ fn fold_log(
     let mut deny = config_denials_with_rejudged_cuts(envelopes, trusted_founder, trusted_workspace, workspace, &first, bounds, copies);
     // Local mode (`authz::local_mode`): what stood only through it and
     // sorts before its end, uncovered by the end's watermark, is denied.
-    let local_deny = local_end_denials(envelopes, &first, copies);
+    // A verdict on the local path can rest on another one there (a rules
+    // raise is judged against the version an earlier raise left), so
+    // withdrawing one can let another stand through local mode that the
+    // positional pass refused. The denials grow to a fixed point: fold with
+    // what is denied so far, and deny what now stands only through local
+    // mode, uncovered, until that adds nothing. The set only grows and is
+    // finite, and each step is a function of the event set, so every device
+    // reaches the same set in any arrival order.
+    let mut local_deny = local_end_denials(envelopes, &first, copies);
     deny.extend(local_deny.iter().copied());
+    while !local_deny.is_empty() {
+        let mut t = crate::authz::ConfigTimeline::default();
+        fold_pass(envelopes, trusted_founder, trusted_workspace, workspace, Some(&mut t), None, LeftOut { cut: &deny, bounds, copies });
+        let more = local_end_denials(envelopes, &t, copies);
+        if more.is_subset(&deny) {
+            break;
+        }
+        local_deny.extend(more.iter().copied());
+        deny.extend(more);
+    }
     // Closed box admissions (Phase B): the redemptions no allowed closure
     // names, wherever they sort. The closures are read from the fold the
     // denials so far leave, never from the first pass alone: a denial can
