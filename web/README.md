@@ -59,8 +59,9 @@ gallery page in mock mode at `/dev/gallery/` (`?theme=harbor&mode=dark`,
 ### Design QA
 
 `bun run design-qa` (with `bun run dev:mock` running) renders the mock app in
-headless Chrome across seven themes and eight views (including the Inbox with
-a code-match approval row and the approval sheet open) and checks each capture:
+headless Chrome across seven themes and thirteen views (including the
+inspector's four panes, Activity, the Inbox with a code-match approval row
+and the approval sheet open) and checks each capture:
 text contrast (WCAG AA), no text below 11px, at most one banner (elements
 marked `data-calm="banner"`), at most three count badges and at most four
 accent-filled regions. What already breaks a rule is recorded in
@@ -69,6 +70,13 @@ change that fixes some of it, shrink the baseline with
 `node tools/scan.mjs --update-baseline` (it never grows). `--out DIR` keeps
 the screenshots and a `report.json`; `--only chat,review` limits the views.
 CI runs it in `.github/workflows/design-qa.yml` and uploads the screenshots.
+
+`node tools/sheet-fit.mjs` (also with `bun run dev:mock` running) opens the
+sheets and dialogs (every setup flow, Add an agent, Add workspace, Settings,
+the approval sheet) at 800×600 and 1024×640 and checks each one fits the
+window with every button reachable, and that the Add an agent sheet's body
+scrolls while its header and actions stay pinned. `--sizes 800x480` tries
+other windows; `--out DIR` keeps screenshots.
 
 ### The code-match approval sheet
 

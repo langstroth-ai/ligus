@@ -147,7 +147,7 @@ Under **Advanced — set room & key by hand**:
   → end-to-end encryption; the relay sees only ciphertext (status shows
   `🔒 encrypted`).
 - **Relay issuer key** — an Ed25519 seed (64-hex) that lets you **mint
-  agent identity tokens locally** for the People pane's *Add a remote
+  agent identity tokens locally** for the People & hosts pane's *Add a remote
   agent* flow. It's stored on this device only and never leaves it; the
   field shows `✓ set` once configured (enter a new value to replace it).
   See [Remote agents](#remote-agents-people-pane).
@@ -431,10 +431,10 @@ way to start over — uninstalling leaves data behind. See
 [Reset local data](../getting-started/first-launch.md#reset-local-data)
 for the per-OS data directories.
 
-## Remote agents (People pane) {#remote-agents-people-pane}
+## Remote agents (People & hosts pane) {#remote-agents-people-pane}
 
 Not a Settings tab, but the counterpart to the **Relay issuer key**
-above: the right rail's **People** pane has **Add a remote agent…** in its
+above: the inspector's **People & hosts** pane has **Add a remote agent…** in its
 **⋯** menu (shown once a relay is connected), and lists boxes and workers
 under **Members → Boxes**. A box on an older release shows one grey line
 there, such as "0.4.1 → 0.5.0 available · how": **how** says to run
@@ -492,10 +492,10 @@ developer to copy and run on the agent's box. Detached agents run on
   leaves focus mode. Focus mode lasts until you leave it or restart.
 - **Sidebar and side panel** — hide the sidebar with **⌘B**; while it's
   hidden, a panel icon at the left of the chat header brings it back. Show
-  or hide the side panel (the [right rail](right-rail.md)) with **⌘J** or
+  or hide the side panel (the [inspector](right-rail.md)) with **⌘J** or
   the panel icon at the right of the chat header. Both persist across
   restarts, and both live in the ⌘K palette as "Toggle sidebar" / "Toggle
-  tools rail".
+  tools rail" (the inspector).
 - Workspace config round-trips through the TOML encoder, so hand-edited
   and GUI-edited `ligus.config.toml` files stay compatible (comments
   aren't preserved). See

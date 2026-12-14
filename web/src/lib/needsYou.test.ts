@@ -83,7 +83,7 @@ describe("needsYouItems", () => {
 });
 
 describe("reviewBadge", () => {
-  it("counts only this chat's proposals that wait on you", () => {
+  it("counts this chat's proposals that wait on you and its open questions", () => {
     const attention = [
       { sessionId: "c1", openAsks: 3, paused: false, proposals: [
         { id: "p1", title: "a", status: "open", needsMe: true },
@@ -92,7 +92,7 @@ describe("reviewBadge", () => {
       ] },
       { sessionId: "c2", openAsks: 0, paused: false, proposals: [{ id: "p4", title: "d", status: "open", needsMe: false }] },
     ];
-    expect(reviewBadge(attention, "c1")).toBe(2);
+    expect(reviewBadge(attention, "c1")).toBe(5);
     expect(reviewBadge(attention, "c2")).toBeUndefined();
     expect(reviewBadge(attention, null)).toBeUndefined();
   });

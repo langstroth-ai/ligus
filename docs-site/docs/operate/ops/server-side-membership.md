@@ -91,13 +91,13 @@ desktop says what's missing instead of showing that text.
 | Path | Works on | How |
 |---|---|---|
 | Sign in through langstroth-auth | a relay whose operator runs [langstroth-auth](../deploy/ligus-auth.md) and set its issuer public key as `LANGSTROTH_RELAY_TOKEN_PUBKEY` (or `LANGSTROTH_RELAY_MEMBERSHIP_PUBKEY`) | desktop: **Settings → Team sync → Organization sign-in**; a box: `ligus auth login`. The `sub` is `<tenant>:<user id>` |
-| A token from the relay's operator | any relay with an issuer key (`LANGSTROTH_RELAY_TOKEN_PUBKEY` or `LANGSTROTH_RELAY_MEMBERSHIP_PUBKEY`) | the operator runs `langstroth-relay issue --key <issuer private key> --sub ligus:<account id> --exp-days 365` where the private key lives, and you paste the token in **Settings → Team sync → Relay access token** (or `ligus setup relay --token -` on stdin; `LIGUS_RELAY_ACCESS_TOKEN` on a box). Your account id is under **Settings → Profile**; the `ligus:` form lets the People pane match the roster entry to you |
+| A token from the relay's operator | any relay with an issuer key (`LANGSTROTH_RELAY_TOKEN_PUBKEY` or `LANGSTROTH_RELAY_MEMBERSHIP_PUBKEY`) | the operator runs `langstroth-relay issue --key <issuer private key> --sub ligus:<account id> --exp-days 365` where the private key lives, and you paste the token in **Settings → Team sync → Relay access token** (or `ligus setup relay --token -` on stdin; `LIGUS_RELAY_ACCESS_TOKEN` on a box). Your account id is under **Settings → Profile**; the `ligus:` form lets the People & hosts pane match the roster entry to you |
 
 The **Relay issuer key** under Team sync is not a sign-in: the desktop uses
 it only to mint tokens for remote agents (**Add a remote agent**), never its
 own token.
 
-**What the People pane offers.** It asks the relay for the roster and checks,
+**What the People & hosts pane offers.** It asks the relay for the roster and checks,
 without sending or showing the token, whether this device's token is an
 unexpired `hrt1` token with a subject. The signature can't be checked on the
 device (only the relay knows its key), so a token from a different issuer
@@ -128,7 +128,7 @@ the box's `ligus-box:` identity) or `langstroth-relay bootstrap-agent
 
 ### Relay-only accounts {#relay-only}
 
-On a claimed workspace the People pane lists, under **Relay only**, the
+On a claimed workspace the People & hosts pane lists, under **Relay only**, the
 accounts on the relay's roster that match no member of the workspace, for
 example a box that was added on the relay but never joined. The relay accepts
 writes from them; every device still drops anything they author, because

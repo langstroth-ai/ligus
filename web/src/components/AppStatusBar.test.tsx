@@ -107,4 +107,23 @@ describe("AppStatusBar", () => {
     expect(screen.queryByRole("contentinfo")).toBeNull();
     expect(document.querySelector("footer[hidden]")).not.toBeNull();
   });
+
+  it("keeps Activity reachable while everything else is routine", async () => {
+    vi.mocked(ipc.listQueuedWork).mockResolvedValueOnce([]);
+    const onToggleActivity = vi.fn();
+    mount({ onToggleActivity });
+    const bar = await screen.findByRole("contentinfo", { name: "Status" });
+    // Sync is fine and nothing is queued: the bar shows only Activity.
+    await waitFor(() => expect(screen.getByText("Live")).not.toBeVisible());
+    const activity = screen.getByRole("button", { name: "Activity" });
+    expect(activity).toHaveAttribute("aria-expanded", "false");
+    expect(bar).not.toHaveAttribute("hidden");
+    await userEvent.click(activity);
+    expect(onToggleActivity).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks Activity open while its log shows", async () => {
+    mount({ onToggleActivity: vi.fn(), activityOpen: true });
+    expect(await screen.findByRole("button", { name: "Activity" })).toHaveAttribute("aria-expanded", "true");
+  });
 });

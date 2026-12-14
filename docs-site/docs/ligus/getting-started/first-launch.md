@@ -66,7 +66,9 @@ many agents are ready, from what Ligus found on this device.
   **Settings → Passkeys & keys** (see
   [Using Ligus without a passkey](../concepts/local-mode.md)). Once the
   words are on screen, **Start** waits until you choose **I wrote them
-  down**.
+  down**. If you close the passkey dialog or choose **Cancel**, the row says
+  "Passkey not created. You can try again or skip; it's optional." and
+  every button works again.
 - **Phone**: **Set up after Start** finishes the first run and opens
   **Settings → Set up Ligus**, for a phone, a home box or your other
   computers.

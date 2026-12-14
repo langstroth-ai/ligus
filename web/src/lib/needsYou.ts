@@ -302,9 +302,11 @@ export function needsYouLabel(n: number): string {
 }
 
 /// The Review pane's badge for one chat: proposals waiting on your vote or
-/// ready to apply. Undefined (no badge) when there are none.
+/// ready to apply, plus questions its agents asked that you may answer.
+/// Undefined (no badge) when there are none.
 export function reviewBadge(attention: readonly ChatAttention[] | undefined, chatId: string | null): number | undefined {
   if (!chatId) return undefined;
-  const n = (attention ?? []).find((a) => a.sessionId === chatId)?.proposals.filter((p) => p.needsMe).length ?? 0;
+  const a = (attention ?? []).find((x) => x.sessionId === chatId);
+  const n = (a?.proposals.filter((p) => p.needsMe).length ?? 0) + (a?.openAsks ?? 0);
   return n > 0 ? n : undefined;
 }

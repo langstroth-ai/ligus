@@ -37,6 +37,8 @@ export type DeviceItem = {
   device?: MyDeviceDto;
   /// Agents that run here, by name.
   runs: string[];
+  /// This device, when My devices has no entry for it yet.
+  here?: boolean;
 };
 
 /// One box: a host record, its service member, or both.

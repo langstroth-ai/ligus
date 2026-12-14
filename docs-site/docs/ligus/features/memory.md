@@ -16,9 +16,11 @@ re-derives it:
 Both are end-to-end encrypted like the rest of the workspace: they ride the
 workspace's signed event logs, and the relay sees only ciphertext.
 
-## The Memory pane
+## Memory in the inspector {#the-memory-pane}
 
-Open **Memory** in the [right rail](right-rail.md) (or the command palette).
+**Memory** is a section of the inspector's [Session](right-rail.md#session)
+pane, tagged *workspace* because it isn't only the chat's. It shows the five
+most recent notes, with the rest behind a line.
 
 - **Search** matches every word you type, in a note's title, body or tags.
   It is plain keyword search; nothing is sent to a model or an index.

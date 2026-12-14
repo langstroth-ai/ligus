@@ -16,6 +16,7 @@ export type ShortcutId =
   | "toggleTools"
   | "focusMode"
   | "pane"
+  | "activity"
   | "zoomIn"
   | "zoomOut"
   | "zoomReset"
@@ -37,8 +38,10 @@ export interface Shortcut {
   pane?: string;
 }
 
-/// ⌘⌥1…9 open the first nine panes and ⌘⌥0 a tenth, if there is one.
-export const PANE_DIGITS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"];
+/// ⌘⌥1…4 open the inspector's four panes; ⌘⌥5, the next digit, shows the
+/// Activity log above the status bar.
+export const PANE_DIGITS = ["1", "2", "3", "4"];
+export const ACTIVITY_DIGIT = "5";
 
 export const SHORTCUTS: Shortcut[] = [
   { id: "palette", keys: "⌘K", label: "Command palette", group: "General" },
@@ -53,8 +56,9 @@ export const SHORTCUTS: Shortcut[] = [
   ...PANES.slice(0, PANE_DIGITS.length).map(
     (p, i): Shortcut => ({ id: "pane", keys: `⌘⌥${PANE_DIGITS[i]}`, label: `Open ${p.label}`, group: "Panes", pane: p.id }),
   ),
+  { id: "activity", keys: `⌘⌥${ACTIVITY_DIGIT}`, label: "Show or hide Activity (this device's log)", group: "Panes" },
   { id: "toggleSidebar", keys: "⌘B", label: "Show or hide the sidebar", group: "View" },
-  { id: "toggleTools", keys: "⌘J", label: "Show or hide the tools rail", group: "View" },
+  { id: "toggleTools", keys: "⌘J", label: "Show or hide the inspector", group: "View" },
   { id: "focusMode", keys: "⌘.", label: "Focus mode: only the chat and the message box", group: "View" },
   { id: "zoomIn", keys: "⌘+", label: "Zoom in", group: "View" },
   { id: "zoomOut", keys: "⌘−", label: "Zoom out", group: "View" },
@@ -93,7 +97,9 @@ export function matchShortcut(e: KeyLike): { id: ShortcutId; pane?: string } | n
     return { id: e.code === "BracketRight" ? "nextChat" : "prevChat" };
   }
   if (e.altKey && !e.shiftKey && /^Digit[0-9]$/.test(e.code)) {
-    const pane = PANES[PANE_DIGITS.indexOf(e.code.slice(5))];
+    const digit = e.code.slice(5);
+    if (digit === ACTIVITY_DIGIT) return { id: "activity" };
+    const pane = PANES[PANE_DIGITS.indexOf(digit)];
     return pane ? { id: "pane", pane: pane.id } : null;
   }
   if (e.altKey) return null;

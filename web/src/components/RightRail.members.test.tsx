@@ -3,8 +3,9 @@ import { render, screen, within, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { RightRail } from "./RightRail";
 
-// The People pane's one members list, grouped by owner: you and your
-// devices, each box once, other people; the relay note only as a "?".
+// People & hosts: you and the others (devices that host nothing nested
+// under their owner), then Hosts (this device, your hosting computers, each
+// box once); the relay note only as a "?".
 
 const iso = () => new Date().toISOString();
 const member = (o: Record<string, unknown>) => ({
@@ -97,51 +98,61 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-describe("People: one members list grouped by owner", () => {
-  it("shows you by your profile name, with your devices nested and what they run", async () => {
+describe("People & hosts: people, then the machines agents run on", () => {
+  it("shows you by your profile name, with your devices that host nothing nested", async () => {
     people();
-    const you = await screen.findByTestId("member-group-you");
-    await within(you).findByText("Mike");
-    expect(within(you).queryByText("zazulam")).toBeNull();
-    expect(within(you).getByText("Owner")).toBeTruthy();
-    // Your devices, nested under you (the revoked one left out).
-    await within(you).findByTestId("device-dev-phone");
-    expect(within(you).getByTestId("device-dev-mac").textContent).toContain("runs @ligus");
-    // Three agents on lt: two names and "+1", never cut mid-name.
-    expect(within(you).getByTestId("device-dev-lt").textContent).toContain("runs @agy, @scout +1");
-    expect(within(you).queryByTestId("device-dev-old")).toBeNull();
+    const list = await screen.findByRole("list", { name: "People" });
+    await within(list).findByText("Mike");
+    expect(within(list).queryByText("zazulam")).toBeNull();
+    expect(within(list).getByText("Owner")).toBeTruthy();
+    // The phone hosts nothing: it stays under you (the revoked laptop left out).
+    await within(list).findByTestId("device-dev-phone");
+    expect(within(list).queryByTestId("device-dev-mac")).toBeNull();
+    expect(within(list).queryByTestId("device-dev-old")).toBeNull();
     // No kind tags on rows.
-    expect(within(you).queryByText(/\bdevice\b/)).toBeNull();
+    expect(within(list).queryByText(/\bdevice\b/)).toBeNull();
   });
 
-  it("lists a box once, under Boxes, with its member identity in the menu", async () => {
+  it("lists this device and your other hosting computers under Hosts, with what they run", async () => {
     people();
-    const boxes = await screen.findByTestId("member-group-boxes");
-    await within(boxes).findByText(/offers rdna/);
+    const hosts = await screen.findByRole("list", { name: "Hosts" });
+    const mac = await within(hosts).findByTestId("host-device-dev-mac");
+    expect(mac.textContent).toContain("this device");
+    expect(mac.textContent).toContain("runs @ligus");
+    // Three agents on lt: two names and "+1", never cut mid-name.
+    expect(within(hosts).getByTestId("host-device-dev-lt").textContent).toContain("runs @agy, @scout +1");
+    expect(within(hosts).queryByTestId("host-device-dev-old")).toBeNull();
+    fireEvent.click(within(hosts).getByRole("button", { name: "Actions for MacBook Air" }));
+    expect(within(screen.getByRole("menu")).getByRole("menuitem", { name: "My devices…" })).toBeTruthy();
+  });
+
+  it("lists a box once, under Hosts, with its member actions in the menu", async () => {
+    people();
+    const hosts = await screen.findByRole("list", { name: "Hosts" });
+    await within(hosts).findByText(/offers rdna/);
     expect(screen.getAllByText("home-server")).toHaveLength(1);
-    expect(within(boxes).getByText("online · offers rdna")).toBeTruthy();
-    expect(within(boxes).getByTestId("runs-hint").textContent).toContain("runs @lab");
+    expect(within(hosts).getByText("online · offers rdna")).toBeTruthy();
+    expect(within(hosts).getByTestId("box-host:h-box").textContent).toContain("runs @lab");
     expect(screen.queryByText("service")).toBeNull();
     expect(screen.queryByText("worker")).toBeNull();
-    expect(screen.queryByText("Workers & hosts")).toBeNull();
-    fireEvent.click(within(boxes).getByRole("button", { name: "Actions for home-server" }));
+    fireEvent.click(within(hosts).getByRole("button", { name: "Actions for home-server" }));
     const menu = screen.getByRole("menu");
     expect(within(menu).getByRole("menuitem", { name: "Member · Contributor" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: "Remove & revoke" })).toBeTruthy();
     expect(within(menu).getByRole("menuitem", { name: "Change role to viewer" })).toBeTruthy();
   });
 
-  it("puts other people under Other people, with their devices", async () => {
+  it("lists other people after you, with their devices", async () => {
     people();
-    const others = await screen.findByTestId("member-group-other-people");
-    await within(others).findByTestId("device-dev-maya");
-    expect(within(others).getByText("Maya")).toBeTruthy();
-    expect(within(others).getByText("Admin")).toBeTruthy();
+    const list = await screen.findByRole("list", { name: "People" });
+    await within(list).findByTestId("device-dev-maya");
+    expect(within(list).getByText("Maya")).toBeTruthy();
+    expect(within(list).getByText("Admin")).toBeTruthy();
   });
 
   it("shows the relay note only as a ? by the title, in a team", async () => {
     people();
-    await screen.findByTestId("member-group-other-people");
+    await screen.findByText("Maya");
     expect(screen.queryByText("Relay doesn't check membership")).toBeNull();
     const tip = await screen.findByRole("button", { name: "About relay membership" });
     expect(tip.getAttribute("data-tip")).toMatch(/^Relay doesn't check membership\./);
@@ -150,7 +161,7 @@ describe("People: one members list grouped by owner", () => {
   it("says nothing about the relay to a person on their own", async () => {
     members = [me, box];
     people();
-    await screen.findByTestId("member-group-boxes");
+    await screen.findByRole("list", { name: "Hosts" });
     await screen.findByText("No other members yet");
     expect(screen.queryByRole("button", { name: "About relay membership" })).toBeNull();
     expect(screen.queryByText("Relay doesn't check membership")).toBeNull();

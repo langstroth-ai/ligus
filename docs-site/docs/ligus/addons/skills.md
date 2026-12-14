@@ -65,7 +65,7 @@ Loaded skills (follow these):
 Each skill is a `## <name>` block. There is **no autoload toggle and no
 per-scope setting** — every skill loaded into the chat is injected in full;
 the model follows the ones relevant to the task at hand. Remove a skill from
-the Skills pane if you don't want it in context.
+the Skills section of Agents & tools if you don't want it in context.
 
 ## Targeting specific agents
 
@@ -74,7 +74,7 @@ agent (the behavior above). A skill can instead be **targeted at specific
 agents**, so only those agents get its instructions and the primary never
 receives it.
 
-The Skills pane's add-form has an **agent-target picker** — a row of agent
+The Skills section's add-form (Agents & tools) has an **agent-target picker** — a row of agent
 checkboxes. Leave all unchecked for a global skill (all agents); check
 one or more to scope the skill to just those agents. Each skill row shows
 a **scope badge** (global, or the targeted agents).

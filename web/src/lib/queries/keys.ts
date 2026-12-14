@@ -107,4 +107,8 @@ export const qk = {
   workflows: (sessionId: SessionArg) => [...qkRoot.workflows, sessionId] as const,
   workflowRuns: (sessionId: SessionArg) => [...qkRoot.workflowRuns, sessionId] as const,
   taskState: (sessionId: SessionArg) => [...qkRoot.taskState, sessionId] as const,
+  /// A chat's context budget, per runtime (`contextTelemetryOf` matches
+  /// every runtime's).
+  contextTelemetry: (sessionId: SessionArg, runtimeId: string | undefined) => [...qkRoot.contextTelemetry, sessionId, runtimeId] as const,
+  contextTelemetryOf: (sessionId: SessionArg) => [...qkRoot.contextTelemetry, sessionId] as const,
 };

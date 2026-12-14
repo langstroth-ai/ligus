@@ -123,16 +123,26 @@ describe("CommandPalette", () => {
     setup({ openPane, openSettingsTab });
     for (const p of PANES) expect(screen.getByText(`Open ${p.label}`)).toBeInTheDocument();
     for (const t of SETTINGS_TABS) expect(screen.getByText(`Settings: ${t.label}`)).toBeInTheDocument();
-    // ⌘⌥1–9 cover the nine panes; no fake keys.
-    expect(PANES.length).toBe(9);
+    // ⌘⌥1–4 cover the four panes; no fake keys.
+    expect(PANES.length).toBe(4);
     // Shown in the platform's own words (⌘⌥ on a Mac, Ctrl+Alt+ elsewhere).
     const { keyLabel } = await import("@/lib/shortcuts");
-    expect(screen.getByText(`Pane · ${keyLabel("⌘⌥9")}`)).toBeInTheDocument();
+    expect(screen.getByText(`Pane · ${keyLabel("⌘⌥4")}`)).toBeInTheDocument();
+    expect(screen.queryByText(`Pane · ${keyLabel("⌘⌥5")}`)).not.toBeInTheDocument();
     expect(screen.queryByText(`Pane · ${keyLabel("⌘⌥0")}`)).not.toBeInTheDocument();
     expect(screen.queryByText(`Pane · ${keyLabel("⌘⌥10")}`)).not.toBeInTheDocument();
     const last = PANES[PANES.length - 1];
     await userEvent.setup().click(screen.getByText(`Open ${last.label}`));
     expect(openPane).toHaveBeenCalledWith(last.id);
+  });
+
+  it("shows Activity from the palette, with its key", async () => {
+    const showActivity = vi.fn();
+    setup({ showActivity });
+    const { keyLabel } = await import("@/lib/shortcuts");
+    expect(screen.getByText(`Help · ${keyLabel("⌘⌥5")}`)).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByText("Show activity"));
+    expect(showActivity).toHaveBeenCalledTimes(1);
   });
 
   it("offers Admit a box only when the workspace can admit one", async () => {
@@ -161,18 +171,18 @@ describe("CommandPalette", () => {
     const openPane = vi.fn();
     setup({ openPane });
     await screen.findByText("Fix login flow");
-    await user.click(screen.getByText("Open Activity"));
-    expect(openPane).toHaveBeenCalledWith("activity");
-    expect(JSON.parse(window.localStorage.getItem("ligus.palette.recent") ?? "[]")).toEqual(["pane-activity"]);
+    await user.click(screen.getByText("Open Session"));
+    expect(openPane).toHaveBeenCalledWith("session");
+    expect(JSON.parse(window.localStorage.getItem("ligus.palette.recent") ?? "[]")).toEqual(["pane-session"]);
   });
 
   it("starts with recent items when reopened", async () => {
-    window.localStorage.setItem("ligus.palette.recent", JSON.stringify(["pane-activity", "gone-item"]));
+    window.localStorage.setItem("ligus.palette.recent", JSON.stringify(["pane-session", "gone-item"]));
     setup({ openPane: vi.fn() });
     await screen.findByText("Fix login flow");
     expect(screen.getByText("Recent")).toBeInTheDocument();
     const first = document.querySelector("[data-palette-item]");
-    expect(first?.getAttribute("data-palette-item")).toBe("pane-activity");
+    expect(first?.getAttribute("data-palette-item")).toBe("pane-session");
   });
 
   it("offers open proposals, the ones waiting on you first, and opens them in Review", async () => {

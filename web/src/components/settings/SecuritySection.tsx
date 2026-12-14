@@ -15,6 +15,7 @@ import {
 } from "@/lib/ipc";
 import { confirmDialog } from "@/components/Dialog";
 import { TurnOnSecuritySheet } from "@/components/TurnOnSecuritySheet";
+import { PASSKEY_NOT_ADDED, toastPasskeyError } from "@/lib/passkeyNote";
 
 /// Passkeys, the recovery key and the workspace key. Every workspace is on
 /// rules v2 from its first event, so admin actions need a passkey
@@ -37,7 +38,7 @@ export function SecuritySection() {
       refresh();
       toast.success("This workspace is on rules 3.");
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => toastPasskeyError(e),
   });
   const register = useMutation({
     mutationFn: () => passkeyRegister(label.trim() || "Passkey"),
@@ -47,7 +48,7 @@ export function SecuritySection() {
       refresh();
       toast.success("Passkey registered.");
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => toastPasskeyError(e, PASSKEY_NOT_ADDED),
   });
   const recovery = useMutation({
     mutationFn: recoveryKeyCreate,
@@ -55,7 +56,7 @@ export function SecuritySection() {
       setWords(w);
       refresh();
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => toastPasskeyError(e),
   });
   const remove = useMutation({
     mutationFn: passkeyRemove,
@@ -63,7 +64,7 @@ export function SecuritySection() {
       refresh();
       toast.success("Removed.");
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => toastPasskeyError(e),
   });
   const confirmDevice = useMutation({
     mutationFn: deviceConfirm,
@@ -71,7 +72,7 @@ export function SecuritySection() {
       refresh();
       toast.success("This device is confirmed.");
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => toastPasskeyError(e),
   });
   const rotate = useMutation({
     mutationFn: rotateWorkspaceKey,
@@ -79,7 +80,7 @@ export function SecuritySection() {
       refresh();
       toast.success(`Workspace key rotated (sealed to ${r.recipients} devices).`);
     },
-    onError: (e) => toast.error(errMsg(e)),
+    onError: (e) => toastPasskeyError(e),
   });
 
   const pq = useMutation({
@@ -90,7 +91,7 @@ export function SecuritySection() {
     },
     onError: (e) => {
       refresh();
-      toast.error(errMsg(e));
+      toastPasskeyError(e);
     },
   });
 

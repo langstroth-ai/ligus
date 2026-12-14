@@ -87,6 +87,26 @@ describe("Sheet", () => {
   });
 });
 
+describe("Sheet in a small window", () => {
+  it("scrolls only its body: the header and the footer's actions stay outside the scroll", () => {
+    render(
+      <Sheet title="Tall" side="center" onClose={() => {}} footer={<button>Save</button>}>
+        <div style={{ height: 2000 }}>tall body</div>
+      </Sheet>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Tall" });
+    const body = within(dialog).getByTestId("sheet-body");
+    const footer = within(dialog).getByTestId("sheet-footer");
+    expect(dialog.className).toMatch(/max-h-\[/);
+    expect(body.className).toMatch(/\bmin-h-0\b.*\bflex-1\b.*\boverflow-y-auto\b/);
+    expect(body).toHaveTextContent("tall body");
+    expect(footer).toContainElement(within(dialog).getByRole("button", { name: "Save" }));
+    expect(body).not.toContainElement(footer);
+    expect(footer.className).toContain("shrink-0");
+    expect(dialog.querySelector("header")!.className).toContain("shrink-0");
+  });
+});
+
 describe("Stepper", () => {
   it("marks finished steps in words, not only colour", () => {
     render(<Stepper steps={["Name", "Scan", "Confirm"]} current={2} />);

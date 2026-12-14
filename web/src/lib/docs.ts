@@ -10,15 +10,12 @@ export function docsUrl(path: string): string {
   return DOCS_BASE + path.replace(/^\/+/, "");
 }
 
-/// The help link behind each rail pane's "?" (lib/helpLinks.json).
+/// The help link behind each inspector pane's "?" (lib/helpLinks.json), and
+/// the Activity log's.
 export const PANE_DOCS = {
-  tools: "pane.tools",
+  session: "pane.session",
   review: "pane.review",
   people: "pane.people",
-  vaults: "pane.vaults",
-  skills: "pane.skills",
-  workflows: "pane.workflows",
-  memory: "pane.memory",
-  context: "pane.context",
+  tools: "pane.tools",
   activity: "pane.activity",
 } as const satisfies Record<string, HelpId>;

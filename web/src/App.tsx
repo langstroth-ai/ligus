@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useAppSettings, useChannels, useChat, useChats, useDearthState, useRuntimes, useWorkspaces } from "@/lib/queries";
+import { useAppSettings, useChannels, useChat, useChats, useContextTelemetry, useDearthState, useRuntimes, useWorkspaces } from "@/lib/queries";
 import {
   addWorkspaceToList,
   workspaceJoinViaInvite,
@@ -9,7 +9,6 @@ import {
   markOnboarded,
   markTourSeen,
   listChats,
-  getContextTelemetry,
   onChatStream,
   onChatActivity,
   pickWorkspaceFolder,
@@ -51,6 +50,7 @@ import { approvalSheet, useApprovalEvents, useApprovalSheet } from "@/state/appr
 import { DearthBanner } from "@/components/guards/DearthBanner";
 import { LockdownBar } from "@/components/guards/LockdownBar";
 import { AppStatusBar } from "@/components/AppStatusBar";
+import { ActivityLog } from "@/components/ActivityLog";
 import { blockingBanner } from "@/lib/banners";
 import { DialogHost, promptDialog } from "@/components/Dialog";
 import { IconPencil, IconStateNeedsYou, IconMessage, IconDiffFile, IconCode, IconPanelLeft, IconPanelRight, IconGauge } from "@/lib/icons";
@@ -110,7 +110,8 @@ const MAX_UI_SCALE = 1.2;
 const MENU_PANE_WIDTH_STORAGE_KEY = "ligus.menuPaneWidth";
 const UTILITY_PANE_WIDTH_STORAGE_KEY = "ligus.utilityPaneWidth";
 const DEFAULT_MENU_PANE_WIDTH = 260;
-const DEFAULT_UTILITY_PANE_WIDTH = 340;
+// The inspector's four text tabs fit at the design's 380px.
+const DEFAULT_UTILITY_PANE_WIDTH = 380;
 const MIN_MENU_PANE_WIDTH = 200;
 const MAX_MENU_PANE_WIDTH = 420;
 const MIN_UTILITY_PANE_WIDTH = 220;
@@ -175,6 +176,8 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [errorsOpen, setErrorsOpen] = useState(false);
+  // Activity: this device's runtime log, above the status bar.
+  const [activityOpen, setActivityOpen] = useState(false);
   // A folded "N problems" toast opens the error log.
   useEffect(() => {
     setShowErrorLog(() => setErrorsOpen(true));
@@ -332,11 +335,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoTour]);
   const activeChat = useChat(selectedId, { enabled: Boolean(selectedId) });
-  const contextTelemetry = useQuery({
-    queryKey: ["context-telemetry", selectedId, activeChat.data?.runtimeId],
-    queryFn: () => getContextTelemetry(selectedId ?? ""),
-    enabled: Boolean(selectedId),
-  });
+  const contextTelemetry = useContextTelemetry(selectedId, activeChat.data?.runtimeId, { enabled: Boolean(selectedId) });
   // Apply the resolved palette whenever the accent or the light/dark mode
   // changes, and re-resolve live when the OS appearance flips (mode = auto).
   useEffect(() => {
@@ -389,6 +388,10 @@ export function App() {
         case "pane":
           event.preventDefault();
           togglePaneRef.current(hit.pane as UtilityPane);
+          return;
+        case "activity":
+          event.preventDefault();
+          setActivityOpen((v) => !v);
           return;
         case "composer": {
           // From anywhere: rail, sidebar, a dialog-free canvas.
@@ -672,7 +675,7 @@ export function App() {
 
   useEffect(() => {
     const overflowCount = contextTelemetry.data?.overflowMessageCount ?? 0;
-    // Auto-open the Context pane at most ONCE per chat when overflow first appears,
+    // Auto-open Session (its Context meter) at most ONCE per chat when overflow first appears,
     // and never when the user has deliberately closed the tools rail (focus mode) —
     // yanking their pane open on every overflow tick feels like the app fighting
     // them. After the first surface, respect their layout choice.
@@ -682,7 +685,7 @@ export function App() {
       !autoOpenedContext.current &&
       showUtilityPane
     ) {
-      openUtilityPane("context");
+      openUtilityPane("session");
       autoOpenedContext.current = true;
     }
     previousOverflowCount.current = overflowCount;
@@ -873,7 +876,13 @@ export function App() {
     ]);
   }
 
-  function openUtilityPane(pane: UtilityPane) {
+  /// Opens a pane by id; an older build's id lands on the pane that holds
+  /// its sections now, and "activity" opens the Activity log instead.
+  function openUtilityPane(pane: UtilityPane | string) {
+    if (pane === "activity") {
+      setActivityOpen(true);
+      return;
+    }
     setUtilityPane(knownPane(pane));
     setShowUtilityPane(true);
     // Asking for a pane leaves focus mode, so the pane actually shows.
@@ -1013,9 +1022,11 @@ export function App() {
   if (needsOnboarding) {
     return (
       <>
-        {/* Adding the first agent asks for a confirmation (a click while
-            security is off, the passkey once it is on), so the sheet that
-            asks is there during the first run too. */}
+        {/* The first run needs the confirmation sheet: its Security row runs
+            a passkey ceremony (what's confirmed, Cancel, the browser instead;
+            without it, a closed Windows Hello dialog left every button
+            disabled until it timed out), and adding the first agent asks for
+            a confirmation (a click while security is off). */}
         <PresenceSheet />
         <Onboarding
           onComplete={async () => {
@@ -1076,8 +1087,8 @@ export function App() {
     {
       anchor: "right-rail",
       placement: "left",
-      title: "Tools, workflows & context",
-      body: "The right rail carries the agent roster and their hosts, multi-stage workflows, live context usage, and logs.",
+      title: "The inspector",
+      body: "Four panes beside the chat: Session (what's running, the context budget, memory), Review (decisions and the queue), People & hosts, and Agents & tools. Activity, this device's log, opens from the status bar.",
       before: () => {
         setMode("chat");
         setShowUtilityPane(true);
@@ -1199,6 +1210,7 @@ export function App() {
           setup: (flow) => openSetup(flow),
           showShortcuts: () => setShortcutsOpen(true),
           showErrors: () => setErrorsOpen(true),
+          showActivity: () => setActivityOpen(true),
           archivedProposals: () => setArchivedOpen(true),
           openInbox: () => setView("inbox"),
           toggleFocusMode: () => setFocusMode((v) => !v),
@@ -1268,7 +1280,7 @@ export function App() {
         <PaneResizeHandle onPointerDown={startMenuResize} ariaLabel="Resize menu and chat panes" />
       )}
 
-      <main data-tour="canvas" className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <main data-tour="canvas" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {banner === "dearth" && <DearthBanner onManage={() => openSettings("guards")} />}
         {view === "inbox" ? (
           <PaneErrorBoundary label="Inbox">
@@ -1385,7 +1397,7 @@ export function App() {
                 ) : undefined
               }
               contextPct={showContextCard ? null : contextPct}
-              onOpenContext={() => openUtilityPane("context")}
+              onOpenContext={() => openUtilityPane("session")}
               workspaceCrumb={showSidebar ? undefined : workspaceLabel}
               focus={focusMode ? { needsYou: needsYouCount(needsYou), onExit: () => setFocusMode(false), onOpenInbox: () => { setFocusMode(false); setView("inbox"); } } : undefined}
               mode={mode}
@@ -1427,6 +1439,7 @@ export function App() {
                     runtimes={runtimeItems}
                     currentRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                     onOpenTools={() => openUtilityPane("tools")}
+                    onOpenReview={() => openUtilityPane("review")}
                     pendingInsert={composerSeed}
                     onConsumePendingInsert={() => setComposerSeed(null)}
                   />
@@ -1468,7 +1481,7 @@ export function App() {
                     sessionId={selectedId}
                     contextPct={contextPct}
                     onOpenDiff={() => setMode("diff")}
-                    onOpenContext={() => openUtilityPane("context")}
+                    onOpenContext={() => openUtilityPane("session")}
                   />
                 </PaneErrorBoundary>
               )}
@@ -1483,15 +1496,15 @@ export function App() {
                   <PaneErrorBoundary label="This panel">
                     <RightRail
                       width={utilityPaneWidth}
+                      workspaceId={activeWorkspaceId}
                       sessionId={selectedId}
                       pane={utilityPane}
                       activeRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                       onChangePane={setUtilityPane}
                       onClose={() => setShowUtilityPane(false)}
-                      // The sidebar keeps only Review and Agents & tools, so
-                      // the panel's own icon rail is how the other panes
-                      // (context, skills, vaults…) are reached.
-                      showPaneRail
+                      // Text tabs always; the icon rail only while the
+                      // sidebar (and its pane buttons) is collapsed.
+                      showPaneRail={!showSidebar}
                     />
                   </PaneErrorBoundary>
                 </>
@@ -1512,7 +1525,10 @@ export function App() {
           inboxCount={showSidebar ? 0 : needsYouCount(needsYou)}
           onOpenInbox={() => setView("inbox")}
           dearthAside={dearthOn && banner !== "dearth"}
+          activityOpen={activityOpen}
+          onToggleActivity={() => setActivityOpen((v) => !v)}
         />
+        {activityOpen && !focusMode && <ActivityLog onClose={() => setActivityOpen(false)} />}
       </main>
 
       {/* Settings presents OVER the workspace — the chat behind it stays mounted.
@@ -1746,7 +1762,7 @@ function ChatHeaderBar({
       <button
         onClick={onToggleTools}
         aria-pressed={utilityPaneVisible}
-        data-tip={utilityPaneVisible ? "Close the side panel" : "Open the side panel: agents, tools, review, context…"}
+        data-tip={utilityPaneVisible ? "Close the inspector" : "Open the inspector: session, review, people and hosts, agents and tools"}
         aria-label="Side panel"
         className="grid h-7 w-8 shrink-0 place-items-center rounded-md transition-colors hover:bg-[color:var(--ligus-hover)]"
         style={{
