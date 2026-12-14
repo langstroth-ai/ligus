@@ -1839,7 +1839,7 @@ fn transcript_dump_and_exit_summary() {
         thread_of: None,
         workers: vec![],
     };
-    update(&mut s, Msg::Transcript(WorkspaceId::new("a"), ChatId::new("c1"), Ok(vec![m])));
+    update(&mut s, Msg::Transcript(WorkspaceId::new("a"), ChatId::new("c1"), Ok(TranscriptPage { messages: vec![m], older: None })));
     let fx = key(&mut s, KeyCode::Char('D'));
     let [Effect::ShowText(text)] = fx.as_slice() else { panic!("{fx:?}") };
     assert!(text.starts_with("c1\n") && text.contains("@coder  1m ago") && text.contains("[read_file] src/a.rs done"), "{text}");

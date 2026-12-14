@@ -32,7 +32,12 @@ pub enum Msg {
     Startup(Result<StartupState>),
     Workspaces(Result<Vec<WorkspaceSummary>>),
     Chats(WorkspaceId, Result<Vec<ChatSummary>>),
-    Transcript(WorkspaceId, ChatId, Result<Vec<Message>>),
+    /// The open chat's latest page.
+    Transcript(WorkspaceId, ChatId, Result<TranscriptPage>),
+    /// The page before the message it was asked for with.
+    Older(WorkspaceId, ChatId, MessageId, Result<TranscriptPage>),
+    /// The whole transcript, for the pager.
+    FullTranscript(WorkspaceId, ChatId, Result<Vec<Message>>),
     /// A chat's decision cards.
     Asks(WorkspaceId, ChatId, Result<Vec<Ask>>),
     Mentionables(WorkspaceId, Result<Vec<Mentionable>>),
@@ -137,7 +142,12 @@ pub enum Effect {
     Startup,
     LoadWorkspaces,
     LoadChats(WorkspaceId),
+    /// The open chat's latest page.
     LoadTranscript(WorkspaceId, ChatId),
+    /// The page before a message (scrolled to the top of what is loaded).
+    LoadOlder(WorkspaceId, ChatId, MessageId),
+    /// The whole transcript, to show in the pager.
+    DumpTranscript(WorkspaceId, ChatId),
     LoadAsks(WorkspaceId, ChatId),
     /// Answer a decision card on its chat's log.
     AnswerAsk(WorkspaceId, ChatId, AskId, AskReply),
@@ -428,9 +438,20 @@ fn update_inner(s: &mut State, msg: Msg) -> Vec<Effect> {
             }
             vec![]
         }
-        Msg::Transcript(ws, chat, Ok(t)) if is_active(s, &ws) && s.open_chat.as_ref() == Some(&chat) => {
-            s.transcript = t;
+        Msg::Transcript(ws, chat, Ok(page)) if is_active(s, &ws) && s.open_chat.as_ref() == Some(&chat) => {
+            latest_page(s, page);
             vec![]
+        }
+        Msg::Older(ws, chat, before, result) if is_active(s, &ws) && s.open_chat.as_ref() == Some(&chat) => {
+            s.loading_older = false;
+            match result {
+                Ok(page) => older_page(s, &before, page),
+                Err(e) => s.toast(ToastKind::Error, format!("Couldn't load older messages: {e}")),
+            }
+            vec![]
+        }
+        Msg::FullTranscript(ws, chat, Ok(all)) if is_active(s, &ws) && s.open_chat.as_ref() == Some(&chat) => {
+            vec![Effect::ShowText(s.transcript_text_of(&all))]
         }
         Msg::Asks(ws, chat, Ok(a)) if is_active(s, &ws) && s.open_chat.as_ref() == Some(&chat) => {
             s.asks = a;
@@ -1013,6 +1034,7 @@ fn update_inner(s: &mut State, msg: Msg) -> Vec<Effect> {
         | Msg::Workspaces(Err(e))
         | Msg::Chats(_, Err(e))
         | Msg::Transcript(_, _, Err(e))
+        | Msg::FullTranscript(_, _, Err(e))
         | Msg::Asks(_, _, Err(e))
         | Msg::Mentionables(_, Err(e))
         | Msg::Proposals(_, Err(e))
@@ -1042,6 +1064,8 @@ fn update_inner(s: &mut State, msg: Msg) -> Vec<Effect> {
         // Results for a workspace that is no longer active.
         Msg::Chats(..)
         | Msg::Transcript(..)
+        | Msg::Older(..)
+        | Msg::FullTranscript(..)
         | Msg::Asks(..)
         | Msg::Mentionables(..)
         | Msg::Proposals(..)
@@ -3038,6 +3062,7 @@ pub fn switch_workspace(s: &mut State, id: WorkspaceId) -> Vec<Effect> {
     s.chat_sel = Sel::default();
     s.open_chat = None;
     s.transcript.clear();
+    forget_pages(s);
     s.asks.clear();
     s.transcript_scroll = 0;
     s.proposals.clear();
@@ -3067,6 +3092,58 @@ pub fn switch_workspace(s: &mut State, id: WorkspaceId) -> Vec<Effect> {
     load_workspace(&id)
 }
 
+/// The open chat's paging, back to nothing loaded.
+fn forget_pages(s: &mut State) {
+    s.transcript_older = None;
+    s.loading_older = false;
+    s.transcript_top.set(0);
+}
+
+/// The open chat's latest page arrived: on opening it, or again after a
+/// reply finished. Pages already loaded above it stay, so reloading never
+/// shrinks what was scrolled back through; a message in both is the new
+/// page's.
+fn latest_page(s: &mut State, page: TranscriptPage) {
+    let kept = page.messages.first().and_then(|first| s.transcript.iter().position(|m| m.id == first.id)).unwrap_or(0);
+    if kept == 0 {
+        s.transcript = page.messages;
+        s.transcript_older = page.older;
+        return;
+    }
+    let ids: std::collections::HashSet<&MessageId> = page.messages.iter().map(|m| &m.id).collect();
+    let mut above: Vec<Message> = s.transcript.drain(..kept).filter(|m| !ids.contains(&m.id)).collect();
+    above.extend(page.messages);
+    s.transcript = above;
+}
+
+/// The page above the loaded ones arrived. It goes on top only if what it
+/// was asked from is still the first message (a chat reloaded meanwhile
+/// is asked again on the next scroll), without any message twice. The view
+/// stays put: the scroll counts rows from the bottom, so it only needs
+/// holding at the top it had reached.
+fn older_page(s: &mut State, before: &MessageId, page: TranscriptPage) {
+    if s.transcript.first().map(|m| &m.id) != Some(before) {
+        return;
+    }
+    s.transcript_scroll = s.transcript_scroll.min(s.transcript_top.get());
+    let have: std::collections::HashSet<&MessageId> = s.transcript.iter().map(|m| &m.id).collect();
+    let mut above: Vec<Message> = page.messages.into_iter().filter(|m| !have.contains(&m.id)).collect();
+    above.append(&mut s.transcript);
+    s.transcript = above;
+    s.transcript_older = page.older;
+}
+
+/// Asks for the page above the loaded ones once the transcript is
+/// scrolled to the top of them, unless one is on its way.
+fn load_older(s: &mut State) -> Vec<Effect> {
+    let (Some(w), Some(c), Some(before)) = (s.active.clone(), s.open_chat.clone(), s.transcript_older.clone()) else { return vec![] };
+    if s.loading_older || s.transcript_scroll < s.transcript_top.get() {
+        return vec![];
+    }
+    s.loading_older = true;
+    vec![Effect::LoadOlder(w, c, before)]
+}
+
 fn save_draft(s: &mut State) {
     if let Some(c) = s.open_chat.clone() {
         let text = s.composer.take();
@@ -3083,6 +3160,7 @@ fn open_chat(s: &mut State, id: ChatId) -> Vec<Effect> {
     if s.open_chat.as_ref() != Some(&id) {
         save_draft(s);
         s.transcript.clear();
+        forget_pages(s);
         s.asks.clear();
         s.transcript_scroll = 0;
         if let Some(d) = s.drafts.remove(&id) {
@@ -3498,10 +3576,12 @@ fn main_action(s: &mut State, action: Action) -> Vec<Effect> {
             vec![Effect::StopTurn(w, c)]
         }
         DumpTranscript => {
-            if s.open_chat.is_none() || s.transcript.is_empty() {
-                return vec![];
+            let Some(c) = s.open_chat.clone().filter(|_| !s.transcript.is_empty()) else { return vec![] };
+            // Older pages not loaded yet: the pager gets the whole chat.
+            match (ws, s.transcript_older.is_some()) {
+                (Some(w), true) => vec![Effect::DumpTranscript(w, c)],
+                _ => vec![Effect::ShowText(s.transcript_text())],
             }
-            vec![Effect::ShowText(s.transcript_text())]
         }
         ToggleTools => {
             s.tools_expanded = !s.tools_expanded;
@@ -3995,7 +4075,7 @@ fn nav_action(s: &mut State, a: Action) -> Vec<Effect> {
                     Bottom => s.transcript_scroll = 0,
                     _ => {}
                 }
-                vec![]
+                if matches!(a, Up | PageUp | Top) { load_older(s) } else { vec![] }
             }
             _ => {
                 let before = s.chat_sel.index;

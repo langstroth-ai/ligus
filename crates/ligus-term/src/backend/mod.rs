@@ -277,6 +277,18 @@ pub trait Backend: Send + Sync {
     async fn chats(&self, workspace: &WorkspaceId) -> Result<Vec<ChatSummary>>;
     async fn create_chat(&self, workspace: &WorkspaceId, title: &str) -> Result<ChatSummary>;
     async fn transcript(&self, workspace: &WorkspaceId, chat: &ChatId) -> Result<Vec<Message>>;
+    /// One page of the transcript: the latest `limit` messages before
+    /// `before` (the previous page's [`TranscriptPage::older`]), or before
+    /// the end. What the full-screen app opens a chat with.
+    async fn transcript_page(
+        &self,
+        workspace: &WorkspaceId,
+        chat: &ChatId,
+        before: Option<&MessageId>,
+        limit: usize,
+    ) -> Result<TranscriptPage> {
+        TranscriptPage::of(self.transcript(workspace, chat).await?, before, limit).map_err(BackendError)
+    }
     /// Post a message; agent replies arrive as events.
     async fn send_message(&self, workspace: &WorkspaceId, chat: &ChatId, text: &str) -> Result<Message>;
     /// "Run here this time": your own message whose agent (yours) waits for

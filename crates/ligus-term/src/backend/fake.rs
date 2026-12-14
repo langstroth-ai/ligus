@@ -342,6 +342,48 @@ impl FakeBackend {
         b
     }
 
+    /// `n` older messages in `chat`, before the ones it has: a long chat,
+    /// for paging tests and timings. They are `h0` (the oldest) to
+    /// `h{n-1}`, a person's question then an agent's reply with a list and
+    /// some code, in turn.
+    pub fn with_history(self, workspace: &WorkspaceId, chat: &ChatId, n: usize) -> Self {
+        {
+            let mut w = self.lock();
+            let ws = w.ws(workspace).expect("a seeded workspace");
+            let list = ws.messages.entry(chat.clone()).or_default();
+            let first = list.first().map_or(DEMO_NOW, |m| m.at);
+            let older = (0..n).map(|i| {
+                let at = first - (n - i) as Millis * 1000;
+                let (author, text) = if i % 2 == 0 {
+                    (human("m-ada", "Ada"), format!("Question {i}: why does the checkout test fail on the second run?"))
+                } else {
+                    let text = format!(
+                        "Answer {i}. The fixture keeps **state** between runs:\n\n- the cart isn't reset\n- the clock is real\n\n```rust\nfn reset() {{ cart.clear(); }}\n```\n\nReset both in `setup` and it passes."
+                    );
+                    (bot("coder", "claude-code"), text)
+                };
+                msg(&format!("h{i}"), chat.as_str(), author, &text, at)
+            });
+            list.splice(0..0, older);
+        }
+        self
+    }
+
+    /// A message from someone else arriving in `chat` now, as it would
+    /// from the relay.
+    pub fn arrive(&self, workspace: &WorkspaceId, chat: &ChatId, text: &str) -> Message {
+        let m = {
+            let mut w = self.lock();
+            let id = w.next("live-");
+            let at = w.tick();
+            let m = msg(&id, chat.as_str(), human("m-ada", "Ada"), text, at);
+            w.ws(workspace).expect("a seeded workspace").messages.entry(chat.clone()).or_default().push(m.clone());
+            m
+        };
+        self.emit(Event::MessageAdded { workspace: workspace.clone(), message: m.clone() });
+        m
+    }
+
     fn emit(&self, e: Event) {
         let _ = self.tx.send(e);
     }

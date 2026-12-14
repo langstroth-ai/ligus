@@ -721,6 +721,15 @@ pub struct State {
     pub asks_hidden: BTreeSet<AskId>,
     /// Rows scrolled up from the bottom of the transcript.
     pub transcript_scroll: usize,
+    /// While older messages than the loaded ones exist: the `before`
+    /// cursor for the page above (the first loaded message).
+    pub transcript_older: Option<MessageId>,
+    /// That older page has been asked for and hasn't arrived.
+    pub loading_older: bool,
+    /// How far the transcript could scroll up when it was last drawn (its
+    /// rows beyond one screen); drawing keeps it. Scrolling that reaches it
+    /// asks for the page above, and that page keeps the view where it was.
+    pub transcript_top: std::cell::Cell<usize>,
     /// Tool calls show what they returned (`o`), not just one line each.
     pub tools_expanded: bool,
     /// Which agents are working on a reply, per chat.
@@ -881,6 +890,9 @@ impl State {
             asks: vec![],
             asks_hidden: BTreeSet::new(),
             transcript_scroll: 0,
+            transcript_older: None,
+            loading_older: false,
+            transcript_top: std::cell::Cell::new(0),
             tools_expanded: false,
             thinking: HashMap::new(),
             turn_outcomes: HashMap::new(),
@@ -1292,6 +1304,12 @@ impl State {
     /// scrollback: control and bidi characters removed, since it is
     /// written to the terminal as it is.
     pub fn transcript_text(&self) -> String {
+        self.transcript_text_of(&self.transcript)
+    }
+
+    /// [`State::transcript_text`] for `messages` (the whole chat, when only
+    /// its latest pages are loaded).
+    pub fn transcript_text_of(&self, messages: &[Message]) -> String {
         let clean = |t: &str| -> String {
             t.chars()
                 .filter(|c| {
@@ -1302,7 +1320,7 @@ impl State {
         };
         let title = self.open_chat_summary().map(|c| c.title.clone()).unwrap_or_default();
         let mut out = format!("{}\n\n", clean(&title));
-        for m in &self.transcript {
+        for m in messages {
             out.push_str(&format!("{}  {}\n", clean(&m.author.display()), ago_phrase(self.now, m.at)));
             for t in &m.tools {
                 out.push_str(&format!("  [{}] {} {}\n", clean(&t.name), clean(&t.preview), if t.ok { "done" } else { "error" }));
