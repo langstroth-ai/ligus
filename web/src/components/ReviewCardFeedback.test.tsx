@@ -153,7 +153,7 @@ describe("the Review card", () => {
     ];
     review();
     // Settled, so it sits collapsed under the settled shelf.
-    fireEvent.click(await screen.findByRole("button", { name: /1 settled proposal/ }));
+    fireEvent.click(await screen.findByRole("button", { name: /^1 settled$/ }));
     expect((await screen.findByTestId("next-step")).textContent).toMatch(/Rejected, so it can't be implemented/);
     expect(screen.queryByRole("button", { name: "Implement…" })).toBeNull();
   });

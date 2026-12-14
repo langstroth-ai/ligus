@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { ApplyConflictActions, applyConflictKind } from "./RightRail";
+import { ApplyConflictActions, applyConflictKind } from "./inspector/ProposalCard";
 
 describe("apply conflicts", () => {
   it("tells a conflict and local changes from other failures", () => {

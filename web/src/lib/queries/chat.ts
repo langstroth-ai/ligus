@@ -1,9 +1,10 @@
 // Queries about one chat: the chat itself, its agents, members, proposals,
-// asks, presence, skills, sources and repository.
+// asks, presence, skills, sources, repository, workflows and context budget.
 import { useQuery } from "@tanstack/react-query";
 import {
   chatWorkspaceRepo,
   getChat,
+  getContextTelemetry,
   getGitStatus,
   listAgents,
   listAsks,
@@ -11,6 +12,8 @@ import {
   listProposals,
   listSkills,
   listVaults,
+  listWorkflowRuns,
+  listWorkflows,
   presenceList,
 } from "@/lib/ipc";
 import { qk, type SessionArg } from "./keys";
@@ -54,3 +57,15 @@ export const useChatRepo = (sessionId: SessionArg, opts?: QueryOpts<Data<typeof 
 /// Git status of the checkout at `root` that a chat works in.
 export const useChatGitStatus = (sessionId: SessionArg, root: string, opts?: QueryOpts<Data<typeof getGitStatus>>) =>
   useQuery({ queryKey: qk.chatGitStatus(sessionId, root), queryFn: getGitStatus, ...opts });
+
+/// The workflow definitions kept with a chat, and their runs.
+export const useWorkflows = (sessionId: SessionArg, opts?: QueryOpts<Data<typeof listWorkflows>>) =>
+  useQuery({ queryKey: qk.workflows(sessionId), queryFn: () => listWorkflows(sid(sessionId)), ...opts });
+
+export const useWorkflowRuns = (sessionId: SessionArg, opts?: QueryOpts<Data<typeof listWorkflowRuns>>) =>
+  useQuery({ queryKey: qk.workflowRuns(sessionId), queryFn: () => listWorkflowRuns(sid(sessionId)), ...opts });
+
+/// A chat's context budget on a runtime (the runtime only keys the cache:
+/// switching it re-reads the budget).
+export const useContextTelemetry = (sessionId: SessionArg, runtimeId: string | undefined, opts?: QueryOpts<Data<typeof getContextTelemetry>>) =>
+  useQuery({ queryKey: qk.contextTelemetry(sessionId, runtimeId), queryFn: () => getContextTelemetry(sid(sessionId)), ...opts });

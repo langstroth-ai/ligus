@@ -7,6 +7,7 @@ import { toast, errMsg } from "@/components/Toast";
 import { MARK_LABEL, addMark, clearMark, listMarks, minutesLeft, noteLine, notesForPath, type MarkRow } from "@/lib/flow";
 import { editorStore } from "@/state/editorStore";
 import { qkRoot } from "@/lib/queries";
+import { Disclosure } from "@/components/inspector/Disclosure";
 
 /// Working notes: "Working on", "Don't touch" and "Please review" notes that
 /// people and agents leave on files. They show on the file (a dot in the
@@ -86,7 +87,7 @@ export function notesByMessage(marks: MarkRow[], sessionId: string, messages: { 
 
 /// Workspace notes as Review lists them; nothing shows when there are none
 /// (the pane's ⋯ menu offers "Leave a note…").
-export function WorkspaceNotesSection({ adding, onAdding }: { adding: boolean; onAdding: (v: boolean) => void }) {
+export function WorkspaceNotesSection({ adding, onAdding, collapsed = false }: { adding: boolean; onAdding: (v: boolean) => void; collapsed?: boolean }) {
   const qc = useQueryClient();
   const marks = useWorkspaceNotes();
   const done = () => void qc.invalidateQueries({ queryKey: NOTES_KEY });
@@ -95,6 +96,7 @@ export function WorkspaceNotesSection({ adding, onAdding }: { adding: boolean; o
       marks={marks}
       adding={adding}
       onAdding={onAdding}
+      collapsed={collapsed}
       onAdd={(kind, path, note) =>
         addMark(kind, path, note)
           .then(done)
@@ -115,9 +117,12 @@ export function WorkspaceNotesView({
   onClear,
   adding,
   onAdding,
+  collapsed = false,
 }: {
   adding: boolean;
   onAdding: (v: boolean) => void;
+  /// Behind a "Notes on files (N)" line, closed until opened (Review).
+  collapsed?: boolean;
   marks: MarkRow[];
   onAdd: (kind: NoteKind, path: string, note: string) => void;
   onClear: (id: string) => void;
@@ -125,21 +130,30 @@ export function WorkspaceNotesView({
   const [kind, setKind] = useState<NoteKind>("claim");
   const [path, setPath] = useState("");
   const [note, setNote] = useState("");
+  const [open, setOpen] = useState(false);
+  const list = (
+    <ul className="ligus-rowlist text-xs" aria-label="Notes on files">
+      {marks.map((m) => (
+        <NoteItem key={m.id} m={m} onClear={onClear} />
+      ))}
+    </ul>
+  );
   return (
     <>
-      {marks.length > 0 && (
-        <Section
-          title="Workspace notes"
-          help="flow.marks"
-          info="Notes people and agents leave on files: Working on, Don't touch and Please review. Agents read them before they start, so they don't step on each other. Working on lasts 4 h and Don't touch 1 h unless cleared. Nothing is enforced."
-        >
-          <ul className="ligus-rowlist text-xs" aria-label="Workspace notes">
-            {marks.map((m) => (
-              <NoteItem key={m.id} m={m} onClear={onClear} />
-            ))}
-          </ul>
-        </Section>
-      )}
+      {marks.length > 0 &&
+        (collapsed ? (
+          <Disclosure label={`Notes on files (${marks.length})`} open={open} onToggle={() => setOpen((v) => !v)} testId="notes-on-files">
+            {list}
+          </Disclosure>
+        ) : (
+          <Section
+            title="Notes on files"
+            help="flow.marks"
+            info="Notes people and agents leave on files: Working on, Don't touch and Please review. Agents read them before they start, so they don't step on each other. Working on lasts 4 h and Don't touch 1 h unless cleared. Nothing is enforced."
+          >
+            {list}
+          </Section>
+        ))}
       {adding && (
         <Sheet title="Leave a note" side="center" width={420} onClose={() => onAdding(false)}>
           <div className="space-y-2.5">

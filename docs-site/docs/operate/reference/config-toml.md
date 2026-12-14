@@ -200,8 +200,8 @@ Defaults applied to new chats:
 | `permission_preset`   | string | Which `[permissions.presets.X]` to apply |
 | `retrieval_mode`      | string | `none` / `manual` / `always`             |
 | `runtime_pool`        | string | Optional pool id (pools aren't defined in this file) |
-| `show_context_panel`  | bool   | Open the Context pane on new chats       |
-| `show_activity_panel` | bool   | Open the Activity pane on new chats      |
+| `show_context_panel`  | bool   | Open the Session pane (its Context meter) on new chats |
+| `show_activity_panel` | bool   | Open Activity (the runtime log) on new chats |
 
 ## What the loader silently ignores
 

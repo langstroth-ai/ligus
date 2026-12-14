@@ -9,7 +9,7 @@ all times, and gives you explicit controls when you want them.
 The chat header shows a live pill, such as **42%** beside a gauge icon,
 with the share of the model's window the *next* reply will use (system
 prompt + the messages that fit). It turns **amber at 80%**. Click it to
-open the **Context pane** in the right rail.
+open the **Session** pane of the [inspector](right-rail.md#context) at its Context meter.
 
 On a wide window with no pane open, the number sits in a card beside the
 chat instead (**Context 42%**). Click it there to open the same pane. The
@@ -20,17 +20,19 @@ grouped **Waiting on you**, **Agents** and **People**, each with a state
 (working, done · 4m, idle, online, typing…, offline). A chat has no member
 list of its own: the list is made from who wrote in it.
 
-## The Context pane (⬡)
+## Context in the Session pane {#the-context-pane}
 
-The full breakdown, updated live while replies stream:
+The **Context** section of the inspector's Session pane has the full
+breakdown, updated when a reply finishes:
 
 - **Budget bar** — tokens planned vs. the model's window.
 - **What's in the prompt** — system prompt, kept history, loaded
   skills (with their token cost), attached vaults.
 - **What fell out** — how many older messages overflowed and were
   folded into an automatic summary.
-- **One-click unloading** — remove a skill or unmount a vault right
-  from the pane to reclaim budget.
+- **Unloading** — past 70% of the window it links to Skills and Vaults in
+  **Agents & tools**, where a skill's or vault's **⋯** menu removes it to
+  reclaim budget.
 
 ## `/summarize` and `/compact`
 
@@ -91,8 +93,8 @@ Everything the pane counts, and where to manage it:
 
 | Occupant | Managed in |
 |---|---|
-| [Skills](../addons/skills.md) | Skills pane (✦) / Context pane |
-| [Vaults](../concepts/vaults.md) | Vaults pane / Context pane |
+| [Skills](../addons/skills.md) | Agents & tools → Skills / Session → Context |
+| [Vaults](../concepts/vaults.md) | Agents & tools → Vaults / Session → Context |
 | Attachments & `@file` | The composer — you choose what to include |
 | Conversation history | Automatic windowing + `/compact` |
 

@@ -35,7 +35,7 @@ so each reader sees the one that matches the docs' colour scheme:
 | `desktop-inbox-*` | The Inbox with every kind of item | `features/inbox.md` |
 | `desktop-review-*` | Review pane: a proposal, its diff, one of two approvals | `features/right-rail.md` |
 | `desktop-tools-*` | Agents & tools pane | `features/right-rail.md` |
-| `desktop-invite-*` | People pane, Invite someone | `features/invites.md` |
+| `desktop-invite-*` | People & hosts pane, Invite someone | `features/invites.md` |
 | `desktop-settings-profile-*` | Settings, Profile: linked accounts, My devices | `features/settings.md`, `features/linked-devices.md` |
 | `desktop-settings-models-*` | Settings, Models & runtimes | `getting-started/configuring-a-runtime.md` |
 | `desktop-settings-tools-*` | Settings, Tools & MCP | `addons/mcp.md` |

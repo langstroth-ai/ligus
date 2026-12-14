@@ -5,9 +5,10 @@ import { StatusBar, StatusBarItem } from "@/components/kit";
 import { GrowthSuggestions } from "@/components/guards/GrowthSuggestions";
 import { UpdateStatusItem, useAppUpdate } from "@/components/UpdateBanner";
 import { useErrorLog } from "@/components/Toast";
-import { IconAlertTriangle, IconLock, IconShield, IconStateNeedsYou, IconStateQueued, IconStateWorking } from "@/lib/icons";
+import { IconActivity, IconAlertTriangle, IconLock, IconShield, IconStateNeedsYou, IconStateQueued, IconStateWorking } from "@/lib/icons";
 import { deriveSyncPill } from "@/lib/syncState";
 import { needsYouLabel } from "@/lib/needsYou";
+import { keyLabel, shortcutKey } from "@/lib/shortcuts";
 import { useLiveTurns } from "@/state/liveTurns";
 import { UnsandboxedPill } from "@/components/settings/UnsandboxedSwitch";
 
@@ -39,6 +40,8 @@ export function statusBarRoutineBreak(s: {
 /// (sync and encryption, agents working, queued work, an update, a tip) and,
 /// only when they'd otherwise be out of sight, the needs-you count and a
 /// restricted workspace. Nothing in it blinks or takes the top of the window.
+/// Its one permanent item is Activity (this device's runtime log): while
+/// everything is routine the bar shows only that.
 export function AppStatusBar({
   hidden = false,
   onOpenSettings,
@@ -47,6 +50,8 @@ export function AppStatusBar({
   inboxCount = 0,
   onOpenInbox,
   dearthAside = false,
+  activityOpen = false,
+  onToggleActivity,
 }: {
   /// Focus mode: hidden but kept mounted.
   hidden?: boolean;
@@ -59,6 +64,9 @@ export function AppStatusBar({
   onOpenInbox?: () => void;
   /// The workspace is restricted but a chat's lockdown holds the one banner.
   dearthAside?: boolean;
+  /// The Activity log is open (above the bar).
+  activityOpen?: boolean;
+  onToggleActivity?: () => void;
 }) {
   const sync = useSyncStatus({ refetchInterval: 15_000 });
   const queued = useQueuedWork({ refetchInterval: 30_000 });
@@ -74,17 +82,20 @@ export function AppStatusBar({
   const update = useAppUpdate();
   const [tip, setTip] = useState(false);
   const showInbox = Boolean(onOpenInbox) && inboxCount > 0;
-  // The bar steps aside while everything is routine (syncing fine or local
+  // The bar quiets down while everything is routine (syncing fine or local
   // only, nothing queued, no error, no update): agents at work already show
-  // on their chats' rows. It comes back for anything worth a glance.
+  // on their chats' rows, so only Activity stays. The rest comes back for
+  // anything worth a glance.
   const routine =
     !statusBarRoutineBreak({ syncColor: pill.color, syncLabel: pill.label, errors: errors.unseen, update: Boolean(update.info), queued: queuedN, guarded: dearthAside, inbox: showInbox, tip });
 
   return (
     <StatusBar
-      hidden={hidden || routine}
+      hidden={hidden || (routine && !onToggleActivity)}
       start={
-        <>
+        // Kept mounted while routine (a tip reports itself shown from here),
+        // just not displayed.
+        <span hidden={routine} className="flex min-w-0 items-center gap-3">
           <StatusBarItem
             icon={
               pill.color === "danger" || pill.color === "warn" ? (
@@ -119,7 +130,7 @@ export function AppStatusBar({
           )}
           <UnsandboxedPill onOpen={() => onOpenSettings("sandbox")} />
           <GrowthSuggestions onOpen={(kind) => onOpenSettings(kind === "agent" ? "models" : "team-sync")} onShown={setTip} />
-        </>
+        </span>
       }
       end={
         <>
@@ -133,6 +144,21 @@ export function AppStatusBar({
             <StatusBarItem icon={<IconStateNeedsYou size={11} />} onClick={onOpenInbox} describe="Open the Inbox">
               {needsYouLabel(inboxCount)}
             </StatusBarItem>
+          )}
+          {onToggleActivity && (
+            <button
+              type="button"
+              onClick={onToggleActivity}
+              aria-expanded={activityOpen}
+              aria-controls={activityOpen ? "activity-log" : undefined}
+              aria-keyshortcuts="Meta+Alt+5"
+              data-tip={`Activity: this device's runtime log · ${keyLabel(shortcutKey("activity")!)}`}
+              className="ligus-press inline-flex h-6 items-center gap-1 rounded px-1"
+              style={{ color: activityOpen ? "var(--ligus-ink)" : "inherit" }}
+            >
+              <IconActivity size={11} />
+              Activity
+            </button>
           )}
         </>
       }

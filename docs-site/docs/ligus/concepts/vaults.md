@@ -33,7 +33,7 @@ re-fetches the source, so it doubles as a refresh after upstream edits.
   **3 sources** are injected, **~6,000 characters each** (truncated
   with a marker beyond that). A failed fetch degrades to a labeled
   *unavailable* line — it never blocks the reply.
-- The Context pane (⬡) shows how many vaults are attached to the chat.
+- The Context section of the Session pane shows how many vaults are attached to the chat.
 
 Point vaults at *files*, not repository roots — a repo URL isn't a
 text document. If you need whole-repo knowledge, expose it through an
@@ -46,7 +46,7 @@ and every agent. A vault can instead be **targeted at specific agents**, so
 only those agents see its reference content and the primary never receives
 it.
 
-The Vaults pane's add-form has an **agent-target picker** — a row of agent
+The Vaults section's add-form (Agents & tools) has an **agent-target picker** — a row of agent
 checkboxes. Leave all unchecked for a global vault (all agents); check one
 or more to scope the vault to just those agents. Each vault row shows a
 **scope badge** (global, or the targeted agents).

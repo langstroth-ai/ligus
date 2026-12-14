@@ -132,7 +132,7 @@ codes and co-member invites by link. Nothing else changes.
 |---|---|---|
 | Reach by | a shared workspace | a link you hand over |
 | Scope | 1:1 DMs, and inviting co-members | a whole shared workspace and roster |
-| Set up in | **People** (bottom of the sidebar) | the **People** pane (side panel) or **Create or join a workspace…** in the workspace menu |
+| Set up in | **People** (bottom of the sidebar) | the **People & hosts** pane (inspector) or **Create or join a workspace…** in the workspace menu |
 
 See also: [Identity & devices](../concepts/identity.md),
 [Invites & joining](invites.md).

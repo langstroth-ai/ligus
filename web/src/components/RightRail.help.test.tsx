@@ -7,7 +7,8 @@ vi.mock("@/lib/ipc", () => ({
   openExternal: vi.fn(async () => {}),
 }));
 
-import { RailFrame, agentRemovalConsequences } from "./RightRail";
+import { RailFrame } from "./inspector/RailFrame";
+import { agentRemovalConsequences } from "./inspector/agentRows";
 import { MoreMenu } from "./MoreMenu";
 
 describe("RailFrame help", () => {

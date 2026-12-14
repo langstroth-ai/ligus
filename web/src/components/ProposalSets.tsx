@@ -27,7 +27,7 @@ import type { PreflightCheckDto } from "@/bindings/PreflightCheckDto";
 import { DIALS, isOpen, nextStep, phaseLine, supportText } from "@/lib/proposalSets";
 import { relTime } from "@/lib/time";
 import { Badge, Button, type Tone } from "@/components/ui";
-import { ProposalDiffModal } from "@/components/RightRail";
+import { ProposalDiffModal } from "@/components/inspector/ProposalCard";
 import { IconCheck, IconChevronRight, IconX } from "@/lib/icons";
 import type { ProposalDto } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";

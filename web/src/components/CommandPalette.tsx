@@ -58,6 +58,8 @@ export interface PaletteActions {
   showShortcuts?: () => void;
   /// Errors this session, including ones whose toast already faded.
   showErrors?: () => void;
+  /// This device's runtime log, above the status bar.
+  showActivity?: () => void;
   /// Everything that needs you.
   openInbox?: () => void;
   /// Archived and hidden-for-me proposals, across the workspace's chats.
@@ -248,6 +250,15 @@ export function CommandPalette({
         hint: "Help",
         keywords: "log failures problems toast",
         run: run(actions.showErrors),
+      });
+    }
+    if (actions.showActivity) {
+      items.push({
+        id: "activity",
+        label: "Show activity",
+        hint: `Help · ${keyLabel(shortcutKey("activity")!)}`,
+        keywords: "logs log runtime sync agents stream debug",
+        run: run(actions.showActivity),
       });
     }
     if (actions.admitBox) {
