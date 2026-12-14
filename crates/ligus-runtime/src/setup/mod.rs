@@ -701,7 +701,7 @@ pub(crate) struct Ctx {
 pub(crate) fn presence_fix(surface: Option<Surface>) -> &'static str {
     match surface {
         Some(Surface::Cli) => {
-            "this needs your passkey: do it in the desktop app, or run this again with --recovery-words-file PATH (your recovery key's 24 words, an owner-only file)"
+            "this needs your passkey: do it in the desktop app, or run this again with --recovery-words-file PATH (your recovery key's 24 words, an owner-only file). No passkey yet? Set one up in the desktop app: Settings > Passkeys & keys"
         }
         _ => "confirm with your passkey when asked, then run this again",
     }

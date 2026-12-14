@@ -149,7 +149,10 @@ fn upgrade(cfg: &Config, svc: &mut ligus_runtime::ChatService, ws: uuid::Uuid, r
         Err(e) if e.to_string().contains(ligus_core::authz::PRESENCE_REQUIRED) => {
             let rerun = "ligus workspace rules upgrade";
             let next = end.and_then(|e| e.lock().unwrap().clone()).and_then(|e| crate::handoff::next_lines(&e, rerun)).unwrap_or_else(|| {
-                vec![format!("this needs your passkey: confirm it on your desktop (Settings > Workspace rules), or run {rerun} --recovery-words-file PATH")]
+                vec![
+                    format!("this needs your passkey: confirm it on your desktop (Settings > Workspace rules), or run {rerun} --recovery-words-file PATH"),
+                    crate::handoff::NO_PASSKEY_YET.to_string(),
+                ]
             });
             if json {
                 println!("{}", serde_json::json!({ "rules": report.rules, "changed": false, "next": next }));

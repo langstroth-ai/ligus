@@ -52,6 +52,7 @@ import { Onboarding } from "@/components/Onboarding";
 import { Tour, type TourStep } from "@/components/Tour";
 import { ToastHost, toast, errMsg, setShowErrorLog } from "@/components/Toast";
 import { PresenceSheet } from "@/components/PresenceSheet";
+import { PasskeySetupSheet } from "@/components/PasskeySetupSheet";
 import { PhoneEnrollTripwire } from "@/components/PhoneEnrollTripwire";
 import { ApprovalSheetHost } from "@/components/ApprovalSheet";
 import { approvalSheet, useApprovalEvents, useApprovalSheet } from "@/state/approvals";
@@ -1151,6 +1152,7 @@ export function App() {
       <ToastHost />
       <DialogHost />
       <PresenceSheet />
+      <PasskeySetupSheet />
       <PhoneEnrollTripwire />
       <ApprovalSheetHost open={approvalOpen} onClose={() => approvalSheet.close()} />
       {shortcutsOpen && <ShortcutsSheet onClose={() => setShortcutsOpen(false)} />}
