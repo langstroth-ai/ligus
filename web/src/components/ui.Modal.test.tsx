@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeAll } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { Modal } from "./ui";
+import { Modal, fitPanel } from "./ui";
 
 // jsdom lays nothing out, so every element reports zero client rects and the
 // trap's visibility filter would see an empty modal. Pretend everything is
@@ -118,5 +118,33 @@ describe("Modal", () => {
     expect(screen.getByText("Open inner")).toBeInTheDocument();
     await user.keyboard("{Escape}");
     expect(screen.queryByText("Open inner")).not.toBeInTheDocument();
+  });
+});
+
+describe("fitPanel: a dialog never runs past the window", () => {
+  it("caps a panel that sets no height, and lets it scroll", () => {
+    const c = fitPanel("w-full max-w-md rounded-2xl border p-5");
+    expect(c).toContain("max-h-[calc(100dvh-2rem)]");
+    expect(c).toContain("overflow-y-auto");
+  });
+
+  it("keeps a panel's own overflow rule (its list scrolls inside)", () => {
+    const c = fitPanel("w-full max-w-lg overflow-hidden rounded-2xl");
+    expect(c).toContain("max-h-[calc(100dvh-2rem)]");
+    expect(c).not.toContain("overflow-y-auto");
+  });
+
+  it("leaves a panel that sizes itself alone (a sheet pins its header and actions)", () => {
+    for (const c of ["ligus-sheet-center max-h-[88vh] rounded-2xl flex flex-col", "ligus-sheet-right h-full flex flex-col"]) expect(fitPanel(c)).toBe(c);
+    expect(fitPanel("flex overflow-hidden", { height: 680, maxHeight: "90vh" })).toBe("flex overflow-hidden");
+  });
+
+  it("is what the rendered panel uses", () => {
+    render(
+      <Modal onClose={() => {}} panelClassName="w-full max-w-md p-5">
+        <button>Only</button>
+      </Modal>,
+    );
+    expect(screen.getByRole("dialog").className).toContain("max-h-[calc(100dvh-2rem)]");
   });
 });

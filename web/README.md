@@ -71,6 +71,13 @@ change that fixes some of it, shrink the baseline with
 the screenshots and a `report.json`; `--only chat,review` limits the views.
 CI runs it in `.github/workflows/design-qa.yml` and uploads the screenshots.
 
+`node tools/sheet-fit.mjs` (also with `bun run dev:mock` running) opens the
+sheets and dialogs (every setup flow, Add an agent, Add workspace, Settings,
+the approval sheet) at 800×600 and 1024×640 and checks each one fits the
+window with every button reachable, and that the Add an agent sheet's body
+scrolls while its header and actions stay pinned. `--sizes 800x480` tries
+other windows; `--out DIR` keeps screenshots.
+
 ### The code-match approval sheet
 
 `ApprovalSheet` (opened from the Inbox's `approval` rows, or from a pasted

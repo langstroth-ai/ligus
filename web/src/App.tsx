@@ -1021,14 +1021,22 @@ export function App() {
 
   if (needsOnboarding) {
     return (
-      <Onboarding
-        onComplete={async () => {
-          // Throws into Onboarding, which shows the error on its last step.
-          await markOnboarded();
-          await qc.invalidateQueries({ queryKey: ["settings"] });
-          refreshWorkspaceShell();
-        }}
-      />
+      <>
+        {/* The first run's Security row runs a passkey ceremony: its sheet
+            (what's confirmed, Cancel, the browser instead) must be up here
+            too. Without it, a closed Windows Hello dialog left the ceremony
+            waiting for a choice nobody could make, and every button stayed
+            disabled until it timed out. */}
+        <PresenceSheet />
+        <Onboarding
+          onComplete={async () => {
+            // Throws into Onboarding, which shows the error on its last step.
+            await markOnboarded();
+            await qc.invalidateQueries({ queryKey: ["settings"] });
+            refreshWorkspaceShell();
+          }}
+        />
+      </>
     );
   }
 
