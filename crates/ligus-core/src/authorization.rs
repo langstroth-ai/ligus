@@ -127,6 +127,7 @@ pub fn requires_projection_authz(event: &SessionEvent) -> bool {
             | SessionEvent::PostQuantumSealsRequired { .. }
             | SessionEvent::AttachmentHashBlocked { .. }
             | SessionEvent::AttachmentHashUnblocked { .. }
+            | SessionEvent::LocalModeEnded { .. }
     ) || matches!(event, SessionEvent::FlowRecorded { record } if record.is_config())
 }
 

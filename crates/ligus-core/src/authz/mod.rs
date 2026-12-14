@@ -91,7 +91,10 @@ pub const RULES_V5: u32 = 5;
 /// brood paths are bounded, and attachment names and memory titles refuse
 /// the full invisible and bidi table
 /// ([`ligus_proto::names::is_invisible_format_char`]). Builds before 0.10 are
-/// read-only on a workspace that sets it.
+/// read-only on a workspace that sets it. A workspace that ended local mode
+/// with a `LocalModeEnded` lets nobody else in until it is on rules 6
+/// ([`local_mode::sharing_refusal`]), so every peer that joins it knows local
+/// mode.
 pub const RULES_V6: u32 = 6;
 /// The rules a workspace founded by this build starts at (decision D11:
 /// new workspaces start on the newest rules; existing ones stay until an
@@ -346,7 +349,6 @@ pub fn authorize_judged(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Judged {
 }
 
 fn authorize_inner(env: &SessionEventEnvelope, ctx: &Ctx<'_>, via_local: &mut bool) -> Decision {
-    let _ = &via_local;
     let author = author_of(env);
     let fold = ctx.fold;
 
@@ -806,11 +808,29 @@ fn authorize_inner(env: &SessionEventEnvelope, ctx: &Ctx<'_>, via_local: &mut bo
                 _ => None,
             };
             if present.is_none() || whose.is_some_and(|a| present != Some(a)) {
-                return Decision::deny(PRESENCE_REQUIRED);
+                // Local mode: one person on one computer with no passkey
+                // yet, whose computer's signature as them stands in for it
+                // on the allowlist (`local_mode`).
+                if present.is_none() && whose.is_none() && local_mode::substitutes_presence(env, roster, ctx.local_allowed) {
+                    *via_local = true;
+                } else {
+                    return Decision::deny(PRESENCE_REQUIRED);
+                }
             }
+        }
+        // A workspace used without security lets nobody else in until it is
+        // on rules 6 (`local_mode::sharing_refusal`).
+        if let Some(why) = local_mode::sharing_refusal(&env.payload, roster) {
+            return Decision::deny(why);
         }
     }
     match &env.payload {
+        SessionEvent::LocalModeEnded { watermark } => {
+            return match local_mode::end_ok(env, watermark, on_config, ctx.running) {
+                Ok(()) => Decision::Allow,
+                Err(why) => Decision::deny(why),
+            };
+        }
         SessionEvent::PasskeyRegistered { credential } => {
             return match passkeys::registration_ok(env, credential, on_config, ctx.running) {
                 Ok(()) => Decision::Allow,
