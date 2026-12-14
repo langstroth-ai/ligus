@@ -1238,26 +1238,45 @@ pub(super) fn load_phone_chat(s: &Shared, raw: &str) -> ApiResult<ChatSession> {
     s.dm_chats().into_iter().find(|c| c.id == id && who.sees(c)).ok_or_else(|| ApiError::not_found("chat"))
 }
 
+/// `GET /v1/chats/:id/messages` paging: `after` pages forward from a message,
+/// `before` pages back from one (the `olderCursor` a page answered with).
 #[derive(Deserialize)]
 struct Page {
     after: Option<String>,
+    before: Option<String>,
     limit: Option<usize>,
+}
+
+/// The window of `msgs` a [`Page`] asks for, as a range: the `limit` messages
+/// after `after`, the `limit` before `before`, or the latest `limit`.
+fn page_range(msgs: &[ChatMessage], page: &Page) -> ApiResult<std::ops::Range<usize>> {
+    let limit = page.limit.unwrap_or(100).clamp(1, 1000);
+    let cursor = |raw: Option<&str>| -> ApiResult<Option<usize>> {
+        let Some(raw) = raw.map(str::trim).filter(|a| !a.is_empty()) else { return Ok(None) };
+        let id = parse_id(raw, "message")?;
+        msgs.iter().position(|m| m.id == id).map(Some).ok_or_else(|| ApiError::not_found("message"))
+    };
+    let (after, before) = (cursor(page.after.as_deref())?, cursor(page.before.as_deref())?);
+    Ok(match (after, before) {
+        (Some(_), Some(_)) => return Err(ApiError::bad_request("pass after or before, not both")),
+        (Some(i), None) => i + 1..(i + 1 + limit).min(msgs.len()),
+        (None, Some(i)) => i.saturating_sub(limit)..i,
+        (None, None) => msgs.len().saturating_sub(limit)..msgs.len(),
+    })
 }
 
 async fn list_messages(State(s): S, Path(id): Path<String>, Query(page): Query<Page>) -> ApiResult<Json<Value>> {
     let chat = load_phone_chat(&s, &id)?;
-    let limit = page.limit.unwrap_or(100).clamp(1, 1000);
     let msgs = &chat.messages;
-    let slice = match page.after.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-        Some(after) => {
-            let after = parse_id(after, "message")?;
-            let i = msgs.iter().position(|m| m.id == after).ok_or_else(|| ApiError::not_found("message"))?;
-            &msgs[i + 1..(i + 1 + limit).min(msgs.len())]
-        }
-        None => &msgs[msgs.len().saturating_sub(limit)..],
-    };
+    let range = page_range(msgs, &page)?;
+    // Where the next `before=` page starts; absent once the chat's first
+    // message is in this page.
+    let older = (range.start > 0).then(|| msgs[range.start].id.to_string());
+    let paging_back = page.before.as_deref().is_some_and(|b| !b.trim().is_empty());
+    let slice = &msgs[range];
     let who = principal();
-    if let Some(last) = slice.last() {
+    // Paging back through history doesn't mean the latest was read.
+    if let Some(last) = slice.last().filter(|_| !paging_back) {
         s.mark_read(&chat, last.id, &who);
     }
     let links = s.lock().device_links(s.ws).unwrap_or_default();
@@ -1280,7 +1299,11 @@ async fn list_messages(State(s): S, Path(id): Path<String>, Query(page): Query<P
             v
         })
         .collect();
-    Ok(Json(json!({ "messages": list })))
+    let mut out = json!({ "messages": list });
+    if let Some(older) = older {
+        out["olderCursor"] = json!(older);
+    }
+    Ok(Json(out))
 }
 
 /// A finished reply's `outcome` (workspace model v3, 8.1): `{status, harness,
@@ -2436,5 +2459,37 @@ mod stale_draft_tests {
         let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(v["error"], "stale_draft");
         assert!(v["hint"].as_str().unwrap().contains("confirm it again"), "{v}");
+    }
+}
+
+#[cfg(test)]
+mod page_tests {
+    use super::*;
+
+    fn chat(n: usize) -> Vec<ChatMessage> {
+        (0..n).map(|i| ChatMessage::new(MessageRole::User, "Alex", format!("m{i}"))).collect()
+    }
+
+    fn page(after: Option<&ChatMessage>, before: Option<&ChatMessage>, limit: Option<usize>) -> Page {
+        Page { after: after.map(|m| m.id.to_string()), before: before.map(|m| m.id.to_string()), limit }
+    }
+
+    #[test]
+    fn before_pages_back_to_the_first_message() {
+        let msgs = chat(250);
+        assert_eq!(page_range(&msgs, &page(None, None, None)).ok(), Some(150..250), "the latest 100 by default, as before");
+        assert_eq!(page_range(&msgs, &page(None, None, Some(40))).ok(), Some(210..250));
+        assert_eq!(page_range(&msgs, &page(None, Some(&msgs[210]), Some(40))).ok(), Some(170..210));
+        assert_eq!(page_range(&msgs, &page(None, Some(&msgs[30]), Some(40))).ok(), Some(0..30));
+        assert_eq!(page_range(&msgs, &page(None, Some(&msgs[0]), Some(40))).ok(), Some(0..0));
+        assert_eq!(page_range(&msgs, &page(Some(&msgs[10]), None, Some(5))).ok(), Some(11..16));
+    }
+
+    #[test]
+    fn before_and_after_together_or_an_unknown_cursor_are_refused() {
+        let msgs = chat(3);
+        assert!(page_range(&msgs, &page(Some(&msgs[0]), Some(&msgs[2]), None)).is_err());
+        let stranger = ChatMessage::new(MessageRole::User, "Bo", "elsewhere");
+        assert!(page_range(&msgs, &page(None, Some(&stranger), None)).is_err());
     }
 }
