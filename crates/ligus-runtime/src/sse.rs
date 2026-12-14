@@ -103,6 +103,11 @@ pub fn next_backoff(attempt: u32) -> Duration {
     Duration::from_secs(secs)
 }
 
+/// How long the push stream may stay silent before the client gives it up
+/// and reconnects. The relay sends a keep-alive comment every 25 s, so this
+/// is a little over three missed ones.
+pub const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(80);
+
 /// Why opening the SSE stream failed, so the sync loop can react: `Unsupported`
 /// (older relay without the endpoint) → degrade to polling permanently for this
 /// config; the rest → back off and keep polling as the safety net.
@@ -179,6 +184,12 @@ impl SseStream {
     /// Await the next nudge. `None` = stream closed/errored → reconnect.
     pub async fn recv(&mut self) -> Option<u64> {
         self.rx.recv().await
+    }
+
+    /// A nudge already queued, without waiting (`None` when none is), so a
+    /// caller can fold a burst of nudges into one pull.
+    pub fn try_recv(&mut self) -> Option<u64> {
+        self.rx.try_recv().ok()
     }
 }
 

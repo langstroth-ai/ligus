@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: "h.screen(w, ht)"
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Chats ━━━━━━━━━━━━━━━━━━━┓╭ Fix flaky checkout test · 1/3 ───────────────────╮
+┃  ◆ Fix flaky check… 12m  ┃│      test checkout::expires ... ok               │
+┃  ◆ Migrate auth to… 50m  ┃│      test result: ok. 18 passed; 0 failed        │
+┃  Weekly release not… 1d  ┃│  ▸ edit_file src/checkout.rs error 0.1s          │
+┃                          ┃│  The fix                                         │
+┃                          ┃│  The test reads the wall clock, so               │
+┃                          ┃│  Checkout::is_expired flips under load. Two      │
+┃                          ┃│  changes:                                        │
+┃                          ┃│  • inject a Clock                                │
+┃                          ┃│  • set the time in the test                      │
+┃                          ┃│  ┌ rust ──────────────────────────────────────   │
+┃                          ┃│  │ pub const CHECKOUT_TIMEOUT: Duration = Dur…   │
+┃                          ┃│  └────────────────────────────────────────────   │
+┃                          ┃│  That's all.                                     │
+┃                          ┃│                                                  │
+┃                          ┃│@coder  via claude-code · on build-box  now  ⠋ 00:│
+┃                          ┃│  Running the suite again▍                        │
+┃                          ┃╰──────────────────────────────────────────────────╯
+┃                          ┃
+┃                          ┃╭ Message the room ────────────────────────────────╮
+┃                          ┃│i to write · @ mentions an agent or a person      │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────────╯
+i write  N new chat  tab pane  . actions  : commands  ? help        peer to peer

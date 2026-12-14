@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ People ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃Mike (you)  owner · founder                                                   ┃
+┃Ada         admin                                                             ┃
+┃Lin         contributor                                                       ┃
+┃Sam         viewer                                                            ┃
+┃buil┏ Confirm with passkey ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓    ┃
+┃    ┃Remove Lin from the workspace                                       ┃    ┃
+┃    ┃                                                                    ┃    ┃
+┃    ┃Event   memberRemoved                                               ┃    ┃
+┃    ┃Digest  405d68465fd0fa10                                            ┃    ┃
+┃    ┃                                                                    ┃    ┃
+┃    ┃Path to a file holding your 24 recovery words (chmod 600):          ┃    ┃
+┃    ┃› ~/ligus-words.txt▏                                                ┃    ┃
+┃    ┃                                                                    ┃    ┃
+┃    ┃enter confirm   esc back                                            ┃    ┃
+┃    ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛    ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+I invite  . actions  ctrl-p commands  f1 help    peer to peer · 1 running · demo

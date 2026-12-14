@@ -1711,6 +1711,25 @@ impl EventStore {
         Ok((last, out))
     }
 
+    /// The `(workspace_id, event_id)` of every event stored after row
+    /// `after` (a set, in no order): the ids alone, without decoding a body, so a
+    /// caller can ask cheaply whether any of them still has to be pushed.
+    pub fn event_keys_after_row(&self, after: i64) -> Result<Vec<(Uuid, Uuid)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT workspace_id, event_id FROM events WHERE row_id > ?1")?;
+        let rows = stmt.query_map([after], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (ws, id) = row?;
+            match (Uuid::parse_str(&ws), Uuid::parse_str(&id)) {
+                (Ok(ws), Ok(id)) => out.push((ws, id)),
+                _ => tracing::warn!("skipping an event row with an unparseable id during the unpushed check"),
+            }
+        }
+        Ok(out)
+    }
+
     /// Like [`EventStore::query_envelopes`] for `SELECT envelope_json,
     /// sealed_epoch …`: each envelope carries the epoch it arrived sealed
     /// under, which the fold's old-epoch rule reads (B1).

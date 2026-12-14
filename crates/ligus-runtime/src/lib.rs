@@ -143,7 +143,7 @@ mod relay_refusal_tests;
 pub use builtin_tools::{BuiltinTools, Policy as BuiltinToolPolicy};
 pub use chat_service::{
     cascade_target, claim_receiver, empty_reply_notice, open_cascade, pending_mentions, pending_turns, resolve_declared_credential, resolve_workspace_credential, undeclared_secret, turns_for, turns_from, turns_with_summary,
-    ChatService, DispatchCtx, PendingMention, SUMMARY_TURN_HEADER,
+    ChatService, Contested, DispatchCtx, PendingMention, SUMMARY_TURN_HEADER,
 };
 pub use context::{Compactor, CompactionResult, Summarizer};
 pub use mcp::{McpReach, 
@@ -151,7 +151,7 @@ pub use mcp::{McpReach,
 };
 pub use mentions::{message_mentions, parse_mentions, requester_from, requester_of, MentionTargets, Requester};
 pub use relay_client::{
-    token_subject, EnvelopePage, FetchedEnvelope, InviteEntry, IssuedInvite, MemberEntry, RelayClient,
+    relay_requests_sent, token_subject, EnvelopePage, FetchedEnvelope, InviteEntry, IssuedInvite, MemberEntry, RelayClient,
     RelayError, RelayProbe, RosterState, ENVELOPE_PAGE_LIMIT, UNIDENTIFIED_ROSTER_MESSAGE,
 };
 pub use relay_refusal::{RefusalClass, RelayRefusal};

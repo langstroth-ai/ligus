@@ -498,6 +498,7 @@ impl OllamaClient {
             return Err(ProviderError::Api { provider: PROVIDER, status, body });
         }
         let mut buffer = String::new();
+        let mut utf8 = super::utf8_stream::Utf8StreamDecoder::new();
         let mut stream = resp.bytes_stream();
         let mut succeeded = false;
         loop {
@@ -506,7 +507,7 @@ impl OllamaClient {
                 Ok(None) => break,
                 Err(_) => return Err(peer.idle_error(PULL_IDLE)),
             };
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            buffer.push_str(&utf8.push(&chunk));
             while let Some(idx) = buffer.find('\n') {
                 let line = buffer[..idx].trim().to_string();
                 buffer.drain(..=idx);
@@ -518,6 +519,7 @@ impl OllamaClient {
                 on_progress(p);
             }
         }
+        buffer.push_str(&utf8.finish());
         let rest = buffer.trim();
         if !rest.is_empty() {
             let p = PullProgress::parse(rest)?;
@@ -764,6 +766,7 @@ impl OllamaClient {
             thinking: String::new(),
         };
         let mut buffer = String::new();
+        let mut utf8 = super::utf8_stream::Utf8StreamDecoder::new();
         let mut filter = ThinkFilter::new();
         let mut stream = resp.bytes_stream();
         loop {
@@ -772,7 +775,7 @@ impl OllamaClient {
                 Ok(None) => break,
                 Err(_) => return Err(peer.idle_error(self.idle_timeout)),
             };
-            buffer.push_str(&String::from_utf8_lossy(&chunk));
+            buffer.push_str(&utf8.push(&chunk));
             while let Some(idx) = buffer.find('\n') {
                 let line = buffer[..idx].trim().to_string();
                 buffer.drain(..=idx);
@@ -782,6 +785,7 @@ impl OllamaClient {
                 absorb(parse_frame(&line)?, &mut round, &mut filter, &mut on_delta, &mut on_thinking);
             }
         }
+        buffer.push_str(&utf8.finish());
         // A final line without a trailing newline.
         let rest = buffer.trim();
         if !rest.is_empty() {

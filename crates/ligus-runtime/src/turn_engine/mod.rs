@@ -42,7 +42,7 @@ pub use stop::{StopSignal, TurnStopGuard, TurnStops};
 pub const STOPPED: &str = "stopped by user";
 
 /// Most tokens one reply may take (both hosts' value).
-pub const MAX_TOKENS: u32 = 1024;
+pub const MAX_TOKENS: u32 = 8192;
 
 /// How often streamed text is checkpointed to the store (crash recovery).
 const FLUSH_EVERY: Duration = Duration::from_millis(750);
@@ -399,6 +399,15 @@ pub fn effective_endpoint(rt: &ResolvedRuntime) -> String {
     }
 }
 
+/// Whether an Anthropic turn runs Ligus's own tool loop: tools are allowed
+/// (the gate, `LIGUS_WORKER_TOOLS`) and the turn can reach the model, with a
+/// key or through a model gateway. `routed` asks the same router the client
+/// uses (`dispatch::model_route`), so a keyless runtime whose endpoint a
+/// listed gateway covers gets the loop just as one that names the gateway.
+pub fn anthropic_tool_loop(tools_allowed: bool, rt: &ResolvedRuntime, routed: impl FnOnce() -> bool) -> bool {
+    tools_allowed && rt.provider == ModelProviderKind::Anthropic && (rt.api_key.is_some() || routed())
+}
+
 /// Whether an HTTP model turn gets the built-in file tools: they're on, the
 /// runtime runs the tool loop, and the endpoint is on this machine or a
 /// private network unless someone opted into sending files to it.
@@ -668,7 +677,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     let tools_allowed = gate.allows_tools();
     let restricted = !envelope.egress.is_open();
     let cli = rt.provider.is_cli_agent();
-    let anthropic_loop = tools_allowed && rt.provider == ModelProviderKind::Anthropic && rt.api_key.is_some();
+    let anthropic_loop = anthropic_tool_loop(tools_allowed, rt, || matches!(dispatch::model_route(rt), Ok(Some(_))));
 
     // Access the person gave this turn, only under an open, untightened
     // envelope (dearth mode and a lockdown win):
@@ -1006,7 +1015,11 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
     let meter = scope.spend.clone();
     let stream = async {
         if anthropic_loop {
-            let Some(api_key) = rt.api_key.clone() else { return Err(ProviderError::Subprocess("no API key".into())) };
+            let api_key = rt.api_key.clone().unwrap_or_default();
+            let client = dispatch::anthropic_client_for(rt).await?;
+            if api_key.is_empty() && !client.via_gateway() {
+                return Err(ProviderError::Subprocess("no API key".into()));
+            }
             let (mut defs, exec) = match anthropic_mcp {
                 Some((d, e)) => (d, Some(e)),
                 None => (Vec::new(), None),
@@ -1017,7 +1030,7 @@ async fn run_turn<H: TurnHost>(host: &H, input: TurnInput, seen: &Seen) -> Resul
                 defs = l;
             }
             let model = mcp::AnthropicMessages {
-                client: crate::AnthropicClient::new(),
+                client,
                 api_key,
                 model: rt.model.clone(),
                 system: Some(system.clone()),

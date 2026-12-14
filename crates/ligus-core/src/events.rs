@@ -3048,6 +3048,42 @@ mod tests {
         assert_eq!((s.display_at(reply), reply.completed_at), (t(200), Some(t(200))), "stored times unchanged");
     }
 
+    /// One message whose author dated it far ahead doesn't push the rows
+    /// after it forward: each is raised at most a little past its own signed
+    /// time, and never past now.
+    #[test]
+    fn a_far_future_message_does_not_push_later_rows_forward() {
+        let t = Timestamp::from_unix_seconds;
+        let mut s = base_session();
+        let mut ask = ChatMessage::new(MessageRole::User, "Ana", "q");
+        ask.created_at = t(1_000);
+        ask.appended_at = Some(t(1_000));
+        let mut liar = ChatMessage::new(MessageRole::User, "Ben", "from the future");
+        liar.created_at = t(4_000_000_000);
+        liar.appended_at = Some(t(1_010));
+        let mut reply = ChatMessage::new(MessageRole::Assistant, "Ligus", "a");
+        reply.created_at = t(1_005);
+        reply.appended_at = Some(t(1_005));
+        reply.completed_at = Some(t(1_020));
+        reply.reply_to_message_id = Some(ask.id);
+        let mut after = ChatMessage::new(MessageRole::User, "Ana", "thanks");
+        after.created_at = t(1_030);
+        after.appended_at = Some(t(1_030));
+        for (i, m) in [&mut ask, &mut liar, &mut reply, &mut after].into_iter().enumerate() {
+            m.posted_seq = Some(i as u64 + 1);
+        }
+        s.messages = vec![ask, liar, reply, after];
+        let rows = s.transcript();
+        let skew = crate::turn::SHOWN_SKEW.whole_seconds();
+        let shown = s.shown_at_as_of(&rows, t(2_000));
+        assert_eq!(shown[1], t(4_000_000_000), "its own row keeps its author's time");
+        assert_eq!(shown[2], t(1_020 + skew), "raised at most a little past its own signed completion");
+        assert_eq!(shown[3], t(1_020 + skew), "in drawn order, bounded the same way");
+        // Never past now, either.
+        let shown = s.shown_at_as_of(&rows, t(1_100));
+        assert_eq!(&shown[2..], [t(1_100), t(1_100)]);
+    }
+
     /// A message's append time is its envelope's signed time, from the first
     /// append in fold order; a re-append under the same id keeps it, and
     /// an author's own `created_at` never stands in for it.

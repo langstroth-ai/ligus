@@ -19,6 +19,11 @@ use crate::outcome::{ReplyOutcome, ReplyStatus};
 use crate::session::{turn_claim_key, ChatSession};
 use crate::time_util::Timestamp;
 
+/// How far [`ChatSession::shown_at`] may show a row after its own signed
+/// time, to keep the times in drawn order across devices whose clocks
+/// disagree a little.
+pub const SHOWN_SKEW: time::Duration = time::Duration::minutes(5);
+
 /// Where a turn stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TurnState {
@@ -135,7 +140,18 @@ impl ChatSession {
     /// order the rows are drawn. The stored times and the order are
     /// unchanged. A reply still streaming (a live row, drawn last) shows its
     /// own time and moves nothing.
+    ///
+    /// The floor is capped: `created_at` is its author's word, so one
+    /// message dated far ahead would otherwise push every row after it
+    /// forward. A row is raised at most to its own signed time (its
+    /// completion's, else its append's) plus [`SHOWN_SKEW`], and never past
+    /// now (a row without a signed time: its own time plus the skew).
     pub fn shown_at(&self, rows: &[&ChatMessage]) -> Vec<Timestamp> {
+        self.shown_at_as_of(rows, Timestamp::now())
+    }
+
+    /// [`Self::shown_at`] as of `now`.
+    pub fn shown_at_as_of(&self, rows: &[&ChatMessage], now: Timestamp) -> Vec<Timestamp> {
         let mut floor: Option<Timestamp> = None;
         rows.iter()
             .map(|m| {
@@ -143,7 +159,14 @@ impl ChatSession {
                 if m.is_streaming {
                     return at;
                 }
-                let at = floor.filter(|f| *f > at).unwrap_or(at);
+                let skewed = |t: Timestamp| Timestamp(t.inner().saturating_add(SHOWN_SKEW));
+                let cap = match m.completed_at.or(m.appended_at) {
+                    Some(signed) if signed <= now => skewed(signed).min(now),
+                    Some(signed) => skewed(signed),
+                    // A snapshot seed has no signed time: its own.
+                    None => skewed(at),
+                };
+                let at = floor.filter(|f| *f > at).map(|f| f.min(cap).max(at)).unwrap_or(at);
                 floor = Some(at);
                 at
             })

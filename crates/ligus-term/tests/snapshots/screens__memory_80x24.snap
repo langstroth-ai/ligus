@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Task state 2 · Memory 3 · 1 propo┓╭ Detail ──────────────────────────────────╮
+┃@coder working 40% wiring the…    ┃│@coder  working                           │
+┃@scout done 100% checked th…      ┃│in Fix flaky checkout test · 2m ago       │
+┃◇ Session tim…  checkout          ┃│                                          │
+┃◇ Test clock  testing             ┃│wiring the CSV export                     │
+┃◇ Release cad…  process           ┃│[████████░░░░░░░░░░░░] 40%                │
+┃                                  ┃│                                          │
+┃                                  ┃│Open questions                            │
+┃                                  ┃│  ? include cancelled orders?             │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┃                                  ┃│                                          │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────╯
+↑↓ select  : commands  ? help                    peer to peer · 1 running · demo

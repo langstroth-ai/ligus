@@ -199,7 +199,8 @@ export function PinnedHostWarning({
   sessionId: string;
   routeHandle: string;
   runHere: boolean;
-  onRunHere: (on: boolean) => void;
+  /// The agent whose turn runs here (its id), or `null` to undo.
+  onRunHere: (agentId: string | null) => void;
 }) {
   const mine = useChatRepo(sessionId);
   const [howTo, setHowTo] = useState(false);
@@ -213,7 +214,7 @@ export function PinnedHostWarning({
         <span>
           {p.agentName} runs here this time, in this device&rsquo;s {repo}.
         </span>
-        <button type="button" className="underline" onClick={() => onRunHere(false)}>
+        <button type="button" className="underline" onClick={() => onRunHere(null)}>
           Undo
         </button>
       </div>
@@ -237,7 +238,7 @@ export function PinnedHostWarning({
           className="underline disabled:no-underline disabled:opacity-50"
           disabled={!p.canRunHere}
           data-tip={p.canRunHere ? undefined : `This device needs ${repo} checked out and ${p.agentName}'s runtime, and ${p.agentName} must be yours`}
-          onClick={() => onRunHere(true)}
+          onClick={() => onRunHere(p.agentId)}
         >
           Run here this time
         </button>

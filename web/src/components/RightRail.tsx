@@ -3279,7 +3279,7 @@ function runtimePickerLabel(runtime: RuntimeSummaryDto) {
   return runtime.label.trim() || runtime.name.trim() || "runtime";
 }
 
-function ContextPane({
+export function ContextPane({
   sessionId,
   activeRuntimeId,
 }: {
@@ -3297,6 +3297,9 @@ function ContextPane({
   useEffect(() => {
     const unlisten = onChatStream((event) => {
       if (event.sessionId !== sessionId) return;
+      // Refetch when a turn lands, never per streamed delta: each refetch
+      // reads the whole chat on the desktop side.
+      if (event.phase === "delta") return;
       qc.invalidateQueries({ queryKey: ["context-telemetry", sessionId] });
     });
     return () => {

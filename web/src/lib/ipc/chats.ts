@@ -48,13 +48,19 @@ export const getContextTelemetry = (sessionId: string) =>
 /// agent's host is offline or gone): runs that turn once on this device.
 /// `useClaudeCode`: "Use Claude Code instead", for a turn that can't run
 /// here as its agent asks (no key, or a runtime this device doesn't have).
-export const runTurnHere = (sessionId: string, triggerId: string, useClaudeCode = false) =>
-  invoke<void>("run_turn_here", { sessionId, triggerId, useClaudeCode });
+/// What "Run here this time" did: "ran"; "unconfirmed" (nothing confirmed
+/// the agent's host hadn't claimed the turn first, so it didn't run: the row
+/// asks "Run anyway", which calls again with `runAnyway`); or "stopped".
+export type RunHereOutcome = "ran" | "unconfirmed" | "stopped";
 
-/// `runHere`: "Run here this time" — a message to an agent pinned to a host
-/// without the chat's repository runs on this device instead, once.
-export const sendMessage = (sessionId: string, body: string, runHere?: boolean) =>
-  invoke<void>("send_message", runHere ? { sessionId, body, runHere: true } : { sessionId, body });
+export const runTurnHere = (sessionId: string, triggerId: string, useClaudeCode = false, runAnyway = false) =>
+  invoke<RunHereOutcome>("run_turn_here", { sessionId, triggerId, useClaudeCode, runAnyway });
+
+/// `runHereAgent`: "Run here this time" — the turn of this agent (pinned to
+/// a host without the chat's repository) runs on this device instead, once.
+/// Any other agent the message mentions stays with its own host.
+export const sendMessage = (sessionId: string, body: string, runHereAgent?: string) =>
+  invoke<void>("send_message", runHereAgent ? { sessionId, body, runHere: true, runHereAgent } : { sessionId, body });
 
 /// Stop the in-flight turn for a session (the composer's Stop button). Aborts
 /// generation and kills any CLI subprocess; safe no-op if nothing is running.
