@@ -59,7 +59,7 @@ export function Sheet({
       }}
     >
       <>
-        <header className="flex items-start gap-3 border-b px-5 pb-3 pt-4" style={{ borderColor: "var(--ligus-line)" }}>
+        <header className="flex shrink-0 items-start gap-3 border-b px-5 pb-3 pt-4" style={{ borderColor: "var(--ligus-line)" }}>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
               <h2 id={titleId} className="text-[17px] font-semibold leading-6">
@@ -89,9 +89,11 @@ export function Sheet({
             <IconX size={16} />
           </button>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4" data-testid="sheet-body">
+          {children}
+        </div>
         {footer && (
-          <footer className="flex items-center justify-end gap-2 border-t px-5 py-3" style={{ borderColor: "var(--ligus-line)" }}>
+          <footer className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3" style={{ borderColor: "var(--ligus-line)" }} data-testid="sheet-footer">
             {footer}
           </footer>
         )}
