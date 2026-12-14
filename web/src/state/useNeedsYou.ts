@@ -8,6 +8,7 @@ import { useLiveTurns } from "@/state/liveTurns";
 import { usePhoneAlerts } from "@/state/phoneAlerts";
 import { useApprovals } from "@/state/approvals";
 import { useSandboxSwitch } from "@/components/settings/UnsandboxedSwitch";
+import { useLocalMode } from "@/lib/securityGate";
 
 /// The query key of the unpaired phones (the Inbox refetches it after
 /// Remove or Keep).
@@ -30,6 +31,7 @@ export function useNeedsYou(workspaceId: string): NeedsYouItem[] {
   const phone = usePhoneAlerts();
   const approvals = useApprovals();
   const unsandboxed = useSandboxSwitch();
+  const localMode = useLocalMode();
   return useMemo(() => {
     const titles = new Map((chats.data ?? []).map((c) => [c.id, c.title]));
     // Only chats of this workspace: a failure elsewhere shows there.
@@ -51,8 +53,9 @@ export function useNeedsYou(workspaceId: string): NeedsYouItem[] {
         .map((r) => ({ workspaceId: r.workspaceId, rid: r.rid, kind: r.kind, label: r.label, createdAt: r.createdAt, summary: r.summary })),
       approvalFacts: approvals.facts.filter((f) => f.workspaceId === workspaceId),
       unpaired: unpaired.data,
+      localMode,
     });
-  }, [attention.data, chats.data, live, invites.data, devices.data, trust.data, sandbox.data, phone, approvals.requests, approvals.facts, unpaired.data, unsandboxed.data, workspaceId]);
+  }, [attention.data, chats.data, live, invites.data, devices.data, trust.data, sandbox.data, phone, approvals.requests, approvals.facts, unpaired.data, unsandboxed.data, workspaceId, localMode]);
 }
 
 /// Mirror the count on the dock icon (macOS) and the tray tooltip. Zero
