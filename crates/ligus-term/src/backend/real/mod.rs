@@ -258,6 +258,69 @@ pub(crate) fn seed_host_secrets(
 }
 
 impl RealBackend {
+    /// Found a workspace with this device as its founder: a passkey and a
+    /// recovery key, or neither when `local` (security off, local only).
+    async fn found(&self, your_name: &str, name: &str, local: bool) -> Result<Created> {
+        self.inner.refuse_if_linked()?;
+        let (your_name, name) = (your_name.trim().to_string(), name.trim().to_string());
+        if name.is_empty() {
+            return err("give the workspace a name");
+        }
+        let created = self
+            .call(move |i| {
+                // Security off (local only) is the person's own choice, at
+                // this terminal: nothing is made for a pipe, a script or an
+                // agent's turn.
+                if local {
+                    i.presence.local_possible().map_err(|_| BackendError(SKIP_NEEDS_A_PERSON.into()))?;
+                }
+                let core = i.ensure_core(&your_name)?;
+                let passkey = if local { None } else { Some(i.create_passkey(&core, &your_name, &name)?) };
+                let account = core.identity.account.id;
+                let fk = ligus_runtime::envelope_verifier::FounderPin::fingerprint_hex(&core.identity.account.signing_public_key);
+                let conn = WorkspaceConn {
+                    name: name.clone(),
+                    relay_url: i.cfg.relay_url.clone().unwrap_or_default(),
+                    room: random_token(32),
+                    key: Some(random_token(24)),
+                    icon: None,
+                    dm_account: None,
+                    founder_actor_id: Some(core.identity.actor().id),
+                    fk: Some(fk),
+                    inv: None,
+                    ek: Vec::new(),
+                    sig: None,
+                };
+                let ws = conn.id();
+                lock(&i.list).upsert(SavedWorkspace::from_conn(&conn, None));
+                i.save_list()?;
+                let key = match passkey {
+                    Some(_) => Some(RecoveryKey::generate().map_err(|e| BackendError(e.0))?),
+                    None => None,
+                };
+                i.write(ws, |svc| {
+                    let config = svc.ensure_workspace_config(ws)?;
+                    svc.ensure_self_member(config, ws)?;
+                    // The recovery key proves itself; it then confirms the
+                    // passkey's registration, so one browser ceremony does.
+                    // With neither, the workspace is in local mode.
+                    if let (Some(key), Some(passkey)) = (&key, passkey) {
+                        svc.register_passkey(ws, key.credential(account, "Recovery key"), &|req| Ok(key.assert(&req.challenge)))?;
+                        svc.register_passkey(ws, passkey, &|req| Ok(key.assert(&req.challenge)))?;
+                    }
+                    Ok(())
+                })?;
+                i.activate(ws);
+                let summary = i.summary(&i.saved(ws)?);
+                Ok((ws, summary, key.map(|k| k.words()).unwrap_or_default()))
+            })
+            .await?;
+        let (ws, summary, words) = created;
+        self.inner.start_loops(ws);
+        self.inner.emit(Event::WorkspacesChanged);
+        Ok(Created { workspace: summary, recovery_words: words.split_whitespace().map(str::to_string).collect(), invite: None })
+    }
+
     /// Open the device in `cfg.data_dir` (must run inside a tokio runtime).
     pub fn open(cfg: RealConfig) -> std::result::Result<Self, String> {
         // A relay new workspaces can't use is a mistake to say now, not a
@@ -816,7 +879,10 @@ impl Inner {
             .flatten()
             .map(views::role)
             .unwrap_or(Role::Viewer);
-        let can_invite = if w.relay().is_none() {
+        let security_off = self.read(ws, |svc| svc.local_mode(ws)).unwrap_or(false);
+        let can_invite = if security_off {
+            Allowed::No("turn on security first".into())
+        } else if w.relay().is_none() {
             Allowed::No("this workspace has no relay, so an invite to it can't be used (start lt with LT_RELAY_URL)".into())
         } else if role >= Role::Admin {
             Allowed::Yes
@@ -832,6 +898,7 @@ impl Inner {
             sync: w.relay().map(|r| SyncMode::Relay(r.to_string())).unwrap_or(SyncMode::Local),
             your_role: role,
             can_invite,
+            security_off,
         }
     }
 
@@ -961,52 +1028,11 @@ impl Backend for RealBackend {
     }
 
     async fn create_workspace(&self, your_name: &str, name: &str) -> Result<Created> {
-        self.inner.refuse_if_linked()?;
-        let (your_name, name) = (your_name.trim().to_string(), name.trim().to_string());
-        if name.is_empty() {
-            return err("give the workspace a name");
-        }
-        let created = self
-            .call(move |i| {
-                let core = i.ensure_core(&your_name)?;
-                let passkey = i.create_passkey(&core, &your_name, &name)?;
-                let account = core.identity.account.id;
-                let fk = ligus_runtime::envelope_verifier::FounderPin::fingerprint_hex(&core.identity.account.signing_public_key);
-                let conn = WorkspaceConn {
-                    name: name.clone(),
-                    relay_url: i.cfg.relay_url.clone().unwrap_or_default(),
-                    room: random_token(32),
-                    key: Some(random_token(24)),
-                    icon: None,
-                    dm_account: None,
-                    founder_actor_id: Some(core.identity.actor().id),
-                    fk: Some(fk),
-                    inv: None,
-                    ek: Vec::new(),
-                    sig: None,
-                };
-                let ws = conn.id();
-                lock(&i.list).upsert(SavedWorkspace::from_conn(&conn, None));
-                i.save_list()?;
-                let key = RecoveryKey::generate().map_err(|e| BackendError(e.0))?;
-                i.write(ws, |svc| {
-                    let config = svc.ensure_workspace_config(ws)?;
-                    svc.ensure_self_member(config, ws)?;
-                    // The recovery key proves itself; it then confirms the
-                    // passkey's registration, so one browser ceremony does.
-                    svc.register_passkey(ws, key.credential(account, "Recovery key"), &|req| Ok(key.assert(&req.challenge)))?;
-                    svc.register_passkey(ws, passkey, &|req| Ok(key.assert(&req.challenge)))?;
-                    Ok(())
-                })?;
-                i.activate(ws);
-                let summary = i.summary(&i.saved(ws)?);
-                Ok((ws, summary, key.words()))
-            })
-            .await?;
-        let (ws, summary, words) = created;
-        self.inner.start_loops(ws);
-        self.inner.emit(Event::WorkspacesChanged);
-        Ok(Created { workspace: summary, recovery_words: words.split_whitespace().map(str::to_string).collect(), invite: None })
+        self.found(your_name, name, false).await
+    }
+
+    async fn create_local_workspace(&self, your_name: &str, name: &str) -> Result<Created> {
+        self.found(your_name, name, true).await
     }
 
     async fn join_workspace(&self, your_name: &str, invite: &str) -> Result<WorkspaceSummary> {

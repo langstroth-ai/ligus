@@ -11,11 +11,11 @@ expression: screen
 ┃   ┃                                                                      ┃   │
 ┃   ┃  Workspace name e.g. Northwind API                                   ┃   │
 ┃   ┃  No server needed: it lives on this device until you invite someone. ┃   │
-┃   ┃                                                                      ┃   │
+┃   ┃  Security       Passkey and recovery key                             ┃   │
 ┃   ┃                                                                      ┃   │
 ┃   ┃                                                                      ┃o  │
-┃   ┃tab next · ←→ choose · enter continue · esc close                     ┃   │
 ┃   ┃                                                                      ┃   │
+┃   ┃tab next · ←→ choose · enter continue · esc close                     ┃   │
 ┃   ┃                                                                      ┃   │
 ┃   ┃                                                                      ┃   │
 ┃   ┃                                                                      ┃   │

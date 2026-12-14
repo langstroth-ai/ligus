@@ -527,7 +527,9 @@ pub fn here_action(s: &State, flow: LtFlow) -> Option<(char, &'static str)> {
     let w = s.active_workspace()?;
     match flow {
         LtFlow::Engine(ligus_runtime::setup::FlowId::Invite) if w.can_invite == Allowed::Yes => Some(('i', "create an invite here")),
-        LtFlow::Engine(ligus_runtime::setup::FlowId::Box) if w.your_role >= Role::Admin => Some(('a', "admit a box from here")),
+        LtFlow::Engine(ligus_runtime::setup::FlowId::Box) if w.your_role >= Role::Admin && !w.security_off => {
+            Some(('a', "admit a box from here"))
+        }
         _ => None,
     }
 }

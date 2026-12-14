@@ -160,6 +160,8 @@ pub enum FormField {
     Room,
     Key,
     Token,
+    /// Create only: a passkey and a recovery key, or Skip (local only).
+    Security,
 }
 
 /// Create a workspace or join one: first run, and "+" later.
@@ -201,6 +203,11 @@ pub struct WorkspaceForm {
     pub link_waiting: Option<(Millis, String)>,
     /// Which way the form was opened (first run's two paths, or "+").
     pub route: FormRoute,
+    /// Create: Skip — use Ligus locally without a passkey (security off).
+    pub skip_passkey: bool,
+    /// Create with Skip chosen: the form asks once more, and only `y`
+    /// goes on.
+    pub confirm_skip: bool,
     /// Joining with an invite here probably makes a second you: this
     /// install is linked, or the person said they already use Ligus. The
     /// Join form then suggests linking instead (a hint, never a refusal).
@@ -272,6 +279,8 @@ impl WorkspaceForm {
             live_unavailable: false,
             link_waiting: None,
             route: FormRoute::Any,
+            skip_passkey: false,
+            confirm_skip: false,
             link_hint: false,
         }
     }
@@ -320,13 +329,16 @@ impl WorkspaceForm {
             f.extend([FormField::Relay, FormField::Room, FormField::Key, FormField::Token]);
         }
         f.push(FormField::Value);
+        if self.mode == FormMode::Create {
+            f.push(FormField::Security);
+        }
         f
     }
     /// The text field `field` edits (none for the mode row).
     pub fn buf_mut(&mut self, field: FormField) -> Option<&mut TextBuf> {
         Some(match field {
             FormField::Name => &mut self.name,
-            FormField::Mode => return None,
+            FormField::Mode | FormField::Security => return None,
             FormField::Value => self.value_mut(),
             FormField::Relay => &mut self.relay,
             FormField::Room => &mut self.room,

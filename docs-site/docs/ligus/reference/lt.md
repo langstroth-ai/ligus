@@ -234,6 +234,16 @@ you **create a workspace** (no server needed; left unnamed, it is called
 and then shows your 24-word **recovery key** once: write it down. Leaving
 that screen before you have (`esc`, or ctrl-c) asks **Finish later?** first.
 
+Creating can skip the passkey, as on the desktop: on the **Security** row,
+`←`/`→` chooses **Skip — use Ligus locally without a passkey**. `lt` asks
+once more and only `y` goes on (`enter` doesn't). The workspace then has
+security off (local only): no passkey and no recovery key; changes that
+would ask for a passkey show a code to type instead, and inviting someone,
+adding a computer, a phone or a box says **Turn on security first**. Only a
+person at the terminal can take the skip: with a pipe on stdin or in an
+agent's turn (`LIGUS_AGENT_TURN`) nothing is created. See
+[Using Ligus without a passkey](../concepts/local-mode.md).
+
 When `lt` is linked to your account, or you said you already use Ligus, the
 Join form says **Looks like you already use Ligus. Link this device
 instead** (`ctrl-l` switches to linking), and also when the checked invite

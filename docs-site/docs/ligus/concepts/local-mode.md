@@ -12,6 +12,9 @@ on with it. Ligus calls this **security off (local only)**.
   your name.
 - **CLI:** a workspace you found with `ligus new` starts this way. `ligus
   status` shows `security      : off (local only)`.
+- **`lt`:** creating a workspace, the **Security** row's `←`/`→` chooses
+  **Skip — use Ligus locally without a passkey**; `lt` asks once more, and
+  only `y` goes on. A pipe on stdin or an agent's turn can't take the skip.
 
 There's no switch to find later. A workspace is in local mode while it's
 still one person on one computer with no passkey or recovery key. The

@@ -397,6 +397,20 @@ async fn onboarding_error_without_a_name() {
     snap(&h, "onboarding_error", "First run: a validation error");
 }
 
+/// Skip — use Ligus locally without a passkey: the form asks once more.
+#[tokio::test]
+async fn skip_the_passkey() {
+    let mut h = Harness::first_device().await;
+    h.chars("Mike").await;
+    h.key(KeyCode::Tab).await;
+    h.key(KeyCode::Tab).await;
+    h.chars("Notes").await;
+    h.key(KeyCode::Tab).await;
+    h.key(KeyCode::Right).await;
+    h.key(KeyCode::Enter).await;
+    snap(&h, "onboarding_skip_passkey", "First run: skipping the passkey (security off, local only)");
+}
+
 #[tokio::test]
 async fn passkey_create_then_recovery_key() {
     let mut h = Harness::first_device().await;

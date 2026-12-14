@@ -193,6 +193,13 @@ pub trait Backend: Send + Sync {
     /// Create a workspace (no server needed); hands back the recovery words
     /// to show once. Creating the founder's passkey raises a presence prompt.
     async fn create_workspace(&self, your_name: &str, name: &str) -> Result<Created>;
+    /// Create a workspace with security off (local only): no passkey and no
+    /// recovery key, so no recovery words come back. Only a person at this
+    /// terminal can take that skip: a pipe on stdin, a script or an agent's
+    /// turn is refused ([`model::SKIP_NEEDS_A_PERSON`]) and nothing is made.
+    /// Inviting someone, adding a computer, a phone or a box then waits
+    /// until security is on.
+    async fn create_local_workspace(&self, your_name: &str, name: &str) -> Result<Created>;
     /// What an invite says about who sent it (its founder's signature,
     /// checked against the workspaces this device shares with them).
     async fn inspect_invite(&self, invite: &str) -> Result<InviteCheck>;

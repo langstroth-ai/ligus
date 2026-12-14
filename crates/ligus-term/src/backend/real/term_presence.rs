@@ -220,6 +220,12 @@ impl TermPresence {
         self
     }
 
+    /// Whether a person at this terminal can confirm a local-mode step
+    /// (a change, or founding a workspace without a passkey).
+    pub fn local_possible(&self) -> Result<(), String> {
+        (self.local_check)()
+    }
+
     /// Security off (local mode): show `req` with its code and wait until
     /// the person types the code (Ok) or cancels. Refuses at once, without
     /// asking, when no person can answer here. Blocking.

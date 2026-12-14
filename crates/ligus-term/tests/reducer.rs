@@ -45,6 +45,7 @@ fn ws(id: &str, role: Role) -> WorkspaceSummary {
         sync: SyncMode::Peer,
         your_role: role,
         can_invite: Allowed::Yes,
+        security_off: false,
     }
 }
 

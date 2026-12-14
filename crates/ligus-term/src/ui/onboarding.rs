@@ -13,7 +13,7 @@ use ratatui::widgets::{Clear, Paragraph, Wrap};
 use super::{center, pane, splash};
 use crate::app::input::TextBuf;
 use crate::app::state::{FormField, FormMode, FormRoute, LiveStage, StartFork, State, WorkspaceForm};
-use crate::backend::model::{Created, InviteTrust, LinkRequestView, MatchCodeView, Millis};
+use crate::backend::model::{Created, InviteTrust, LinkRequestView, MatchCodeView, Millis, SECURITY_OFF_LABEL, SKIP_PASSKEY};
 use crate::theme::Theme;
 
 fn field_line<'a>(label: &'a str, buf: &TextBuf, focused: bool, width: usize, placeholder: &'a str, t: &Theme) -> Line<'a> {
@@ -128,6 +128,9 @@ pub fn draw_form(f: &mut Frame, area: Rect, s: &State, form: &WorkspaceForm, t: 
         0
     };
     let hint_row = u16::from(form.shows_link_hint());
+    // Create's Security row and the skip's question fit the rows Join's
+    // checked invite takes.
+    let create = form.mode == FormMode::Create;
     let h = hint_row
         + match (first_run, connect, link) {
             (true, _, true) if link_only => 11 + link_rows,
@@ -210,6 +213,13 @@ pub fn draw_form(f: &mut Frame, area: Rect, s: &State, form: &WorkspaceForm, t: 
                 None => lines.push(field_line("Workspace name", &form.ws_name, vf, w, "e.g. Northwind API", t)),
             }
             lines.push(Line::styled("  No server needed: it lives on this device until you invite someone.", t.dim()));
+            let sf = form.field == FormField::Security;
+            let value = if form.skip_passkey { SKIP_PASSKEY } else { "Passkey and recovery key" };
+            lines.push(Line::from(vec![
+                Span::styled(if sf { "› " } else { "  " }, t.accent()),
+                Span::styled(format!("{:<15}", "Security"), t.text()),
+                Span::styled(value, if sf { t.accent() } else { t.text() }),
+            ]));
         }
         FormMode::Join => {
             lines.push(field_line("Invite code", &form.invite, vf, w, "paste the code you were sent", t));
@@ -261,8 +271,14 @@ pub fn draw_form(f: &mut Frame, area: Rect, s: &State, form: &WorkspaceForm, t: 
         }
     }
     lines.push(Line::raw(""));
-    if form.busy {
+    if form.confirm_skip && create && !form.busy {
+        // The desktop's words for a skipped passkey; only `y` goes on.
+        lines.push(Line::styled(format!("  Skip the passkey? Security will be {}.", SECURITY_OFF_LABEL.to_lowercase()), t.fg(t.warn)));
+        lines.push(Line::styled("  You can turn it on later. You'll need it before you invite people", t.dim()));
+        lines.push(Line::styled("  or add another computer, a phone or a box.", t.dim()));
+    } else if form.busy {
         let msg = match form.mode {
+            FormMode::Create if form.skip_passkey => "Creating…",
             FormMode::Create | FormMode::Connect | FormMode::Demo => "Creating… confirm the passkey prompt",
             FormMode::Join if form.checked.is_none() => "Checking the invite…",
             FormMode::Join => "Joining…",
@@ -288,7 +304,13 @@ pub fn draw_form(f: &mut Frame, area: Rect, s: &State, form: &WorkspaceForm, t: 
         (true, _) => "back",
         (false, _) => "close",
     };
-    let hints = if link { link_hints(form, esc) } else { format!("tab next · ←→ choose · enter continue · esc {esc}") };
+    let hints = if link {
+        link_hints(form, esc)
+    } else if form.confirm_skip && create {
+        "y skip it and create · n back".to_string()
+    } else {
+        format!("tab next · ←→ choose · enter continue · esc {esc}")
+    };
     lines.push(Line::styled(hints, t.dim()));
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }

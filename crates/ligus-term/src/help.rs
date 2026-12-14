@@ -1396,6 +1396,9 @@ Security off (local only): a workspace only you use, on this computer
   computer, a phone or a box needs security on first: \"security is off in
   this workspace (local only)\". Turn it on in the desktop app (Settings,
   Passkeys & keys, Turn on) or with ligus recovery-key create.
+  To create one: on the create form's Security row, choose Skip (left or
+  right), then answer y. Enter never takes the skip, and a pipe on stdin or
+  an agent's turn can't: nothing is created.
 
 Passkeys with no browser (SSH, a headless box)
   Confirmations take your 24 recovery words from an owner-only file: press f

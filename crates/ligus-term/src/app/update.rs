@@ -161,6 +161,12 @@ pub enum Effect {
         your_name: String,
         name: String,
     },
+    /// Create one with security off (local only): the person chose Skip
+    /// on the form and confirmed it with `y`.
+    CreateLocalWorkspace {
+        your_name: String,
+        name: String,
+    },
     JoinWorkspace {
         your_name: String,
         invite: String,
@@ -514,7 +520,19 @@ fn update_inner(s: &mut State, msg: Msg) -> Vec<Effect> {
             s.your_name = s.your_name.clone().or_else(|| Some(String::new()));
             let ws = c.workspace.clone();
             if !s.workspaces.iter().any(|w| w.id == ws.id) {
-                s.workspaces.push(ws);
+                s.workspaces.push(ws.clone());
+            }
+            // Security off (local only): no recovery key to write down.
+            if ws.security_off {
+                s.phase = Phase::Main;
+                s.toast(
+                    ToastKind::Ok,
+                    format!("“{}” is ready. Security: {}", ws.name, crate::backend::model::SECURITY_OFF_LABEL.to_lowercase()),
+                );
+                let mut fx = switch_workspace(s, ws.id);
+                fx.push(Effect::LoadNotifications);
+                fx.push(Effect::LoadSettings);
+                return fx;
             }
             s.phase = Phase::Recovery(c);
             vec![Effect::LoadSettings]
@@ -1491,6 +1509,8 @@ fn paste(s: &mut State, text: &str) -> Vec<Effect> {
             f.error = None;
         }
         (Some(Overlay::AddWorkspace(f)), _) | (None, Phase::Onboarding(f)) => {
+            // A paste never answers the skip's question: it asks again.
+            f.confirm_skip = false;
             // A desktop's code goes straight to who approved it, whatever
             // came with it (whitespace, line breaks, a copied command).
             let on_code = matches!(f.field, FormField::Value | FormField::Mode);
@@ -1531,6 +1551,7 @@ fn paste(s: &mut State, text: &str) -> Vec<Effect> {
                         b.insert_str(text.trim());
                     }
                 }
+                FormField::Security => {}
                 FormField::Mode => {
                     // Pasting on the mode row is almost always an invite.
                     f.mode = FormMode::Join;
@@ -2025,6 +2046,18 @@ fn form_key(f: &mut WorkspaceForm, k: &KeyEvent) -> FormOutcome {
         }
         return FormOutcome::None;
     }
+    // Skip — use Ligus locally without a passkey: asked once more, and
+    // only `y` goes on. Enter never takes the skip.
+    if f.confirm_skip {
+        match k.code {
+            KeyCode::Char('y') | KeyCode::Char('Y') if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                return FormOutcome::Submit;
+            }
+            KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => f.confirm_skip = false,
+            _ => {}
+        }
+        return FormOutcome::None;
+    }
     if f.mode == FormMode::Link
         && let Some(out) = live_key(f, k)
     {
@@ -2054,12 +2087,18 @@ fn form_key(f: &mut WorkspaceForm, k: &KeyEvent) -> FormOutcome {
         KeyCode::Tab | KeyCode::Down => f.field = fields[(i + 1) % fields.len()],
         KeyCode::BackTab | KeyCode::Up => f.field = fields[(i + fields.len() - 1) % fields.len()],
         KeyCode::Enter => {
-            if f.field == FormField::Value || (f.mode == FormMode::Demo && f.field == FormField::Mode) {
+            if matches!(f.field, FormField::Value | FormField::Security) || (f.mode == FormMode::Demo && f.field == FormField::Mode) {
                 return FormOutcome::Submit;
             }
             f.field = fields[(i + 1) % fields.len()];
         }
         _ => match f.field {
+            FormField::Security => {
+                if matches!(k.code, KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Char('h') | KeyCode::Char('l')) {
+                    f.skip_passkey = !f.skip_passkey;
+                    f.error = None;
+                }
+            }
             FormField::Mode => {
                 let mode = match k.code {
                     KeyCode::Right | KeyCode::Char(' ') | KeyCode::Char('l') => Some(f.mode.next()),
@@ -2200,6 +2239,18 @@ fn submit_form(s: &mut State, your_name: Option<String>) -> Vec<Effect> {
         });
         return vec![];
     }
+    // Skip — use Ligus locally without a passkey: the form asks once more
+    // (only `y` answers it), then founds the workspace with security off.
+    if form.mode == FormMode::Create && form.skip_passkey {
+        form.error = None;
+        if !form.confirm_skip {
+            form.confirm_skip = true;
+            return vec![];
+        }
+        form.confirm_skip = false;
+        form.busy = true;
+        return vec![Effect::CreateLocalWorkspace { your_name, name: value }];
+    }
     form.error = None;
     form.busy = true;
     match form.mode {
@@ -2219,6 +2270,17 @@ fn submit_form(s: &mut State, your_name: Option<String>) -> Vec<Effect> {
             _ => vec![Effect::InspectInvite(value)],
         },
     }
+}
+
+/// Security is off (local only) in the open workspace: say what `action`
+/// (the desktop's words: "Inviting someone", "Adding a computer", ...)
+/// needs first, and stop it.
+fn security_gate(s: &mut State, action: &str) -> bool {
+    if !s.active_workspace().is_some_and(|w| w.security_off) {
+        return false;
+    }
+    s.toast(ToastKind::Error, crate::backend::model::turn_on_security_first(action));
+    true
 }
 
 /// The first workspace's name when the person leaves it empty.
@@ -3371,6 +3433,9 @@ fn main_action(s: &mut State, action: Action) -> Vec<Effect> {
                 s.toast(ToastKind::Info, "Open a workspace first");
                 return vec![];
             };
+            if security_gate(s, "Adding a computer") {
+                return vec![];
+            }
             s.overlay = Some(Overlay::LinkCode { view: None });
             vec![Effect::ShowLinkCode(w)]
         }
@@ -3713,6 +3778,9 @@ fn main_action(s: &mut State, action: Action) -> Vec<Effect> {
             vec![]
         }
         Invite => {
+            if security_gate(s, "Inviting someone") {
+                return vec![];
+            }
             if let Some(Allowed::No(r)) = s.active_workspace().map(|w| w.can_invite.clone()) {
                 s.toast(ToastKind::Error, format!("Can't invite: {r}"));
                 return vec![];
@@ -3814,6 +3882,9 @@ fn main_action(s: &mut State, action: Action) -> Vec<Effect> {
         }
         Setup => crate::app::setup::open_list(s),
         AdmitBox => {
+            if security_gate(s, "Admitting a box") {
+                return vec![];
+            }
             if s.active_workspace().is_some_and(|w| w.your_role < Role::Admin) {
                 s.toast(ToastKind::Error, "Can't admit a box: only an Admin or Owner admits one");
                 return vec![];
