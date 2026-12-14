@@ -4073,6 +4073,9 @@ What needs security on first
   Inviting someone, adding another computer, adding a phone, admitting a box (serve
   or worker). These let someone or something else in, so they are refused while
   security is off: exit 4 (security_off).
+  So are the few changes only a passkey can confirm (removing a member, revoking
+  a device, rotating your account key, the quantum-safe key delivery setting):
+  exit 4 (security_off), nothing written; turn security on, then run it again.
 
 Turn it on (once; it can't be turned off again)
   In the app: Settings > Passkeys & keys > Turn on (a passkey, then a recovery key).

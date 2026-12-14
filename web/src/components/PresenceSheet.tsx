@@ -14,6 +14,11 @@ import { isTrustedClick } from "@/lib/trustedClick";
 import { PASSKEY_NEEDED, startPasskeySetup, usePasskeySetup, whoElseCan } from "@/lib/passkeySetup";
 import type { SecurityStatusDto } from "@/lib/ipc/security";
 import { SECURITY_STATUS_KEY } from "@/lib/securityGate";
+import { TurnOnSecuritySheet } from "@/components/TurnOnSecuritySheet";
+
+/// What the sheet says when security is off and the step needs it on.
+export const NEEDS_SECURITY_ON =
+  "This step needs security on. Security is off in this workspace (local only), and this change can only be confirmed with a passkey, which you don't have yet.";
 
 /// "Confirm with passkey": shown while the WebAuthn ceremony for one event
 /// runs, in the system passkey dialog (macOS, Windows) or the system
@@ -37,12 +42,22 @@ import { SECURITY_STATUS_KEY } from "@/lib/securityGate";
 /// with only a recovery key confirms with that key: the sheet leads with it
 /// instead. In local mode the changes a passkey would approve ask for a
 /// click instead, so nothing here talks about setting up a passkey.
+///
+/// Security off, for a step local mode doesn't stand in for (`securityOff`:
+/// removing a member, revoking a device, a key-delivery setting): no passkey
+/// exists to confirm it, so the sheet says the step needs security on and
+/// offers **Turn on security** (the usual turn-on sheet). That stops the
+/// request (the step is refused); once security is on, the sheet asks the
+/// person to do it again. It is never run again for them.
 export function PresenceSheet() {
   const [prompt, setPrompt] = useState<PresencePromptDto | null>(null);
   const [recovery, setRecovery] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const settingUp = usePasskeySetup().step !== "closed";
   const qc = useContext(QueryClientContext);
+  /// Turn on security, started from a step that needed it: `again` is that
+  /// step, to do again once security is on (`done`).
+  const [turnOn, setTurnOn] = useState<{ again: string; done: boolean } | null>(null);
   useEffect(() => {
     const done = () => {
       setPrompt(null);
@@ -54,7 +69,15 @@ export function PresenceSheet() {
       subs.forEach((p) => void p.then((un) => un()).catch(() => {}));
     };
   }, []);
-  if (!prompt) return null;
+  const followUp = turnOn && (
+    <TurnOnFollowUp
+      again={turnOn.again}
+      done={turnOn.done}
+      onDone={() => setTurnOn({ again: turnOn.again, done: true })}
+      onClose={() => setTurnOn(null)}
+    />
+  );
+  if (!prompt) return followUp || null;
   const cancel = () => {
     void presenceCancel().catch(() => {});
     setPrompt(null);
@@ -79,7 +102,36 @@ export function PresenceSheet() {
   // Read from the cache only: while a ceremony runs the backend is busy, and
   // asking it for the status here would wait for this very request to end.
   const localMode = qc?.getQueryData<SecurityStatusDto>(SECURITY_STATUS_KEY)?.localMode === true;
-  if (prompt.op === "get" && prompt.hasPasskey === false && !localMode)
+  if (prompt.op === "get" && (prompt.securityOff === true || (prompt.hasPasskey === false && localMode))) {
+    const turnOnSecurity = () => {
+      setTurnOn({ again: prompt.summary, done: false });
+      cancel();
+    };
+    return (
+      <Modal
+        onClose={cancel}
+        overlayClassName="z-[995] flex items-center justify-center p-4"
+        overlayStyle={{ background: "color-mix(in srgb, var(--ligus-ink) 45%, transparent)" }}
+        panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3 shadow-2xl"
+        panelStyle={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)", color: "var(--ligus-ink)" }}
+      >
+        <div role="dialog" aria-label="This needs security on" className="space-y-3" data-testid="presence-security-off">
+          <h2 className="ligus-title">{prompt.summary}</h2>
+          <p className="text-sm">{NEEDS_SECURITY_ON}</p>
+          <p className="text-xs text-ink-soft">
+            Turning security on makes a passkey and a recovery key. It stays on for this workspace. Then do this again.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button onClick={cancel}>Cancel</Button>
+            <Button variant="primary" size="md" onClick={turnOnSecurity}>
+              Turn on security
+            </Button>
+          </div>
+        </div>
+      </Modal>
+    );
+  }
+  if (prompt.op === "get" && prompt.hasPasskey === false)
     return (
       <Modal
         onClose={cancel}
@@ -240,6 +292,32 @@ function LocalConfirm({ prompt, onCancel }: { prompt: PresencePromptDto; onCance
           <Button onClick={onCancel}>Cancel</Button>
           <Button variant="primary" onClick={confirm} disabled={busy} data-testid="presence-confirm-local">
             Confirm
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/// After **Turn on security** from a step that needed it: the turn-on sheet,
+/// then "do it again" (the step is never run again for the person).
+function TurnOnFollowUp({ again, done, onDone, onClose }: { again: string; done: boolean; onDone: () => void; onClose: () => void }) {
+  if (!done) return <TurnOnSecuritySheet above onClose={onClose} onDone={onDone} />;
+  return (
+    <Modal
+      onClose={onClose}
+      overlayClassName="z-[993] flex items-center justify-center p-4"
+      overlayStyle={{ background: "color-mix(in srgb, var(--ligus-ink) 35%, transparent)" }}
+      panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3 shadow-2xl"
+      panelStyle={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)", color: "var(--ligus-ink)" }}
+    >
+      <div role="dialog" aria-label="Security is on" className="space-y-3">
+        <p className="text-sm" aria-live="polite" data-testid="presence-security-on-again">
+          Security is on. Now do what you were doing again: {again}.
+        </p>
+        <div className="flex justify-end">
+          <Button variant="primary" size="md" onClick={onClose}>
+            OK
           </Button>
         </div>
       </div>

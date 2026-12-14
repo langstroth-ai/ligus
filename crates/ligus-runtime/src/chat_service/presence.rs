@@ -11,6 +11,7 @@
 
 use std::sync::Arc;
 
+use ligus_core::authz::local_mode::LocalMode;
 use ligus_core::authz::PRESENCE_REQUIRED;
 use ligus_core::crypto::sign_envelope;
 use ligus_core::presence::{self, PasskeyCredential, PresenceAssertion};
@@ -48,6 +49,12 @@ pub struct PresenceRequest {
     /// The workspace's relying party (its `WorkspaceRulesSet.presence`), which
     /// the ceremony must use and the fold verifies against.
     pub policy: presence::PresencePolicy,
+    /// Security is off in this workspace (local mode, on this device): the
+    /// account holds no credential, and local mode doesn't stand in for this
+    /// step, so it can't be confirmed until security is turned on. The
+    /// request is still made (and fails closed); this only tells the sheet
+    /// to say so and offer Turn on security instead of a passkey prompt.
+    pub security_off: bool,
 }
 
 /// Obtains a passkey assertion for a request (the desktop's browser
@@ -342,6 +349,7 @@ impl ChatService {
             credential_ids,
             digest_short: ligus_core::keys::hex(&challenge[..8]),
             summary: summary.to_string(),
+            security_off: false,
         }))
     }
 
@@ -466,14 +474,21 @@ impl ChatService {
             .map(|m| m.iter().filter(|(_, k)| !k.recovery).map(|(id, _)| id.clone()).collect())
             .unwrap_or_default();
         let challenge = presence::challenge(env);
+        let head = timeline.current();
+        // The same test as `local_mode`, on the roster already loaded.
+        let security_off = !self.delegated
+            && self.local_workspace_id != Some(env.workspace_id)
+            && matches!(head.local, LocalMode::Solo { device } if device == self.device_id)
+            && head.founder == self.author.id;
         Ok(PresenceRequest {
-            policy: timeline.current().presence_policy.clone(),
+            policy: head.presence_policy.clone(),
             challenge,
             kind: env.payload.kind_str().to_string(),
             account_id,
             credential_ids,
             digest_short: ligus_core::keys::hex(&challenge[..8]),
             summary: summarize_with(&env.payload, self.match_context.as_ref()),
+            security_off,
         })
     }
 
@@ -493,6 +508,11 @@ impl ChatService {
             return self.test_presence(env);
         }
         let request = self.presence_request(env)?;
+        // Security off, and local mode doesn't stand in for this step: with
+        // no one to show it to, say what's needed (turn security on first).
+        if request.security_off && self.presence_provider.is_none() {
+            return Err(ChatError::Unauthorized(super::SECURITY_OFF.into()));
+        }
         if let Some(provider) = self.presence_provider.clone() {
             let assertion = provider.assert_draft(&request, env).map_err(|e| ChatError::Unauthorized(format!("passkey confirmation: {e}")))?;
             if let Some(stamp) = env.actor_stamp.as_mut() {

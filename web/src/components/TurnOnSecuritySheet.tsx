@@ -45,7 +45,9 @@ export const FINISH_LATER_WARNING =
 /// the sheet says so before, and after it Cancel becomes "Finish later" with
 /// what a missing recovery key risks. `onDone` runs after "Security is on."
 /// in place of `onClose` (the action that asked for it carries on).
-export function TurnOnSecuritySheet({ onClose, onDone }: { onClose: () => void; onDone?: () => void }) {
+/// `above`: opened from the passkey sheet, which a step inside Settings or
+/// its dialogs (z-[990]) may have asked for, so it goes over those too.
+export function TurnOnSecuritySheet({ onClose, onDone, above = false }: { onClose: () => void; onDone?: () => void; above?: boolean }) {
   const qc = useContext(QueryClientContext);
   const [step, setStep] = useState<Step>("loading");
   const [rulesStep, setRulesStep] = useState(false);
@@ -185,7 +187,7 @@ export function TurnOnSecuritySheet({ onClose, onDone }: { onClose: () => void; 
     // passkey sheet (z-[995]), which each step opens.
     <Modal
       onClose={close}
-      overlayClassName="z-[960] flex items-center justify-center p-4"
+      overlayClassName={`${above ? "z-[993]" : "z-[960]"} flex items-center justify-center p-4`}
       overlayStyle={{ background: "color-mix(in srgb, var(--ligus-ink) 35%, transparent)" }}
       panelClassName="w-[440px] max-w-full rounded-2xl border p-5 space-y-3 shadow-2xl"
       panelStyle={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)", color: "var(--ligus-ink)" }}

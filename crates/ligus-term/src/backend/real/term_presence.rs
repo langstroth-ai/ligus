@@ -718,12 +718,23 @@ pub struct Provider(pub Arc<TermPresence>);
 
 impl PresenceProvider for Provider {
     fn assert(&self, req: &PresenceRequest) -> Result<PresenceAssertion, String> {
+        security_on_first(req)?;
         self.0.confirm(req)
     }
 
     fn assert_draft(&self, req: &PresenceRequest, draft: &SessionEventEnvelope) -> Result<PresenceAssertion, String> {
+        security_on_first(req)?;
         self.0.confirm_draft(req, draft)
     }
+}
+
+/// Security off, and local mode doesn't stand in for this step: no passkey
+/// exists to ask for, so refuse with what's needed (turn security on first).
+fn security_on_first(req: &PresenceRequest) -> Result<(), String> {
+    if req.security_off {
+        return Err(ligus_runtime::chat_service::SECURITY_OFF.into());
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -746,6 +757,7 @@ mod tests {
             digest_short: "0707070707070707".into(),
             summary: "Remove member x".into(),
             policy: ligus_core::presence::PresencePolicy::ligus(),
+            security_off: false,
         }
     }
 
