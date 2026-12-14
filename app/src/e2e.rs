@@ -509,7 +509,7 @@ impl Ctx {
     async fn send(&self, sid: &str, body: &str) -> (Result<(), String>, f64) {
         eprintln!("  > {}", body.chars().take(120).collect::<String>());
         let started = Instant::now();
-        let r = crate::send_message(self.app.clone(), self.state(), sid.into(), body.into(), None).await;
+        let r = crate::send_message(self.app.clone(), self.state(), sid.into(), body.into(), None, None).await;
         (r, started.elapsed().as_secs_f64())
     }
 

@@ -882,7 +882,7 @@ export function ChatView({
   }, [slash]);
 
   // Dispatch a fully-built message body as a turn (the actual send).
-  async function sendBody(body: string, sentAttachments: typeof attachments, runHere = false) {
+  async function sendBody(body: string, sentAttachments: typeof attachments, runHere: string | null = null) {
     setStreamError(null);
     setOptimisticUser(body);
     setSentTo(recipientFor(body));
@@ -898,7 +898,7 @@ export function ChatView({
     sendInFlightRef.current += 1;
     setSendsInFlight((n) => n + 1);
     try {
-      await sendMessage(sessionId, body, runHere || undefined);
+      await sendMessage(sessionId, body, runHere ?? undefined);
       sendInFlightRef.current -= 1;
       setSendsInFlight((n) => Math.max(0, n - 1));
     } catch (e) {
@@ -949,8 +949,9 @@ export function ChatView({
 
   // "Run here this time" for the next message to a pinned agent whose host
   // lacks the chat's repository (one message; reset on send or chat switch).
-  const [runHereOnce, setRunHereOnce] = useState(false);
-  useEffect(() => setRunHereOnce(false), [sessionId]);
+  // The agent (its id) whose turn runs here; null: none.
+  const [runHereOnce, setRunHereOnce] = useState<string | null>(null);
+  useEffect(() => setRunHereOnce(null), [sessionId]);
 
   async function handleSend() {
     const text = input.trim();
@@ -1023,7 +1024,7 @@ export function ChatView({
       return;
     }
     void sendBody(body, sentAttachments, runHereOnce);
-    setRunHereOnce(false);
+    setRunHereOnce(null);
   }
 
   // Stop the in-flight turn and free the composer immediately. The backend
@@ -1736,7 +1737,7 @@ export function ChatView({
             <PinnedHostWarning
               sessionId={sessionId}
               routeHandle={routeHandle}
-              runHere={runHereOnce}
+              runHere={runHereOnce !== null}
               onRunHere={setRunHereOnce}
             />
           )}
