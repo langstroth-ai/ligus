@@ -100,7 +100,8 @@ pub struct PreparedTurn {
     /// Everything but the stop signal, which the runtime registers.
     pub input: TurnInput,
     /// Whether the turn lists MCP servers (its tools are allowed and its
-    /// runtime runs the tool loop): the runtime then reads the catalogue.
+    /// runtime runs the tool loop). `true` makes the runtime load
+    /// [`HostProfile::mcp_catalogue`] and fail the turn on a config error.
     pub wants_mcp: bool,
 }
 
@@ -164,7 +165,8 @@ pub trait HostProfile {
         repo: &GatedRepo,
     ) -> Result<PreparedTurn>;
     /// The MCP servers this host offers its turns (before the envelope
-    /// narrows them).
+    /// narrows them). Loaded only for a turn with
+    /// [`PreparedTurn::wants_mcp`] set; an error fails that turn.
     fn mcp_catalogue(&self) -> Result<Vec<McpServerSpec>>;
 }
 

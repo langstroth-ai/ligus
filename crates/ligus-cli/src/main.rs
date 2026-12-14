@@ -2042,19 +2042,20 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
     let (svc, my_host) = worker_start(&mut cfg, &host_label, admission).await?;
     sandbox_cmd::configure_switch(&cfg.data_dir, svc.device_id(), "worker");
     let svc = std::sync::Arc::new(std::sync::Mutex::new(svc));
-    run_worker(&cfg, svc, my_host, host_label, ready, shutdown_signal).await
+    run_worker(&cfg, svc, my_host, host_label, ready, Default::default(), shutdown_signal).await
 }
 
 /// The worker once started: finish the replies the last run cut off, then
 /// run the host runtime (sync, post-sync hooks, dispatch, claim, turns)
-/// until `shutdown()` resolves. A shutdown mid-turn lets the turn finish
-/// for a grace period, then stops it.
+/// until `shutdown()` resolves, on `timing`. A shutdown mid-turn lets the
+/// turn finish for a grace period, then stops it.
 async fn run_worker<S, F>(
     cfg: &Config,
     svc: std::sync::Arc<std::sync::Mutex<ChatService>>,
     my_host: String,
     host_label: String,
     ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    timing: ligus_runtime::host_runtime::HostTiming,
     shutdown: S,
 ) -> Result<()>
 where
@@ -2087,7 +2088,7 @@ where
     // Registered, store open, interrupted turns recovered: ready for work.
     ready.store(true, std::sync::atomic::Ordering::Relaxed);
     let profile = worker::BoxProfile { ctx: &ctx, svc: &svc, sink: &worker::NoSink, beat: Some(svc.clone()) };
-    ligus_runtime::host_runtime::HostRuntime::new(profile).run(shutdown).await
+    ligus_runtime::host_runtime::HostRuntime::new(profile).with_timing(timing).run(shutdown).await
 }
 
 /// A worker's start-up (Phase B): **sync first**, refuse without a copy of
