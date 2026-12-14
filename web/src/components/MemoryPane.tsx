@@ -1,14 +1,13 @@
-import { useEffect, useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Badge, Button, EmptyHint, ErrorState, LoadingState, Section } from "@/components/ui";
-import { RailFrame } from "@/components/RightRail";
+import { Badge, Button, EmptyHint, ErrorState, LinkButton, LoadingState, MetaTag, Section } from "@/components/ui";
+import { Disclosure } from "@/components/inspector/Disclosure";
+import { qkRoot } from "@/lib/queries";
 import { Sheet } from "@/components/kit/Sheet";
-import { PANE_DOCS } from "@/lib/docs";
 import { toast, errMsg } from "@/components/Toast";
 import { confirmThen } from "@/lib/confirm";
 import { cleanDisplayName } from "@/lib/names";
 import { useRowMenu } from "@/components/RowMenu";
-import { onWorkspaceSynced } from "@/lib/ipc";
 import {
   canChange,
   decideMemoryProposal,
@@ -34,25 +33,23 @@ function when(ms: number): string {
   return ms > 0 ? new Date(ms).toLocaleString() : "";
 }
 
-/// The workspace memory: shared notes and facts every member and agent can
-/// read. People write and edit; agents propose, and a person decides.
-export function MemoryPane({ sessionId }: { sessionId?: string }) {
+/// The workspace memory as Session > Memory: shared notes and facts every
+/// member and agent can read. People write and edit; agents propose, and a
+/// person decides. It belongs to the workspace, not the chat, so it's tagged
+/// "workspace"; a note written here records this chat as its source.
+export function MemorySection({ sessionId }: { sessionId?: string }) {
   const [query, setQuery] = useState("");
   const [creating, setCreating] = useState(false);
-  const q = useQuery({ queryKey: ["memory", query], queryFn: () => memoryView(query, []) });
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void q.refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [q]);
+  const q = useQuery({ queryKey: [...qkRoot.memory, query], queryFn: () => memoryView(query, []) });
   const done = () => void q.refetch();
   const fail = (what: string) => (e: unknown) => toast.error(`Couldn't ${what}: ${errMsg(e)}`);
   return (
-    <RailFrame
+    <Section
       title="Memory"
-      about="Shared notes and facts. Agents read them and propose changes; people decide."
-      docs={PANE_DOCS.memory}
-      primary={{ label: "New note", onClick: () => setCreating(true) }}
+      help="pane.memory"
+      info="Shared notes and facts for the whole workspace. Agents read them and propose changes; people decide."
+      tag={<MetaTag>workspace</MetaTag>}
+      action={<span className="text-[12.5px]"><LinkButton onClick={() => setCreating(true)}>New note</LinkButton></span>}
     >
       {q.isError ? (
         <ErrorState text="Couldn't load the workspace memory." onRetry={() => void q.refetch()} />
@@ -65,6 +62,7 @@ export function MemoryPane({ sessionId }: { sessionId?: string }) {
           onQuery={setQuery}
           creating={creating}
           onCreating={setCreating}
+          limit={SESSION_NOTES}
           onSave={(d) =>
             writeMemory({ ...d, sourceChatId: d.entryId ? undefined : sessionId })
               .then(done)
@@ -86,9 +84,12 @@ export function MemoryPane({ sessionId }: { sessionId?: string }) {
           }
         />
       )}
-    </RailFrame>
+    </Section>
   );
 }
+
+/// How many notes Session > Memory lists before "N more notes".
+export const SESSION_NOTES = 5;
 
 export interface Draft {
   entryId?: string;
@@ -109,6 +110,7 @@ export function MemoryPaneView({
   onPropose,
   creating: creatingProp,
   onCreating,
+  limit,
 }: {
   view: MemoryView;
   query: string;
@@ -120,11 +122,18 @@ export function MemoryPaneView({
   onRemove: (e: MemoryEntry) => void;
   onDecide: (p: MemoryProposalState, accepted: boolean) => void;
   onPropose: (op: MemoryOp) => void;
+  /// List this many notes, the rest behind "N more notes" (a search lists
+  /// every match).
+  limit?: number;
 }) {
   const [creatingLocal, setCreatingLocal] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const creating = creatingProp ?? creatingLocal;
   const setCreating = onCreating ?? setCreatingLocal;
   const open = view.proposals.filter((p) => !p.decision);
+  const cut = limit !== undefined && !query ? limit : view.entries.length;
+  const shownEntries = view.entries.slice(0, cut);
+  const hiddenEntries = view.entries.slice(cut);
   return (
     <div className="space-y-4" data-testid="memory-pane">
       {open.length > 0 && (
@@ -167,7 +176,7 @@ export function MemoryPaneView({
           </ul>
         </Section>
       )}
-      <Section title={query ? `Matches (${view.entries.length} of ${view.total})` : `Notes (${view.total})`}>
+      <NotesBlock title={query ? `Matches (${view.entries.length} of ${view.total})` : `Notes (${view.total})`} bare={limit !== undefined && !query}>
         {view.entries.length === 0 ? (
           <EmptyHint
             text={query ? "No note matches every word." : "No notes yet."}
@@ -180,15 +189,33 @@ export function MemoryPaneView({
             }
           />
         ) : (
-          <ul className="ligus-rowlist" aria-label="Notes">
-            {view.entries.map((e) => (
-              <EntryCard key={e.id} e={e} view={view} onSave={onSave} onRemove={onRemove} onPropose={onPropose} />
-            ))}
-          </ul>
+          <>
+            <ul className="ligus-rowlist" aria-label="Notes">
+              {shownEntries.map((e) => (
+                <EntryCard key={e.id} e={e} view={view} onSave={onSave} onRemove={onRemove} onPropose={onPropose} />
+              ))}
+            </ul>
+            {hiddenEntries.length > 0 && (
+              <Disclosure label={`${hiddenEntries.length} more note${hiddenEntries.length === 1 ? "" : "s"}`} open={showAll} onToggle={() => setShowAll((v) => !v)}>
+                <ul className="ligus-rowlist" aria-label="More notes">
+                  {hiddenEntries.map((e) => (
+                    <EntryCard key={e.id} e={e} view={view} onSave={onSave} onRemove={onRemove} onPropose={onPropose} />
+                  ))}
+                </ul>
+              </Disclosure>
+            )}
+          </>
         )}
-      </Section>
+      </NotesBlock>
     </div>
   );
+}
+
+/// The notes list under its "Notes (N)" heading, or bare where the section
+/// around it already says what it is (Session > Memory).
+function NotesBlock({ title, bare, children }: { title: string; bare: boolean; children: ReactNode }) {
+  if (bare) return <div className="space-y-2.5">{children}</div>;
+  return <Section title={title}>{children}</Section>;
 }
 
 function EntryCard({

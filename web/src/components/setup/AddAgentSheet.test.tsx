@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { AddAgentSheet } from "./AddAgentSheet";
@@ -154,6 +154,34 @@ beforeEach(() => {
 });
 
 describe("Add an agent", () => {
+  // A form taller than a small window: the body scrolls inside the sheet,
+  // and the title and the actions (Cancel, Add) stay outside the scroll.
+  it("scrolls its body inside the window, with the header and the actions pinned", async () => {
+    renderSheet();
+    const submit = await screen.findByRole("button", { name: "Add the agent" });
+    const dialog = screen.getByRole("dialog", { name: "Add an agent" });
+    const body = within(dialog).getByTestId("sheet-body");
+    const footer = within(dialog).getByTestId("sheet-footer");
+    // The panel is capped by the window and lays out as a column.
+    expect(dialog.className).toMatch(/max-h-\[/);
+    expect(dialog.className).toContain("flex-col");
+    // The body is the one scroll container, and it may shrink.
+    expect(body.className).toContain("overflow-y-auto");
+    expect(body.className).toContain("min-h-0");
+    expect(body.className).toContain("flex-1");
+    expect(await within(body).findByRole("radio", { name: /Claude Code/ })).toBeInTheDocument();
+    // The actions and the title sit outside it and never shrink away.
+    expect(footer).toContainElement(submit);
+    expect(footer).toContainElement(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(body).not.toContainElement(submit);
+    expect(footer.className).toContain("shrink-0");
+    const header = dialog.querySelector("header")!;
+    expect(header.className).toContain("shrink-0");
+    expect(body).not.toContainElement(header);
+    expect(header.compareDocumentPosition(body) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(body.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("starts from the best source, where it runs, and the line under Runs on", async () => {
     renderSheet();
     expect(await screen.findByRole("radio", { name: /Claude Code/ })).toHaveAttribute("aria-checked", "true");

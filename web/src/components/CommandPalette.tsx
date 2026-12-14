@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { listAgents, listChats, listWorkspaces } from "@/lib/ipc";
+import { useAgents } from "@/lib/queries";
+import { listChats, listWorkspaces } from "@/lib/ipc";
 import { Modal } from "@/components/ui";
 import { PANES, type UtilityPane } from "@/lib/panes";
 import { SETTINGS_TABS } from "@/components/SettingsView";
@@ -57,6 +58,8 @@ export interface PaletteActions {
   showShortcuts?: () => void;
   /// Errors this session, including ones whose toast already faded.
   showErrors?: () => void;
+  /// This device's runtime log, above the status bar.
+  showActivity?: () => void;
   /// Everything that needs you.
   openInbox?: () => void;
   /// Archived and hidden-for-me proposals, across the workspace's chats.
@@ -105,11 +108,7 @@ export function CommandPalette({
   const chats = useQuery({ queryKey: ["chats"], queryFn: listChats, enabled: open });
   const workspaces = useQuery({ queryKey: ["workspaces-palette"], queryFn: listWorkspaces, enabled: open });
   const attention = useChatAttention(workspaceId, open && Boolean(actions.openProposal));
-  const agents = useQuery({
-    queryKey: ["agents", sessionId],
-    queryFn: () => listAgents(sessionId ?? ""),
-    enabled: open && Boolean(sessionId) && Boolean(actions.mentionAgent),
-  });
+  const agents = useAgents(sessionId, { enabled: open && Boolean(sessionId) && Boolean(actions.mentionAgent) });
 
   // Reset on open; Modal autofocuses the input (its first control).
   useEffect(() => {
@@ -251,6 +250,15 @@ export function CommandPalette({
         hint: "Help",
         keywords: "log failures problems toast",
         run: run(actions.showErrors),
+      });
+    }
+    if (actions.showActivity) {
+      items.push({
+        id: "activity",
+        label: "Show activity",
+        hint: `Help · ${keyLabel(shortcutKey("activity")!)}`,
+        keywords: "logs log runtime sync agents stream debug",
+        run: run(actions.showActivity),
       });
     }
     if (actions.admitBox) {

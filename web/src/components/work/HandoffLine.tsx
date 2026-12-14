@@ -1,23 +1,25 @@
 import { useState } from "react";
 import type { HandoffCard } from "@/lib/flow";
 import { IconChevronRight } from "@/lib/icons";
+import { nextTranscriptTurnBy, transcriptTurn, turnScrollBehavior } from "@/lib/nav";
 
 /// Jump to the receiving agent's reply to the hand-off and flash it: by id
 /// when the card names the reply (it does once the receiver answered), else
-/// the receiver's first turn after the hand-off message. Returns false when
-/// that turn isn't in the transcript yet.
+/// the receiver's first turn after the hand-off message, looked up in the
+/// whole transcript (a long one renders only the turns near its view).
+/// Returns false when that turn isn't in the transcript yet.
 export function revealHandoffReply(card: HandoffCard): boolean {
   let target: HTMLElement | undefined;
-  if (card.replyMessageId) {
-    target = document.querySelector<HTMLElement>(`.tt[data-message-id="${CSS.escape(card.replyMessageId)}"]`) ?? undefined;
+  const replyId = card.replyMessageId ?? nextTranscriptTurnBy(card.messageId, card.toName);
+  if (replyId) {
+    target = transcriptTurn(replyId) ?? undefined;
   } else {
     const turns = Array.from(document.querySelectorAll<HTMLElement>(".tt[data-message-id]"));
     const from = card.messageId ? turns.findIndex((t) => t.dataset.messageId === card.messageId) : -1;
     target = turns.slice(from + 1).find((t) => t.dataset.author === card.toName);
   }
   if (!target) return false;
-  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  target.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+  target.scrollIntoView({ block: "center", behavior: turnScrollBehavior(target) });
   target.classList.remove("ligus-flash");
   void target.offsetWidth;
   target.classList.add("ligus-flash");

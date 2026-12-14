@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { addRuntime, detectCliRuntimes, listRuntimes, type DetectedCliDto } from "@/lib/ipc";
+import { useRuntimes } from "@/lib/queries";
+import { addRuntime, detectCliRuntimes, type DetectedCliDto } from "@/lib/ipc";
 import { Button, fieldStyle, InfoTip, ListRow, RowList } from "@/components/ui";
 import { toast, errMsg } from "@/components/Toast";
 import { ModelFieldHelp } from "@/components/ModelPicker";
@@ -21,7 +22,7 @@ export function CliRuntimesPanel() {
     queryKey: ["cli-runtimes", probe],
     queryFn: () => detectCliRuntimes(probe),
   });
-  const runtimes = useQuery({ queryKey: ["runtimes"], queryFn: listRuntimes });
+  const runtimes = useRuntimes();
   const [models, setModels] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
 

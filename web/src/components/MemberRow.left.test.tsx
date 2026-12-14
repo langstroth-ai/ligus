@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/ipc", () => ({}));
 
-import { MemberRow, type RosterMember } from "./RightRail";
+import { MemberRow, type RosterMember } from "./inspector/peopleRows";
 
 const ola: RosterMember = {
   id: "m-ola",
@@ -48,7 +48,8 @@ describe("MemberRow: a member who asked to leave", () => {
     const hide = vi.fn();
     row(ola, hide);
     expect(screen.getByTestId("member-left").textContent).toMatch(/asked to leave/);
-    expect((screen.getByTestId("member-m-ola") as HTMLElement).style.opacity).toBe("0.6");
+    // Quieter in soft ink (not faded below text contrast).
+    expect((screen.getByTestId("member-m-ola") as HTMLElement).style.color).toBe("var(--ligus-ink-soft)");
     await userEvent.click(screen.getByRole("button", { name: "Actions for Ola" }));
     expect(screen.getByRole("menuitem", { name: "Remove" })).toBeTruthy();
     await userEvent.click(screen.getByRole("menuitem", { name: "Remove from view" }));

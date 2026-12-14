@@ -79,7 +79,7 @@ describe("Review pane", () => {
     expect(within(menu).getByRole("menuitem", { name: "Hide for me" })).toBeTruthy();
     fireEvent.keyDown(menu, { key: "Escape" });
     // Settled: open the shelf, archive it.
-    fireEvent.click(screen.getByRole("button", { name: /1 settled proposal/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^1 settled$/ }));
     menu = rowMenu("Pin the weather client");
     fireEvent.click(within(menu).getByRole("menuitem", { name: "Archive" }));
     await waitFor(() => expect(calls.some((c) => c.cmd === "dismiss_proposals")).toBe(true));
@@ -99,6 +99,8 @@ describe("Review pane", () => {
   it("archives the settled shelf in one go", async () => {
     proposals = [open, applied];
     review();
+    // It sits with the settled proposals, behind their line.
+    fireEvent.click(await screen.findByRole("button", { name: /^1 settled$/ }));
     fireEvent.click(await screen.findByRole("button", { name: "Archive settled" }));
     await waitFor(() => expect(calls.some((c) => c.cmd === "dismiss_proposals")).toBe(true));
     expect(calls.find((c) => c.cmd === "dismiss_proposals")!.args).toEqual({ sessionId: "s1", proposalIds: ["done"], dismissed: true });

@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { listPendingInvites, acceptPendingInvite, dismissPendingInvite, type PendingInvite } from "@/lib/ipc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { usePendingInvites } from "@/lib/queries";
+import { acceptPendingInvite, dismissPendingInvite, type PendingInvite } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
 import { Button } from "@/components/ui";
 import { InboxItem } from "@/components/kit";
@@ -12,11 +13,7 @@ import { confirmSafetyCode, trustNote } from "@/lib/people";
 /// including on a relay without contacts (invites then come as links).
 export function PendingInviteRows() {
   const qc = useQueryClient();
-  const invites = useQuery({
-    queryKey: ["pending-invites"],
-    queryFn: listPendingInvites,
-    refetchInterval: 20000,
-  });
+  const invites = usePendingInvites({ refetchInterval: 20000 });
   const accept = useMutation({
     mutationFn: async (inv: PendingInvite) => {
       let confirmed = false;

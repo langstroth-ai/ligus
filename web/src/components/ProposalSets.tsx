@@ -8,12 +8,12 @@
 import { Markdown } from "@/components/Markdown";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useProposals } from "@/lib/queries";
 import {
   advanceProposalSetRound,
   applyProposalSet,
   closeProposalSet,
   listProposalSets,
-  listProposals,
   preflightProposalSet,
   revertProposal,
   sendScouts,
@@ -27,7 +27,7 @@ import type { PreflightCheckDto } from "@/bindings/PreflightCheckDto";
 import { DIALS, isOpen, nextStep, phaseLine, supportText } from "@/lib/proposalSets";
 import { relTime } from "@/lib/time";
 import { Badge, Button, type Tone } from "@/components/ui";
-import { ProposalDiffModal } from "@/components/RightRail";
+import { ProposalDiffModal } from "@/components/inspector/ProposalCard";
 import { IconCheck, IconChevronRight, IconX } from "@/lib/icons";
 import type { ProposalDto } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
@@ -275,7 +275,7 @@ function Alternative({
   const [showWhy, setShowWhy] = useState(false);
   const [diffOpen, setDiffOpen] = useState(false);
   // The alternative's diff lives on its proposal (shares the Review pane's cache).
-  const proposals = useQuery({ queryKey: ["proposals", sessionId], queryFn: () => listProposals(sessionId) });
+  const proposals = useProposals(sessionId);
   const diff = (proposals.data ?? []).find((p: ProposalDto) => p.id === alt.proposalId)?.diff;
   const front = set.frontRunner === alt.proposalId;
   const winner = set.winner === alt.proposalId;

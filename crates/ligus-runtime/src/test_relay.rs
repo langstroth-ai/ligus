@@ -65,6 +65,9 @@ struct MockState {
     blob_seq: u64,
     /// Retain requests served, by blob id (any answer).
     retain_calls: Vec<String>,
+    /// `POST /envelopes` and `POST /envelopes:batch` requests served.
+    single_pushes: usize,
+    batch_pushes: usize,
 }
 
 /// One stored blob (unix seconds; `expires_at` 0 = never).
@@ -194,6 +197,69 @@ fn base_routes(state: Shared, retain: bool) -> Router {
         .with_state(state)
 }
 
+/// A mock relay that also serves `GET /v1/capabilities` (batch push, at most
+/// `batch_max` envelopes a batch) and `POST /envelopes:batch`, with a handle
+/// counting the push requests. Every other router here is a relay older than
+/// those routes (`404`).
+#[allow(dead_code)]
+pub fn router_with_batch(batch_max: usize) -> (Router, PushCalls) {
+    let state: Shared = Arc::new(Mutex::new(MockState { page_cap: DEFAULT_PAGE_CAP, ..Default::default() }));
+    let extra = Router::new()
+        .route(
+            "/v1/capabilities",
+            get(move || async move {
+                Json(json!({"apiVersion": "v1", "sseTypes": ["env"], "batchPush": true, "notify": "none",
+                    "limits": {"maxBodyBytes": 4_194_304, "batchMaxEnvelopes": batch_max}}))
+            }),
+        )
+        .route("/v1/workspaces/{ws}/envelopes:batch", post(push_batch))
+        .with_state(state.clone());
+    (routes(state.clone(), true, TestClock::default()).merge(extra), PushCalls(state))
+}
+
+/// Counts a mock relay's push requests.
+#[derive(Clone)]
+#[allow(dead_code)]
+pub struct PushCalls(Shared);
+
+#[allow(dead_code)]
+impl PushCalls {
+    /// `(single pushes, batch pushes)` served so far.
+    pub fn counts(&self) -> (usize, usize) {
+        let st = self.0.lock().unwrap();
+        (st.single_pushes, st.batch_pushes)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct BatchReq {
+    envelopes: Vec<BatchItem>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BatchItem {
+    body: Value,
+    #[serde(default)]
+    #[allow(dead_code)]
+    idempotency_key: Option<String>,
+}
+
+async fn push_batch(State(st): State<Shared>, Path(ws): Path<String>, Json(req): Json<BatchReq>) -> Json<Value> {
+    let mut st = st.lock().unwrap();
+    st.batch_pushes += 1;
+    let list = st.envelopes.entry(ws).or_default();
+    let results: Vec<Value> = req
+        .envelopes
+        .into_iter()
+        .map(|it| {
+            list.push(it.body);
+            json!({ "seq": list.len() as u64, "duplicate": false })
+        })
+        .collect();
+    Json(json!({ "results": results }))
+}
+
 /// Looks at and ages a mock relay's blobs.
 #[derive(Clone)]
 pub struct MockBlobs(Shared);
@@ -290,6 +356,7 @@ async fn push_envelope(
     Json(body): Json<Value>,
 ) -> Json<Value> {
     let mut st = st.lock().unwrap();
+    st.single_pushes += 1;
     let list = st.envelopes.entry(ws).or_default();
     list.push(body);
     Json(json!({ "seq": list.len() as u64 }))

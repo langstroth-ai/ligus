@@ -139,7 +139,7 @@ travels in the generated line.)
 
 **…or from the app (no CLI).** If you run the issuer alongside the desktop app,
 paste the Ed25519 seed once under **Settings → Team sync → Advanced → Relay
-issuer key** (local-only, never synced). Then the **People pane → Remote
+issuer key** (local-only, never synced). Then the **People & hosts pane → Remote
 agents** section takes a role and a box label, mints the box its own random relay
 identity (`ligus-box:<id>`), enrolls it, issues the box admission it joins the
 workspace with (confirm with your passkey), and shows the

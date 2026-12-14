@@ -361,6 +361,39 @@ fn approve_looks_again_and_refuses_when_a_second_phone_answered() {
     assert!(g.approve(&fp, NOW + HOLD_MS, &shield).is_ok());
 }
 
+/// The last look reads the relay, not the push stream's presence copy: a
+/// second phone's request the relay holds but whose frame never reached this
+/// desktop (a relay whose replicas don't share frames) still refuses the
+/// approval.
+#[tokio::test]
+async fn the_last_look_reads_the_relay_not_the_streams_copy() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, ligus_runtime::test_relay::router()).await.unwrap() });
+    let relay = ligus_runtime::RelayClient::new(&base);
+    let room = format!("room-{}", Uuid::new_v4());
+
+    let shield = Shield::default();
+    let mut f = Flow::new(&shield);
+    let (a, b) = (Phone::new(), Phone::new());
+    f.phone_answers(&a, "Ana's iPhone", NOW);
+    let fp = f.poll(NOW, &shield).phone.unwrap().fingerprint;
+    let seen = f.blobs.clone();
+    f.phone_answers(&b, "Ana's iPhone", NOW + 1_000);
+    for (slot, blob) in &f.blobs {
+        relay.publish_presence(&room, slot, blob).await.unwrap();
+    }
+    // The stream's copy only ever saw the first phone.
+    let _copy = ligus_runtime::relay_push::PresenceFeed::hold_copy_for_test(&base, &room, seen);
+    assert_eq!(relay.list_presence(&room).await.unwrap().len(), 1, "the copy is what a cached read answers");
+
+    f.blobs = last_look(&relay, &room).await.unwrap();
+    assert_eq!(f.blobs.len(), 2, "the relay's own listing");
+    let err = f.approve(&fp, NOW + HOLD_MS, &shield).map(|_| ()).unwrap_err();
+    assert_eq!(err, TWO_PHONES);
+    assert_eq!(f.svc.phone_standing(f.ws, &code_of(&a, "x")).unwrap(), PhoneStanding::New, "nothing was certified");
+}
+
 /// A second phone that aborts the offer while the passkey runs: the phone is
 /// still certified (the passkey said yes), so the alert comes at once.
 #[test]

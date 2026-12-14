@@ -61,7 +61,9 @@ many agents are ready, from what Ligus found on this device.
   and what agents may do. Security is optional here, but inviting people
   needs it; you can do it later in **Settings → Passkeys & keys**. Once the
   words are on screen, **Start** waits until you choose **I wrote them
-  down**.
+  down**. If you close the passkey dialog or choose **Cancel**, the row says
+  "Passkey not created. You can try again or skip; it's optional." and
+  every button works again.
 - **Phone**: **Set up after Start** finishes the first run and opens
   **Settings → Set up Ligus**, for a phone, a home box or your other
   computers.

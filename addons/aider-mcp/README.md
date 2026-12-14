@@ -26,18 +26,28 @@ which aider-mcp
 This pulls in `aider-chat` as a dependency, so a single
 `pip install -e .` gets you both.
 
-If you want to use a non-PATH aider binary:
-
-```bash
-export AIDER_BINARY=/path/to/aider
-```
-
 Each aider run gets no stdin and is stopped (with anything it started)
-after 600 seconds. To change the limit:
+after 600 seconds.
 
-```bash
-export AIDER_MCP_TIMEOUT_SECONDS=1200
-```
+## Settings
+
+aider-mcp reads two variables:
+
+| Variable | Default | What |
+|---|---|---|
+| `AIDER_BINARY` | `aider` on `PATH` | the aider to run |
+| `AIDER_MCP_TIMEOUT_SECONDS` | `600` | how long one aider run may take |
+
+Ligus starts MCP servers with an allow-listed environment, so a variable
+you `export` in your shell or in the service that runs Ligus does not
+reach aider-mcp. Set it in the server's command instead (below), or point
+`command` at a wrapper script that sets it and then runs `aider-mcp`.
+
+Ligus also stops any one tool call after `LIGUS_MCP_CALL_TIMEOUT_SECS`
+(600 by default) and restarts the server. To let aider run longer, raise
+both, Ligus's limit above aider's: set `LIGUS_MCP_CALL_TIMEOUT_SECS=1500`
+where Ligus runs (the desktop's or `ligus serve`'s environment) and
+`AIDER_MCP_TIMEOUT_SECONDS=1200` in the server's command.
 
 ## Configure Ligus
 
@@ -48,6 +58,18 @@ In your workspace's `ligus.config.toml`:
 id = "aider"
 transport = "stdio"
 command = "/usr/local/bin/aider-mcp"
+autoload = true
+allowed_in_runtimes = ["anthropic", "openai"]
+```
+
+With settings, run it through `env`:
+
+```toml
+[[mcp_servers]]
+id = "aider"
+transport = "stdio"
+command = "env"
+args = ["AIDER_MCP_TIMEOUT_SECONDS=1200", "AIDER_BINARY=/path/to/aider", "aider-mcp"]
 autoload = true
 allowed_in_runtimes = ["anthropic", "openai"]
 ```
@@ -109,6 +131,10 @@ echo '{"jsonrpc":"2.0","id":1,"method":"initialize"}' | aider-mcp
 Should print a JSON-RPC response. If it hangs or errors, your
 Python env is misconfigured.
 
-**aider can't find your model.** Set the env var aider expects
-(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.) before launching
-Ligus. The MCP server inherits the env.
+**aider can't find your model.** aider-mcp does not inherit
+Ligus's environment, so a key exported before launching Ligus never
+reaches aider. Point `command` at a wrapper script on that device that
+sets the key aider expects (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, etc.),
+for example from your keychain or a file only you can read, and then
+runs `aider-mcp`. Keep the key itself out of `args` and out of
+`ligus.config.toml`.
