@@ -230,6 +230,17 @@ turns refused, where neither is available. The table shows the first.
 | Network | denied except the turn's egress proxy on loopback | a fresh network namespace; the only way out is the egress proxy through a socket |
 | Other | | seccomp denies `ptrace`, `process_vm_*`, `mount`, `bpf`, `keyctl`, kernel-module and `kexec` calls, new user namespaces, and new unix sockets (`socket(AF_UNIX)`), so `docker.sock`, an ssh-agent or a desktop service can't be reached; `socketpair` still works, and the Ligus MCP server is reached through a loopback forwarder inside the sandbox. Known host sockets (`docker.sock`, `podman.sock`, `containerd.sock`, `$SSH_AUTH_SOCK`) are also masked. `LIGUS_SANDBOX_UNIX_SOCKETS=allow` on the device lifts the unix-socket filter (the masks stay) for tools that need sockets of their own |
 
+- <span id="ending-processes"></span>**Ending what a turn started.** Every process
+  Ligus starts for a turn (Claude Code, Codex, ACP and other CLI agents,
+  a subprocess agent, each stdio MCP server, `run_command`) leads a process
+  group of its own, and what it starts (its MCP servers, tool commands,
+  their children) joins it. On Stop, a timeout or the end of the turn the
+  whole group gets SIGTERM, then SIGKILL 2 seconds later if any of it is
+  still there. The SIGKILL goes out only when a process Ligus saw in the
+  group is still in it (checked by pid and start time), so it can't reach
+  another program that got the id meanwhile. A `run_command` that finished
+  on its own leaves a job it started in the background running, as a shell
+  would. macOS and Linux; on Windows only the agent's own process is ended.
 - **cwd and HOME.** An agent never runs in your home directory, in `/` or in
   Ligus's data dir, and `HOME` is never your real home (see
   [below](#home-default-deny)); a turn without a worktree gets a fresh scratch dir

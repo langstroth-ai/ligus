@@ -281,7 +281,7 @@ set `LIGUS_MODEL_GATEWAY*`.
 | `serve.ntfy.*` | off | Notifications: `url` must be `https://` unless `allowHttp: true`; generic push text unless `titles: true` |
 | `serve.persistence.*` | 5Gi, `ReadWriteOncePod` | Use an encrypted StorageClass. RWOP needs a CSI driver; `ReadWriteOnce` allows two pods on one node |
 | `serve.home.*` | 2Gi | `HOME`, its own volume |
-| `worker.enabled` / `instances[]` / `permissionMode` | off, `[]` | Named worker hosts: `{name, admission?: {existingSecret, secretKey?}, permissionMode?, resources?}`; each needs its own admission |
+| `worker.enabled` / `instances[]` / `permissionMode` | off, `[]` | Named worker hosts: `{name, admission?: {existingSecret, secretKey?}, permissionMode?, resources?, podSecurityContext?, securityContext?}`; each needs its own admission. An instance's security contexts are merged over the chart's, and rendering fails when the result leaves Pod Security `restricted` (capabilities `drop: [ALL]`, no privilege escalation, not privileged, non-root, a `RuntimeDefault` or `Localhost` seccomp profile) |
 | `agentSandbox.require` / `tier` / `preflight.*` | on, `landlock`, on | The agent sandbox, above |
 | `mcp.servers[]` | `[]` | `name`, `image` (pinned by digest; a tag needs `allowUnpinned: true`), `args`, `port`, `env`, `internetHttps` (default on), `egress`, `resources`, `podSecurityContext` / `securityContext` (replace the chart's UID 65532 and read-only root for images that need it) |
 | `modelGateways[]` | `[]` | LLM gateways serve and workers may use: `name`, `url`, `api`, `auth`, `caSecret`, `allowPlaintext`, `attribution`, `networkPolicy` (Model gateways, above) |

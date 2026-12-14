@@ -96,8 +96,9 @@ Notes:
 - A headless box (`ligus serve`, `ligus worker`) stops seeing new messages
   from desktops after an Admin used **Remove & revoke**: it can't follow a
   key rotation. See [Offboarding](../../operate/security/runbooks.md#offboarding).
-- Relays with a snapshot or Postgres store keep queued events across
-  restarts; a relay with neither (pure memory) loses them.
+- Relays with a data directory (a snapshot, or SQLite from the next relay
+  release) or Postgres keep queued events across restarts; a memory-only
+  relay loses them.
 - On a CLI box, `ligus sync` prints `pushed N, pulled M`; errors print
   `sync: <reason> — retrying in Ns` in the worker's log (backing off up to
   120 s).

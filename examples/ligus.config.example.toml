@@ -90,7 +90,8 @@ daily_spend_remaining_usd = 18.0
 id = "anthropic-backup"
 kind = "remote"
 provider = "anthropic"
-endpoint = "https://api.anthropic.com"
+# The full Messages URL; leave it empty for Anthropic's own.
+endpoint = "https://api.anthropic.com/v1/messages"
 api_key_env = "ANTHROPIC_API_KEY"
 models = ["claude-opus-4.1", "claude-sonnet-4"]
 supports_embeddings = true
