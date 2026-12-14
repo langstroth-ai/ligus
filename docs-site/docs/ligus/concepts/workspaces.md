@@ -125,7 +125,7 @@ Ligus doesn't have an inline per-tool consent prompt of its own. Trust is
 enforced where the real seams are:
 
 - **MCP servers are inert until enabled.** An API runtime has no tools until
-  you turn some on for the chat, in the Tools pane.
+  you turn some on for the chat, in the Agents & tools pane.
 - **Claude Code brings its own permission mode**, which governs its file and
   command actions.
 - **Agent changes surface as proposals.** Proposals appear in the **Review**
@@ -146,5 +146,6 @@ review decisions are recorded as events and sync to peers.
   system prompt (e.g. "you're a Swift code reviewer, prefer terse
   explanations").
 
-Both are managed in the right-rail **Vaults** and **Skills** panes (install,
+Both are managed under **Vaults** and **Skills** in the inspector's
+**Agents & tools** pane (install,
 list, remove), **not** through `ligus.config.toml` and **not** in Settings tabs.

@@ -757,7 +757,12 @@ it.
    revocation, key rotation, passkey removal, Guarded mode, lockdown clears,
    path zones, workflow definitions, agent host or runtime changes, lowered
    gates and human-gated votes need a passkey assertion over the event inside
-   its signed stamp, verified on every device. Passkeys are registered per
+   its signed stamp, verified on every device. The one exception is a
+   workspace with security off (one person, one computer, no credential):
+   there the founding computer's own key stands in for the passkey, for
+   changes a person on that computer signed, until security is turned on,
+   and nobody else can join before that
+   ([Using Ligus without a passkey](../../ligus/concepts/local-mode.md)). Passkeys are registered per
    workspace (on its config log), under the workspace's relying party
    (`ligus.ai` unless a self-hosted deployment set its own at creation). The
    desktop runs WebAuthn in your browser on that origin's `/presence` page; a

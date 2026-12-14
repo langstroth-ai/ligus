@@ -272,8 +272,8 @@ from members at or above a given role count).
 
 Today those knobs are set by **[workflow](workflows.md) gate nodes**, not
 from a per-proposal control in the UI — an ad-hoc proposal defaults to a
-single approver (`required_approvals = 1`). The **Review** pane (right
-rail) shows each pending proposal's running tally as **`n/m` approvals**
+single approver (`required_approvals = 1`). The **Review** pane (in the
+inspector) shows each pending proposal's running tally as **`n/m` approvals**
 and offers **Approve** / **Reject**; there's no in-pane field to raise the
 required count or set a role floor.
 
@@ -296,8 +296,8 @@ be implemented.
 ## Agreement-gated Implement
 
 Reaching quorum **does not auto-run** the action. Agents never execute on
-their own. Once a proposal has met quorum in the **Review** queue (right
-rail), a human clicks **Implement** and the responsible agent carries it
+their own. Once a proposal has met quorum in the **Review** pane (in the
+inspector), a human clicks **Implement** and the responsible agent carries it
 out via its tools. When it finishes, the proposal is marked **Implemented**.
 
 This keeps a human in the loop at the last mile: approval is the team's

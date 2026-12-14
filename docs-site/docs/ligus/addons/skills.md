@@ -11,7 +11,8 @@ style) without repeating the instructions in every message.
 
 ## Install from the internet
 
-In the right-rail **Skills** pane, **Install from the internet** fetches a
+In the inspector's [Agents & tools](../features/right-rail.md#agents-and-tools)
+pane, **⋯ → Install a skill…** fetches a
 `SKILL.md` and stores the skill in a per-workspace catalog (`.ligus/skills.json`).
 The same reference forms as MCP work:
 

@@ -14,7 +14,8 @@ can vote its gates from their own devices.
 Agents write workflows; people approve, run and pause them. There is no
 hand-built editor: you describe the pipeline you want in the chat, an
 agent drafts the definition, and it arrives in the **Review** pane as a
-proposal. Approving it adds the workflow to the chat's **Workflows** pane.
+proposal. Approving it adds the workflow to the chat's **Workflows**, in
+the inspector's Agents & tools pane.
 
 ## Getting a workflow {#getting-a-workflow}
 
@@ -33,7 +34,7 @@ replies with a definition, and Ligus:
    prompt, and how each gate decides.
 3. **Adds it when approved.** On the desktop, the vote that approves it
    (the one that completes the quorum) also adds the definition to the
-   **Workflows** pane, with no separate Implement step. If the vote that
+   chat's **Workflows**, with no separate Implement step. If the vote that
    approves it comes from a phone, the proposal shows as approved and
    **Implement** on a desktop adds it. The authoring agent's own vote never
    counts. Reject

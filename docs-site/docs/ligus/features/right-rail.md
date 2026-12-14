@@ -103,8 +103,8 @@ host's reason) or *withdrawn*. While a request is open, nobody else
 applies the proposal (Implement says so) and no second request is taken;
 its requester or an Admin can **Withdraw** it. Approving applies
 nothing on its own, with one exception: when your vote on the desktop is
-the one that approves a workflow proposal, it adds the workflow to the
-**Workflows** pane then and there (it doesn't run it). See
+the one that approves a workflow proposal, it adds the workflow to
+**Workflows** in [Agents & tools](#agents-and-tools) then and there (it doesn't run it). See
 [Apply on a host](../../operate/ops/serve-box.md#apply-on-a-host).
 **Needs your answer** lists the questions agents asked in this chat
 (decision cards, and ACP permission requests that need a person) while they
@@ -113,7 +113,7 @@ chat's status line says the agent is waiting; the asking turn waits for your
 answer. See
 [Questions from agents](agent-questions.md).
 **Proposal sets** (competing alternatives with scout scores, the quorum
-dial, and pre-flight then apply) sit at the top of the pane; see
+dial, and pre-flight then apply) sit above the pending proposals; see
 [Exploring options](proposal-sets.md).
 Settled proposals (applied, rejected, or replaced by a newer revision)
 fold into a quiet **N settled** line (open it for them and **Archive

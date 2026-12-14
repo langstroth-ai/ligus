@@ -198,7 +198,7 @@ before, and decide everything else the same way. They can't write to a rules
 
 ## Revocation
 
-To remove a peer, open the **People** pane and use one of the two
+To remove a peer, open the **People & hosts** pane and use one of the two
 controls on their row:
 
 - **Remove** — takes them off the roster only. Their past envelopes

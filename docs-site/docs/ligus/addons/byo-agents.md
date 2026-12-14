@@ -131,7 +131,7 @@ build that hasn't reported its sandbox can still be picked, with a
 warning that agy needs bubblewrap there.
 
 An agy agent placed on such a host before this check shows one quiet line
-in the Tools pane, **Can't run where it's placed.**, with the reason
+in the Agents & tools pane, **Can't run where it's placed.**, with the reason
 behind the **?** and **Move it…**. The host itself turns its turns down
 before running them, and the chat says why.
 
@@ -197,7 +197,7 @@ delivery, and bounds each run with a wall-clock timeout
 
 ## Adding it as an agent
 
-Use **Add an agent** (⌘K, `/setup agent`, the right-rail **Tools** pane, or
+Use **Add an agent** (⌘K, `/setup agent`, the inspector's **Agents & tools** pane, or
 `ligus setup agent`):
 
 - Name: `coder` (so peers `@coder` to invoke)

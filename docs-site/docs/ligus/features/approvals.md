@@ -1,6 +1,6 @@
 # Review: what waits for you
 
-The **Review** pane in the [right rail](right-rail.md) lists this chat's
+The **Review** pane in the [inspector](right-rail.md#review) lists this chat's
 proposals waiting for a decision, with their votes (see
 [Quorum voting](multi-agent.md#quorum-voting-on-proposals)). Above them it
 shows what is waiting in the whole workspace, and only when something is.

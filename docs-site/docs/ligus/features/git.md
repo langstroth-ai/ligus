@@ -36,7 +36,7 @@ main window.
 
 ## Roadmap
 
-A dedicated git pane on the right rail (per-file staging, per-hunk
+A dedicated git pane in the inspector (per-file staging, per-hunk
 selection, an inline diff viewer) is a possible future addition but is
 **not in the current build**. For anything beyond reviewing the diff,
 use your terminal or drive git through an agent.

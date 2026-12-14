@@ -147,7 +147,7 @@ same copy-paste command in a box — no terminal needed on the admin side. That
 desktop remembers which admission goes with the identity, so removing the
 identity under **People → Relay members** later removes the
 box from the workspace too and rotates the key without it. See
-[Right Rail — People](../../ligus/features/right-rail.md).
+[The inspector: People & hosts](../../ligus/features/right-rail.md#people-and-hosts).
 
 **Manual path.** Or wire it by hand. A worker joins as its own service
 member through a box admission, never with a person's invite. With the
@@ -205,7 +205,7 @@ The **desktop app** surfaces the same queue without the CLI: the **Review**
 pane lists every unanswered agent mention with its host's live status, and an
 offline or device-bound agent gets a **Run on worker** button that reassigns it
 to an online worker — the GUI equivalent of `ligus set-agent-host`. See
-[Right Rail — Review](../../ligus/features/right-rail.md).
+[The inspector: Review](../../ligus/features/right-rail.md#review).
 
 **Give the worker tools.** A worker (or `ligus agent`) can reach external boards
 like **Linear** or **GitHub** through MCP tools: point `LIGUS_MCP_CONFIG` at a TOML

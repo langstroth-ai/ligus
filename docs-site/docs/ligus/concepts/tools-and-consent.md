@@ -10,7 +10,7 @@ below, plus the human review gate on proposals.
 
 Model Context Protocol servers are the way you give agents tools
 (filesystem, search, a ticketing system, anything with an MCP server).
-Add them in the **Tools** pane of the right rail (or in
+Add them under **Tools** in the inspector's **Agents & tools** pane (or in
 `ligus.config.toml` under `[[mcp_servers]]`).
 
 Two properties make this safe by default:
@@ -27,7 +27,7 @@ Two properties make this safe by default:
   GitHub Copilot) bring their own tools and their own permissioning — see
   below.
 
-Enabled servers show their connection status in the Tools pane.
+Enabled servers show their connection status there.
 
 ## File & command authority (Claude Code and the subscription CLIs)
 

@@ -9,7 +9,7 @@ before it starts. This page shows the settings; the rules behind them are in
 
 ## Where the settings are
 
-Open the right rail's **Tools** pane. Each agent row under **Agents** shows a
+Open the inspector's **Agents & tools** pane. Each agent row under **Agents** shows a
 one-line access summary (for example "Only me · 50 turns/day"); open the row's
 menu (right-click, or its **⋯**) and choose **Access…**:
 

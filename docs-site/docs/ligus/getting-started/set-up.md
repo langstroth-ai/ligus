@@ -116,7 +116,7 @@ with the others. On the desktop each confirmation uses this computer's
 passkey dialog; the browser opens only if you pick **Use the browser
 instead**.
 
-Afterwards, the agent's **⋯** menu in the Tools pane has **Change model…**
+Afterwards, the agent's **⋯** menu in the Agents & tools pane has **Change model…**
 and **Runs on…**: the same form with only that field, listing the models
 its source offers where it runs and the hosts that can run it. On the
 command line it is `ligus agents set <agent> --model M` or

@@ -15,8 +15,8 @@ round-trip cleanly.
 > launch. The theme is stored per-device. See [Settings](../../ligus/features/settings.md).
 
 > **Managed in-app, not in this file.** Vaults, skills, and the
-> install-from-the-internet MCP catalog are managed through the right-rail
-> **Vaults**, **Skills**, and **Tools** panes and stored in the workspace
+> install-from-the-internet MCP catalog are managed under **Vaults**, **Skills**
+> and **Tools** in the inspector's **Agents & tools** pane and stored in the workspace
 > event log / `.ligus/*.json` catalogs — there are no `[[vaults]]` or
 > `[[skills]]` blocks in `ligus.config.toml`. Runtime pools and retrieval
 > tuning are likewise not read from this file today.

@@ -594,7 +594,10 @@ in only for an older agent's runtime id, never for a run spec that names a
 source and model; the chat says once when it does. It publishes a liveness beat on the relay's presence
 channel, backs off on relay errors (6 s doubling to 120 s), finishes replies a
 previous run was streaming when it stopped, and exits cleanly on SIGTERM or
-Ctrl-C. Worker turns are read-only for Claude Code unless
+Ctrl-C. While a turn runs it keeps syncing every 5 s, so a Stop pressed on
+another device, or a claim another device won, reaches the turn. On SIGTERM
+or Ctrl-C a turn in flight gets 12 s to finish, then is stopped and gets
+3 s more to wind down. Worker turns are read-only for Claude Code unless
 `LIGUS_WORKER_PERMISSION_MODE` raises them. `--health-listen` (or
 `LIGUS_WORKER_HEALTH_LISTEN`) serves `GET /v1/health` and `/v1/ready` on that
 address. See

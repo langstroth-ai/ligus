@@ -188,7 +188,11 @@ so a connection a proxy or a network change dropped silently comes back
 within that time. While the stream is open it pulls when the relay nudges
 it, plus one safety-net pull a minute (every 20 s until the stream has
 delivered a nudge), and pushes its own writes in batches: once they have
-been quiet for 300 ms, and never more than 1 s after the first.
+been quiet for 300 ms, and never more than 1 s after the first. On a relay
+that lists them in [`GET /v1/capabilities`](#capabilities) (the next
+release), the desktop and `ligus serve` also take presence from that stream
+instead of polling for it, and Ligus sends each round's writes in one
+request; on 0.6.0 they work as before.
 
 ### Client addresses behind a proxy {#client-ip}
 
@@ -634,7 +638,7 @@ serves, so it doesn't probe routes for a `404`. Like `/v1/health` it needs
 no token and says nothing about any workspace or caller:
 
 ```json
-{"apiVersion":"v1","sseTypes":["env"],"batchPush":true,"notify":"inprocess",
+{"apiVersion":"v1","sseTypes":["env","presence"],"batchPush":true,"notify":"inprocess",
  "limits":{"maxBodyBytes":4194304,"envelopePageMaxCount":1000,
            "envelopePageMaxBytes":4194304,"batchMaxEnvelopes":100}}
 ```
@@ -649,9 +653,36 @@ limit; request-level limits (`LANGSTROTH_RELAY_IP_RATE`,
 request. Either every new item is stored or none is. Fields may be added;
 clients ignore unknown ones, and a relay without the route (0.6.0 and
 earlier) answers `404`, which means no optional features. Both are additive:
-`/v1` and `hrt1` are unchanged, and Ligus 0.10 pushes one envelope per
-request as before. The relay repository's `docs/reference.md` has the
+`/v1` and `hrt1` are unchanged. The relay repository's `docs/reference.md` has the
 request and response shapes.
+
+`sseTypes` lists the event types the stream serves with `?types=`: `env` is
+the envelope nudge every stream has always carried, and `presence` adds
+`event: presence` frames when a device's presence slot changes. `notify`
+says which writes wake a stream: `inprocess` (writes through this relay
+process), `postgres` (writes through any relay sharing its database, see
+[Scaling](#scaling)) or `none`.
+
+What Ligus 0.10 does with it (it asks again each time its event stream
+connects):
+
+- **Batch push.** Where `batchPush` is listed, a round's writes (stream
+  checkpoints included) go out as `POST …/envelopes:batch`, at most
+  `batchMaxEnvelopes` and the body cap per request. Each item carries the
+  idempotency key a single push would, so a retry can't store it twice. If
+  the relay answers `404`, `400` or `413`, Ligus goes back to one push per
+  envelope.
+- **Presence over the stream.** Where `presence` is listed, the desktop and
+  `ligus serve` open the stream with `?types=env,presence` and answer their
+  presence reads (leases, hosts, typing) from the frames. They still read
+  `GET /presence` once the stream says it is connected, after a `resync`
+  frame or a frame too big to carry its slot, and once every 30 s as a
+  safety net. A
+  check that must see what the relay holds right now (the last look before
+  a desktop certifies a phone) always asks the relay. When the stream
+  closes, every read goes to the relay again.
+- A relay without the route, or one that can't be reached, gets the plain
+  stream, presence polls and one envelope per request, as before.
 
 ## Monitoring
 
@@ -668,7 +699,8 @@ Logs go to stdout/stderr.
 
 The relay is **single-replica by design**: pairing codes, live-push (SSE)
 fan-out, rate limits and the tunnel's control connections live in the
-process. Run one instance.
+process. Run one instance. (The next release changes this for Postgres;
+see below.)
 
 - **Memory, snapshot or SQLite store:** one process serving every route.
 - **Postgres:** the Helm chart's `split` topology (the default when a
@@ -677,6 +709,18 @@ process. Run one instance.
   (`LANGSTROTH_RELAY_ROUTES=tunnel`), both on the same database. The chart
   refuses more than one sync replica. Postgres gives durability and backups,
   not horizontal scaling.
+- **Next release, Postgres:** relays sharing one database wake each other's
+  event streams over Postgres `LISTEN/NOTIFY` (`LANGSTROTH_RELAY_NOTIFY`,
+  `postgres` by default with `DATABASE_URL`; behind a transaction-pooling
+  PgBouncer, point `LANGSTROTH_RELAY_NOTIFY_DATABASE_URL` at a direct
+  connection). The chart's `sync.replicas` can then go above 1: the
+  relay-sync pods roll, and one relay-pairing pod serves `/v1/pair`,
+  `/v1/mailboxes` and `/v1/link-codes`, whose state still lives in one
+  process; an Ingress or HTTPRoute sends those paths to it. Rate limits and
+  stream caps stay per pod, so N replicas admit up to N times each rate.
+  `GET /v1/capabilities` says `"notify":"postgres"` once a replica's
+  listener has proven itself. The SQLite and memory stores stay at one
+  replica. The relay repository's chart README (Scaling) has the details.
 
 ## Backups
 
