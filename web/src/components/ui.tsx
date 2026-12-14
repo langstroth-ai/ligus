@@ -164,6 +164,22 @@ export function isModalOpen(): boolean {
   return modalStack.length > 0;
 }
 
+/// A dialog's panel never runs past the window: one that sets no height of
+/// its own is capped at the window's height (less the overlay's padding) and
+/// scrolls inside, so its buttons stay reachable in a small window. Panels
+/// that manage their height (a sheet pins its header and actions and scrolls
+/// its body) are left as they are.
+export function fitPanel(panelClassName: string, panelStyle?: CSSProperties): string {
+  const sized = /(^|\s)(max-h-|h-full|h-screen|h-\[)/.test(panelClassName) || panelStyle?.maxHeight != null || panelStyle?.height != null;
+  if (sized) return panelClassName;
+  const scrolls = /(^|\s)overflow-/.test(panelClassName) ? "" : PANEL_SCROLLS;
+  return [panelClassName, PANEL_CAP, scrolls].filter(Boolean).join(" ");
+}
+
+// Whole class names, so Tailwind finds them in the source.
+const PANEL_CAP = "max-h-[calc(100dvh-2rem)]";
+const PANEL_SCROLLS = "overflow-y-auto overscroll-contain";
+
 /// Modal shell: overlay + panel with the focus management every dialog needs.
 /// - Tab / Shift-Tab cycle inside the panel (focus can't escape behind the overlay)
 /// - Escape closes, document-wide — no element inside needs focus
@@ -256,7 +272,7 @@ export function Modal({
         aria-modal="true"
         aria-labelledby={labelledBy}
         tabIndex={-1}
-        className={panelClassName}
+        className={fitPanel(panelClassName, panelStyle)}
         style={{ outline: "none", ...panelStyle }}
         onClick={(e) => e.stopPropagation()}
       >

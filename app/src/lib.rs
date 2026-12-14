@@ -80,6 +80,7 @@ mod dispatch_outcome;
 mod local_tables_ui;
 mod plain_text;
 mod sync_loop_policy;
+mod window_fit;
 /// In-app live test support (see `tests/app_live.rs`); not in release builds.
 #[cfg(feature = "e2e")]
 #[doc(hidden)]
@@ -18010,6 +18011,9 @@ pub fn run() {
             // Structured logging first, so everything below is captured.
             init_logging(app);
             clock.phase("logging");
+            // A window taller than a small screen hides its bottom (a sheet's
+            // buttons) where nothing can scroll to it: fit it to the screen.
+            window_fit::fit_main_window(app.handle());
             // Before anything spawns a subprocess: repair the minimal PATH that
             // Finder/Dock/DMG launches inherit, so `claude`/`aider`/`pi`/`git`
             // installed in the user's shell PATH are actually found.
