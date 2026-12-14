@@ -112,7 +112,11 @@ switch (off macOS), it normally takes a passkey; with security off, and
 nobody else in any workspace on this computer, the same **Confirm** sheet
 confirms it instead. That matters on **Windows**, and on Linux without
 `bwrap` or Landlock: there is no agent sandbox there, so CLI agents
-(Claude Code, Codex and the like) run only once the switch is on.
+(Claude Code, Codex and the like) run only once the switch is on. A click
+turns it off only until Ligus quits and only for workspaces with security
+off: once you turn security on, or anyone else joins a workspace on this
+computer, your agents are sandboxed again until you turn the switch off
+with your passkey.
 
 ## Turning security on {#turn-on}
 
@@ -128,6 +132,11 @@ confirms it instead. That matters on **Windows**, and on Linux without
   (24 words, written to `PATH`) as your first credential. For an older
   workspace, then run `ligus workspace rules upgrade --recovery-words-file
   PATH`.
+- **If a confirmation was cancelled** after the passkey was made (the
+  second passkey prompt, which names the workspace rules with your passkey),
+  invites are refused until it is done: **Settings → Passkeys & keys**,
+  **Finish**, the **Upgrade** on the setup checklist's Workspace row, or
+  `ligus workspace rules upgrade` does it.
 
 Turning security on is one way: it can't be turned off again for that
 workspace, even if you remove the passkey later. Changes you confirmed

@@ -144,6 +144,21 @@ fn with_security_off_the_rules_row_offers_turning_it_on() {
     assert!(r.action.as_ref().is_some_and(|a| a.id == "passkey"), "{r:?}");
 }
 
+/// Turned on, but the passkey never named the rules local mode raised
+/// them to: the row still offers the upgrade, which does that.
+#[test]
+fn rules_raised_with_security_off_offer_the_upgrade_once_it_is_on() {
+    let mut facts = load_facts("settled-team");
+    facts.rules = 6;
+    facts.rules_supported = 6;
+    facts.role = "Owner".into();
+    facts.rules_local = true;
+    let r = checklist(&facts).row(RowId::Workspace).cloned().unwrap();
+    assert!(r.detail.contains("Upgrade available") && r.action.as_ref().is_some_and(|a| a.id == "upgradeRules"), "{r:?}");
+    facts.rules_local = false;
+    assert_eq!(checklist(&facts).row(RowId::Workspace).unwrap().detail, "Team · rules 6");
+}
+
 /// The Workspace home row shows only while this device differs from the
 /// published home, and says how in plain words.
 #[test]

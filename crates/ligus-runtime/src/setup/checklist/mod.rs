@@ -97,6 +97,10 @@ pub struct Facts {
     /// only you, on this device, with no passkey yet.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub local_mode: bool,
+    /// The rules in force were raised while security was off, and no
+    /// passkey has named them since (`rules_local`): the upgrade does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rules_local: bool,
 }
 
 /// This device's agent sandbox, when a stronger tier is one fix away.
@@ -594,7 +598,7 @@ pub fn checklist(facts: &Facts) -> Checklist {
 
     // The workspace and its rules.
     let ws = if facts.workspace.trim().is_empty() { "This workspace".to_string() } else { facts.workspace.trim().to_string() };
-    let upgrade = facts.role == "Owner" && facts.rules_supported > facts.rules && facts.rules > 0;
+    let upgrade = facts.role == "Owner" && (facts.rules_supported > facts.rules || facts.rules_local) && facts.rules > 0;
     rows.push(if upgrade && facts.local_mode {
         // Security off: moving the rules takes a passkey, and turning
         // security on does that move as its last step.
