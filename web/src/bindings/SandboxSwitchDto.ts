@@ -24,7 +24,8 @@ sharedWorkspaces: boolean,
 setAt: string, 
 /**
  * How it was confirmed (`touch-id`, `passkey`, `recovery-key`, or
- * `click` while security was off).
+ * `click` while security was off: never kept or set for shared
+ * workspaces, and shown as off once a click no longer confirms it).
  */
 via: string, 
 /**
