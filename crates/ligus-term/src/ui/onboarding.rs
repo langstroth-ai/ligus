@@ -456,6 +456,9 @@ fn code_frame<'a>(lines: &mut Vec<Line<'a>>, code: &MatchCodeView, t: &Theme) {
 
 /// How long a code has left, as `4:59` (quiet: no colour change).
 fn countdown(expires_at: Millis, now: Millis) -> String {
+    if let Some(next) = crate::app::wake::countdown_changes(now, expires_at, 1000) {
+        crate::app::wake::at(next);
+    }
     let secs = (expires_at - now).max(0) / 1000;
     format!("{}:{:02}", secs / 60, secs % 60)
 }

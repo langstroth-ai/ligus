@@ -1851,20 +1851,58 @@ pub(crate) fn run_here_message(s: &State) -> Option<&Message> {
 fn route_refresh(s: &mut State) -> Vec<Effect> {
     const EVERY: Millis = 15_000;
     let (Some(w), Some(c)) = (s.active.clone(), s.open_chat.clone()) else { return vec![] };
-    let waiting = s
-        .transcript
+    if !turn_waiting(s) || s.now < s.route_refresh_at {
+        return vec![];
+    }
+    s.route_refresh_at = s.now + EVERY;
+    vec![Effect::LoadTranscript(w, c)]
+}
+
+/// A message in the open chat waits for its turn: [`route_refresh`] looks
+/// again while it does.
+fn turn_waiting(s: &State) -> bool {
+    s.transcript
         .iter()
         .any(|m| m.note.as_ref().is_some_and(|n| matches!(n.kind, NoteKind::Waiting | NoteKind::HostGone | NoteKind::CantRun)))
         || s.transcript
             .iter()
             .rev()
             .find(|m| !matches!(m.author, Author::System))
-            .is_some_and(|m| matches!(m.author, Author::Member { .. }));
-    if !waiting || s.now < s.route_refresh_at {
-        return vec![];
+            .is_some_and(|m| matches!(m.author, Author::Member { .. }))
+}
+
+/// When the reducer next has something to do on a [`Msg::Tick`], `None`
+/// when nothing waits on the clock: a toast running out (a tick each
+/// [`FRAME`](crate::app::wake::FRAME)), a waiting turn's next look, a
+/// link code expiring. What drawing waits for (spinners, ages, countdowns)
+/// is noted while drawing ([`crate::app::wake`]).
+pub fn next_wake(s: &State) -> Option<Millis> {
+    let mut next: Option<Millis> = None;
+    let mut at = |t: Millis| next = Some(next.map_or(t, |n| n.min(t)));
+    if !s.toasts.is_empty() {
+        at(crate::app::wake::next_frame(s.now));
     }
-    s.route_refresh_at = s.now + EVERY;
-    vec![Effect::LoadTranscript(w, c)]
+    if s.active.is_some() && s.open_chat.is_some() && turn_waiting(s) {
+        at(s.route_refresh_at);
+    }
+    let form = match (&s.overlay, &s.phase) {
+        (Some(Overlay::AddWorkspace(f)), _) => Some(f),
+        (_, Phase::Onboarding(f)) => Some(f),
+        _ => None,
+    };
+    if let Some(LiveStage::Code { code, .. }) = form.filter(|f| f.mode == FormMode::Link).and_then(|f| f.live.as_ref()).map(|l| &l.stage) {
+        // `live_tick` ends it once the clock is past it.
+        at(code.expires_at + 1);
+    }
+    next
+}
+
+/// A message the reducer ignores whatever the state: a mouse move, drag or
+/// release ([`mouse`] acts only on the wheel and a left click). The loop
+/// doesn't redraw for these.
+pub fn inert(msg: &Msg) -> bool {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    matches!(msg, Msg::Mouse(m) if !matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::Down(MouseButton::Left)))
 }
 
 fn live_tick(s: &mut State) -> Vec<Effect> {

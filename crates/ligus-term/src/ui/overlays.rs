@@ -376,6 +376,9 @@ fn link_code(
                     lines.push(Line::styled(format!("with the relay {r}."), t.text()));
                 }
                 let left = ((v.expires_at - s.now) / 60_000).max(0) + 1;
+                if let Some(next) = crate::app::wake::countdown_changes(s.now, v.expires_at, 60_000) {
+                    crate::app::wake::at(next);
+                }
                 lines.push(Line::styled(
                     format!("It works once, for about {left} more minute{}.", if left == 1 { "" } else { "s" }),
                     t.dim(),

@@ -1362,6 +1362,7 @@ pub enum WorkflowItem<'a> {
 /// "now", "5m", "3h", "2d": how long ago `at` was, for a column of ages.
 /// In a sentence use [`ago_phrase`] ("just now", "5m ago").
 pub fn ago(now: Millis, at: Millis) -> String {
+    crate::app::wake::at(crate::app::wake::ago_changes(now, at));
     let s = ((now - at) / 1000).max(0);
     match s {
         0..=59 => "now".into(),

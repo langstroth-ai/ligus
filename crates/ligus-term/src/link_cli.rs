@@ -352,6 +352,9 @@ pub fn status_line(v: &LinkStatusView, now_ms: i64, utc_offset: i32) -> String {
 
 /// "Linking waiting for your desktop's code (started HH:MM; expires HH:MM)".
 pub fn pending_line(p: &LinkPending, now_ms: i64, utc_offset: i32) -> String {
+    if now_ms < p.approve_by_ms {
+        crate::app::wake::at(p.approve_by_ms);
+    }
     let mut s = p.line(now_ms, |ms| hh_mm(ms, utc_offset));
     if p.count > 1 {
         s.push_str(&format!(" · {} requests waiting", p.count));
