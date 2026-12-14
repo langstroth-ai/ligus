@@ -2121,10 +2121,11 @@ impl EventStore {
     /// kinds and the chats whose own logs they're on (the
     /// `workspace://changed` payload). Only a `flowRecorded` row's body is
     /// decoded (for its record type); every other row is read from its
-    /// columns.
+    /// columns. The rows are collected into sets, so they're read in no
+    /// particular order; `after` is only an arrival cursor.
     pub fn changes_after_row(&self, after: i64) -> Result<crate::chat_service::ScopedChange> {
         let mut stmt = self.conn.prepare(
-            "SELECT session_id, kind, scope, CASE WHEN kind = 'flowRecorded' THEN envelope_json END FROM events WHERE row_id > ?1 ORDER BY row_id",
+            "SELECT session_id, kind, scope, CASE WHEN kind = 'flowRecorded' THEN envelope_json END FROM events WHERE row_id > ?1",
         )?;
         let rows = stmt.query_map([after], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?))
