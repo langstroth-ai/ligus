@@ -40,6 +40,8 @@ describe("first-run screen", () => {
   it("Start needs a name, and never leaves recovery words unconfirmed", () => {
     expect(canStart("Ana", "none")).toBe(true);
     expect(canStart("Ana", "passkey")).toBe(true);
+    // Skipped: Ligus runs locally without a passkey.
+    expect(canStart("Ana", "skipped")).toBe(true);
     expect(canStart("Ana", "done")).toBe(true);
     expect(canStart("Ana", "words")).toBe(false);
     expect(canStart("  ", "done")).toBe(false);
