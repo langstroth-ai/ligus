@@ -46,6 +46,7 @@ pub async fn run_effect(b: Arc<dyn Backend>, fx: Effect) -> Msg {
         LoadNotifications => Msg::Notifications(b.notifications().await),
         LoadSettings => Msg::Settings(b.settings().await),
         CreateWorkspace { your_name, name } => Msg::Created(b.create_workspace(&your_name, &name).await),
+        CreateLocalWorkspace { your_name, name } => Msg::Created(b.create_local_workspace(&your_name, &name).await),
         JoinWorkspace { your_name, invite } => Msg::Joined(b.join_workspace(&your_name, &invite).await),
         ConfirmRecovery(w) => done("", b.confirm_recovery_saved(&w).await),
         CreateChat(w, t) => Msg::ChatCreated(w.clone(), b.create_chat(&w, &t).await),

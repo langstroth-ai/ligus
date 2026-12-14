@@ -24,11 +24,11 @@ expression: screen
 ┃                              ┃│                 Allow once let┃                                                                      ┃                       ││                                      │
 ┃                              ┃│                 │ cargo test -┃  Workspace name e.g. Northwind API                                   ┃                       ││                                      │
 ┃                              ┃│                 in /srv/northw┃  No server needed: it lives on this device until you invite someone. ┃                       ││                                      │
-┃                              ┃│                 coder describe┃                                                                      ┃                       ││                                      │
+┃                              ┃│                 coder describe┃  Security       Passkey and recovery key                             ┃                       ││                                      │
 ┃                              ┃│                 Next, after th┃                                                                      ┃                       ││                                      │
 ┃                              ┃│               ◆ proposal “Sign┃                                                                      ┃                       ││                                      │
-┃                              ┃│                               ┃tab next · ←→ choose · enter continue · esc close                     ┃                       ││                                      │
 ┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
+┃                              ┃│                               ┃tab next · ←→ choose · enter continue · esc close                     ┃                       ││                                      │
 ┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
 ┃                              ┃│                               ┃                                                                      ┃                       ││                                      │
 ┃                              ┃│                               ┃                                                                      ┃                       ││                                      │

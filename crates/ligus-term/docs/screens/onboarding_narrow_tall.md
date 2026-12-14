@@ -30,11 +30,11 @@ Rendered by `tests/screens.rs` (80×40, the in-memory demo backend).
     ┃                                                                      ┃
     ┃  Workspace name e.g. Northwind API                                   ┃
     ┃  No server needed: it lives on this device until you invite someone. ┃
+    ┃  Security       Passkey and recovery key                             ┃
     ┃                                                                      ┃
     ┃                                                                      ┃
     ┃                                                                      ┃
     ┃tab next · ←→ choose · enter continue · esc back                      ┃
-    ┃                                                                      ┃
     ┃                                                                      ┃
     ┃                                                                      ┃
     ┃                                                                      ┃

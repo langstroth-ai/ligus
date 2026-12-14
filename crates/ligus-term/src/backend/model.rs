@@ -78,6 +78,32 @@ pub struct WorkspaceSummary {
     pub your_role: Role,
     /// Whether you may issue invites, and why not.
     pub can_invite: Allowed,
+    /// Security is off (local only): one person on this computer, no
+    /// passkey yet. Inviting someone, adding a computer, a phone or a box
+    /// waits until it is on.
+    pub security_off: bool,
+}
+
+/// The create form's way to found a workspace without a passkey: the
+/// desktop's words.
+pub const SKIP_PASSKEY: &str = "Skip — use Ligus locally without a passkey";
+
+/// What a workspace founded that way shows.
+pub const SECURITY_OFF_LABEL: &str = "Off (local only)";
+
+/// A skip asked for where no person can confirm it at this terminal (a
+/// pipe on stdin, a script, an agent's turn).
+pub const SKIP_NEEDS_A_PERSON: &str =
+    "skipping the passkey needs you at this terminal (not a pipe, a script or an agent's turn): nothing was created";
+
+/// What a sharing step says while security is off. `action` is the
+/// desktop's: "Inviting someone", "Adding a computer", "Adding a phone",
+/// "Admitting a box".
+pub fn turn_on_security_first(action: &str) -> String {
+    format!(
+        "Turn on security first: {} needs a passkey and a recovery key (the desktop's Settings → Passkeys & keys → Turn on, or ligus recovery-key create)",
+        action.to_lowercase()
+    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1613,6 +1639,7 @@ mod secret_debug_tests {
                 sync: SyncMode::Local,
                 your_role: Role::Owner,
                 can_invite: Allowed::Yes,
+                security_off: false,
             },
             recovery_words: vec!["abandonword".into(); 24],
             invite: Some("invite-code".into()),

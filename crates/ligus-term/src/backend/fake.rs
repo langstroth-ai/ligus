@@ -32,6 +32,9 @@ pub struct FakeConfig {
     pub browser_delay: Duration,
     pub device_name: String,
     pub data_dir: String,
+    /// A person is at this terminal (a skip of the passkey can be taken).
+    /// Off: a pipe, a script or an agent's turn.
+    pub person_at_terminal: bool,
 }
 
 impl Default for FakeConfig {
@@ -41,6 +44,7 @@ impl Default for FakeConfig {
             browser_delay: Duration::from_millis(1200),
             device_name: "lt on this terminal".into(),
             data_dir: "(in memory)".into(),
+            person_at_terminal: true,
         }
     }
 }
@@ -454,6 +458,73 @@ impl FakeBackend {
     }
 
     /// Ask for a passkey and wait for the person's answer.
+    /// Found a workspace: with a passkey (a presence prompt), or with
+    /// security off (local only) when `local`, which only a person at
+    /// this terminal can choose.
+    async fn found(&self, your_name: &str, name: &str, local: bool) -> Result<Created> {
+        if let Some(p) = self.lock().linked.clone() {
+            return err(linked_refusal(&p));
+        }
+        let name = name.trim();
+        if name.is_empty() {
+            return err("give the workspace a name");
+        }
+        if your_name.trim().is_empty() {
+            return err("tell us your name first");
+        }
+        if local {
+            if !self.cfg.person_at_terminal {
+                return err(SKIP_NEEDS_A_PERSON);
+            }
+        } else {
+            self.presence("passkeyRegistered", format!("Create a Ligus passkey for “{name}”"), PresenceOp::Create).await?;
+        }
+        let mut w = self.lock();
+        w.your_name = Some(your_name.trim().into());
+        w.settings.your_name = your_name.trim().into();
+        let id = WorkspaceId::new(w.next("ws-"));
+        let summary = WorkspaceSummary {
+            id: id.clone(),
+            name: name.into(),
+            mentioned: false,
+            sync: SyncMode::Local,
+            your_role: Role::Owner,
+            can_invite: if local { Allowed::No("turn on security first".into()) } else { Allowed::Yes },
+            security_off: local,
+        };
+        let you = w.you.clone();
+        let at = w.tick();
+        let chat_id = ChatId::new(w.next("c-"));
+        let ws = Ws {
+            summary: Some(summary.clone()),
+            members: vec![MemberRec { id: you, name: your_name.trim().into(), role: Role::Owner, founder: true, service: false }],
+            runtimes: vec![runtime("claude-code", RuntimeKind::ClaudeCode, None, true, true)],
+            agents: vec![agent("a-ligus", "ligus", "claude-code", None, Some("answers untagged messages"))],
+            hosts: vec![Host {
+                id: HostId::new("h-this"),
+                label: "This device".into(),
+                kind: HostKind::Device,
+                online: true,
+                last_seen: Some(at),
+                this_device: true,
+                busy: false,
+                agents: vec![],
+                repos: vec![],
+            }],
+            chats: vec![chat(chat_id.as_str(), "Welcome", None, at, false, false)],
+            ..Ws::default()
+        };
+        w.order.push(id.clone());
+        w.ws.insert(id.clone(), ws);
+        drop(w);
+        self.emit(Event::WorkspacesChanged);
+        Ok(Created {
+            workspace: summary,
+            recovery_words: if local { vec![] } else { demo_words(id.as_str()) },
+            invite: (!local).then(|| format!("fake-invite:{}", name.replace(' ', "-"))),
+        })
+    }
+
     async fn presence(&self, kind: &str, summary: String, op: PresenceOp) -> Result<()> {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let id = {
@@ -515,6 +586,11 @@ impl FakeBackend {
         self.lock().presence.remove(&id);
         self.emit(Event::PresenceDone { id, ok: outcome.is_ok(), error: outcome.as_ref().err().map(|e| e.0.clone()) });
         outcome
+    }
+
+    /// Security is off (local only) in `ws`: sharing steps are refused.
+    fn security_off(w: &mut World, ws: &WorkspaceId) -> bool {
+        w.ws(ws).ok().and_then(|x| x.summary.as_ref()).is_some_and(|x| x.security_off)
     }
 
     fn your_role(&self, w: &mut World, ws: &WorkspaceId) -> Result<Role> {
@@ -993,6 +1069,7 @@ fn seed_northwind(w: &mut World) {
             sync: SyncMode::Peer,
             your_role: Role::Owner,
             can_invite: Allowed::Yes,
+            security_off: false,
         }),
         ..Ws::default()
     };
@@ -1489,6 +1566,7 @@ fn seed_docs(w: &mut World) {
             sync: SyncMode::Relay("https://relay.example.org".into()),
             your_role: Role::Viewer,
             can_invite: Allowed::No("only an Admin or Owner issues invites".into()),
+            security_off: false,
         }),
         ..Ws::default()
     };
@@ -1551,60 +1629,11 @@ impl Backend for FakeBackend {
     }
 
     async fn create_workspace(&self, your_name: &str, name: &str) -> Result<Created> {
-        if let Some(p) = self.lock().linked.clone() {
-            return err(linked_refusal(&p));
-        }
-        let name = name.trim();
-        if name.is_empty() {
-            return err("give the workspace a name");
-        }
-        if your_name.trim().is_empty() {
-            return err("tell us your name first");
-        }
-        self.presence("passkeyRegistered", format!("Create a Ligus passkey for “{name}”"), PresenceOp::Create).await?;
-        let mut w = self.lock();
-        w.your_name = Some(your_name.trim().into());
-        w.settings.your_name = your_name.trim().into();
-        let id = WorkspaceId::new(w.next("ws-"));
-        let summary = WorkspaceSummary {
-            id: id.clone(),
-            name: name.into(),
-            mentioned: false,
-            sync: SyncMode::Local,
-            your_role: Role::Owner,
-            can_invite: Allowed::Yes,
-        };
-        let you = w.you.clone();
-        let at = w.tick();
-        let chat_id = ChatId::new(w.next("c-"));
-        let ws = Ws {
-            summary: Some(summary.clone()),
-            members: vec![MemberRec { id: you, name: your_name.trim().into(), role: Role::Owner, founder: true, service: false }],
-            runtimes: vec![runtime("claude-code", RuntimeKind::ClaudeCode, None, true, true)],
-            agents: vec![agent("a-ligus", "ligus", "claude-code", None, Some("answers untagged messages"))],
-            hosts: vec![Host {
-                id: HostId::new("h-this"),
-                label: "This device".into(),
-                kind: HostKind::Device,
-                online: true,
-                last_seen: Some(at),
-                this_device: true,
-                busy: false,
-                agents: vec![],
-                repos: vec![],
-            }],
-            chats: vec![chat(chat_id.as_str(), "Welcome", None, at, false, false)],
-            ..Ws::default()
-        };
-        w.order.push(id.clone());
-        w.ws.insert(id.clone(), ws);
-        drop(w);
-        self.emit(Event::WorkspacesChanged);
-        Ok(Created {
-            workspace: summary,
-            recovery_words: demo_words(id.as_str()),
-            invite: Some(format!("fake-invite:{}", name.replace(' ', "-"))),
-        })
+        self.found(your_name, name, false).await
+    }
+
+    async fn create_local_workspace(&self, your_name: &str, name: &str) -> Result<Created> {
+        self.found(your_name, name, true).await
     }
 
     async fn join_workspace(&self, your_name: &str, invite: &str) -> Result<WorkspaceSummary> {
@@ -1633,6 +1662,7 @@ impl Backend for FakeBackend {
             sync: SyncMode::Peer,
             your_role: Role::Contributor,
             can_invite: Allowed::No("only an Admin or Owner issues invites".into()),
+            security_off: false,
         };
         let you = w.you.clone();
         let at = w.tick();
@@ -1807,6 +1837,9 @@ impl Backend for FakeBackend {
         let now = {
             let mut w = self.lock();
             w.ws(workspace)?;
+            if Self::security_off(&mut w, workspace) {
+                return err(ligus_runtime::chat_service::SECURITY_OFF);
+            }
             w.clock
         };
         Ok(LinkCodeView { code: DEMO_SHORT_CODE.into(), relay: None, expires_at: now + 10 * MIN, state: LinkCodeState::Live, notice: None })
@@ -1880,6 +1913,9 @@ impl Backend for FakeBackend {
         let mine = self.your_role(&mut w, workspace)?;
         if mine < Role::Admin {
             return err("only an Admin or Owner issues invites");
+        }
+        if Self::security_off(&mut w, workspace) {
+            return err(ligus_runtime::chat_service::SECURITY_OFF);
         }
         if role > mine {
             return err("no one grants a role above their own");
@@ -2570,6 +2606,9 @@ impl Backend for FakeBackend {
             let mut w = self.lock();
             if self.your_role(&mut w, workspace)? < Role::Admin {
                 return err("only an Admin or Owner admits a box");
+            }
+            if Self::security_off(&mut w, workspace) {
+                return err(ligus_runtime::chat_service::SECURITY_OFF);
             }
         }
         let request = join_request.map(str::trim).filter(|r| !r.is_empty());

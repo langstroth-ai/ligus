@@ -98,6 +98,7 @@ pub trait Backend: Send + Sync {
     fn events(&self) -> BoxStream<'static, Event>;
     async fn startup(&self) -> Result<StartupState>;
     async fn create_workspace(&self, your_name: &str, name: &str) -> Result<Created>;
+    async fn create_local_workspace(&self, your_name: &str, name: &str) -> Result<Created>;
     async fn inspect_invite(&self, invite: &str) -> Result<InviteCheck>;
     async fn join_workspace(&self, your_name: &str, invite: &str) -> Result<WorkspaceSummary>;
     async fn connect_deployment(&self, your_name: &str, spec: DeploymentSpec) -> Result<Created>;
@@ -301,6 +302,7 @@ Paths are inside the crate named in each row.
 | `events` | none: `RealBackend` owns a `tokio::sync::broadcast` | `ChatService` has no callbacks. Sources are listed below |
 | `startup` | `IdentityStore::load`; `lt`'s workspace list in the data dir | The desktop keeps its workspace list in app settings; there is no crate API |
 | `create_workspace` | `IdentityStore::bootstrap`; `ChatService::ensure_workspace_config(ws)`; founder passkey via `register_passkey(ws, cred, &prompt)` with a browser `create` ceremony; `RecoveryKey::generate()` → `.words()`, registered with `register_passkey(ws, key.credential(account, "Recovery key"), …)` | Room and key are random tokens, as the desktop's `create_workspace` makes them. No server needed |
+| `create_local_workspace` | as `create_workspace` without the passkey and the recovery key: the workspace is in local mode (`ChatService::local_mode`) | Security off (local only). Refused unless a person is at this terminal (`term_presence::local_confirm_possible`: stdin a terminal, no `LIGUS_AGENT_TURN`) |
 | `inspect_invite` | `workspace_invite::decode_workspace_invite`; `WorkspaceConn::signed_by` (the founder's device signature, `invite_sig`) against the devices `directory_trust::co_members` says are revoked; `dm::check_founder` against `dm::known_fingerprints` | The desktop's `inspect_invite` / `invite_trust`. A DM invite is refused |
 | `join_workspace` | refused for a workspace this device already holds (an invite never rewrites its relay, key or founder pin); the same check (a `Mismatch` is refused, as the desktop's drop-box accept does), then `store().set_join_invite(ws, inv)`, the founder pin, `SyncEngine::catch_up`, `ensure_self_member` | |
 | `connect_deployment` | `workspace_invite::usable_relay_url`; a `SyncEngine::catch_up` to check the relay holds no config log for the room; then as `create_workspace`, with the deployment's relay, room and key (and relay token, kept with the connection secrets) | A box never founds a workspace (`admit::prepare_box` in the CLI), so the first person does |

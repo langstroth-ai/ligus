@@ -16,11 +16,11 @@ Rendered by `tests/screens.rs` (110×32, the in-memory demo backend).
 ┃                  ┃                                                                      ┃2 · p to review   │
 ┃                  ┃  Workspace name e.g. Northwind API                                   ┃                  │
 ┃                  ┃  No server needed: it lives on this device until you invite someone. ┃                  │
-┃                  ┃                                                                      ┃ provider uses.   │
+┃                  ┃  Security       Passkey and recovery key                             ┃ provider uses.   │
 ┃                  ┃                                                                      ┃                  │
 ┃                  ┃                                                                      ┃tures?”           │
-┃                  ┃tab next · ←→ choose · enter continue · esc close                     ┃the chat first)   │
-┃                  ┃                                                                      ┃                  │
+┃                  ┃                                                                      ┃the chat first)   │
+┃                  ┃tab next · ←→ choose · enter continue · esc close                     ┃                  │
 ┃                  ┃                                                                      ┃                  │
 ┃                  ┃                                                                      ┃                  │
 ┃                  ┃                                                                      ┃                  │
