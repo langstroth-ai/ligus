@@ -11,6 +11,12 @@ ligustica). Versions follow [semver](https://semver.org); releases are on
 - **`lt` lives in the ligus repository** (`crates/ligus-term`) and builds
   against the Ligus crates next to it, so it has the Ligus version and is
   always on the current crates, with no pin to move.
+- **A still screen costs nothing.** `lt` used to redraw four times a
+  second whatever was on screen. It now draws when something happens, and
+  between times only when the clock changes what you see: a spinner while
+  a reply streams, a toast running out, an age or countdown turning over.
+  Message bodies are wrapped once per text and width instead of on every
+  frame. The screen looks and behaves the same.
 
 ### Added
 

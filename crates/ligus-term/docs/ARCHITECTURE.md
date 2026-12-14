@@ -46,9 +46,19 @@ both and checks).
   `Effect`s (backend calls) to make. It never awaits or draws, so it is
   unit-tested with plain values (`tests/reducer.rs`).
 - **`app::runtime`**: the loop. Terminal input, the backend's event stream
-  and a 250 ms tick all become `Msg`s. Each `Effect` runs as its own task,
+  and a clock tick all become `Msg`s. Each `Effect` runs as its own task,
   because some wait on a person (a passkey prompt) and must not block
-  others. The screen is redrawn once per batch of messages.
+  others. The screen is redrawn once per batch of messages (mouse moves,
+  which change nothing, don't count). The tick isn't periodic: after each
+  draw the loop sleeps until the clock would change something on screen,
+  which drawing notes in `app::wake` (a spinner's next 250 ms frame while
+  something streams, an age turning from "now" to "1m", a countdown's next
+  second), or until the reducer has something to do (`update::next_wake`:
+  a toast running out, a waiting turn's next look). A still screen draws
+  nothing until a message arrives.
+- **Message bodies** are wrapped once per text and width: `ui::chat` keeps
+  each drawn body's lines keyed by the message, a hash of its text and the
+  width, so a frame rewraps only what changed (the streaming reply).
 - **`ui`**: drawing only. Each view is a function from `&State` to a frame
   (`chat`, `proposals`, `views` for agents/hosts/people/notifications/settings,
   `onboarding`, `overlays`). Snapshot-tested with ratatui's `TestBackend`
