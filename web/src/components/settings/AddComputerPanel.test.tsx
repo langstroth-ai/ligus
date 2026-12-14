@@ -14,7 +14,7 @@ vi.mock("@/lib/ipc", () => ({
   securityStatus: vi.fn(async () => ({ passkeys: [] })),
   passkeyRegister: vi.fn(async () => {}),
   recoveryKeyCreate: vi.fn(async () => "orbit maple harbor velvet"),
-  setCommandFailureHook: vi.fn(),
+  onPresenceDone: vi.fn(async () => () => {}),
 }));
 vi.mock("@/components/Toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },

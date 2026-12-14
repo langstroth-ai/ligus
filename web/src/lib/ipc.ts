@@ -2,7 +2,7 @@
 // `#[tauri::command]` (or emitted event) in `app`, typed with the ts-rs
 // bindings generated from `ligus-proto`. This is the single seam the frontend
 // uses to reach the Rust backend.
-import { invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { shownWorkspace } from "@/lib/shownWorkspace";
 import type { AppInfo } from "@/bindings/AppInfo";
@@ -50,29 +50,6 @@ export type { WorkspaceMemberDto } from "@/bindings/WorkspaceMemberDto";
 export type { VaultSourceDto } from "@/bindings/VaultSourceDto";
 export type { RuntimeSummaryDto } from "@/bindings/RuntimeSummaryDto";
 export type { ContextTelemetryDto } from "@/bindings/ContextTelemetryDto";
-
-/// Called when a command fails. It returns a promise that says whether to
-/// run the command once more (true), or null to let the failure through. Set
-/// while the passkey setup runs (lib/passkeySetup.ts): a command whose
-/// passkey confirmation was stopped so the person could set a passkey up
-/// waits for that setup, then runs again.
-type CommandFailureHook = (error: unknown) => Promise<boolean> | null;
-let commandFailureHook: CommandFailureHook | null = null;
-
-export function setCommandFailureHook(hook: CommandFailureHook | null) {
-  commandFailureHook = hook;
-}
-
-/// Every command goes through here (and lib/flow.ts uses it too).
-export async function invoke<T>(cmd: string, ...args: [Record<string, unknown>?]): Promise<T> {
-  try {
-    return await tauriInvoke<T>(cmd, ...args);
-  } catch (e) {
-    const held = commandFailureHook?.(e);
-    if (held && (await held)) return tauriInvoke<T>(cmd, ...args);
-    throw e;
-  }
-}
 
 export const getAppInfo = () => invoke<AppInfo>("get_app_info");
 

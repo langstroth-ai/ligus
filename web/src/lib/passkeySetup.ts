@@ -4,15 +4,17 @@
 // action asks for it (adding or changing an agent, adding a device). Instead
 // of a dead end, the app says what a passkey is and runs the same setup as
 // the first run and Settings → Passkeys & keys: a passkey, then a recovery
-// key. When the setup was started from a passkey request, the command that
-// asked is stopped and waits; once the setup is done it runs again.
+// key. When the setup was started from a passkey request, the action that
+// asked is stopped (it fails as a cancelled confirmation does); once the
+// setup is done, the sheet asks the person to do it again. It is never run
+// again for them: an action may have done part of its work before it asked.
 //
-// This only changes what the person sees and when a command is tried again.
+// This only changes what the person sees.
 // What needs a passkey, and what a passkey allows, is up to the workspace's
 // rules, unchanged.
 
 import { useSyncExternalStore } from "react";
-import { passkeyRegister, recoveryKeyCreate, securityStatus, setCommandFailureHook } from "@/lib/ipc";
+import { onPresenceDone, passkeyRegister, recoveryKeyCreate, securityStatus } from "@/lib/ipc";
 
 /// The one explanation, wherever a passkey is missing.
 export const PASSKEY_NEEDED =
@@ -27,7 +29,9 @@ export type PasskeySetupState =
   | { step: "closed" }
   | { step: "working"; doing: "passkey" | "recovery" }
   | { step: "words"; words: string }
-  | { step: "failed"; error: string };
+  | { step: "failed"; error: string }
+  /// Set up after a stopped request: do `again` (its summary) once more.
+  | { step: "done"; again: string };
 
 const CLOSED: PasskeySetupState = { step: "closed" };
 let state: PasskeySetupState = CLOSED;
@@ -52,30 +56,32 @@ export function usePasskeySetup(): PasskeySetupState {
   );
 }
 
-/// How long to wait for the stopped command to fail before setting up anyway.
+/// How long to wait for the stopped request to end before setting up anyway.
 export const CATCH_MS = 3_000;
 
-// The stopped command: caught once (its failure), then it waits here for the
-// setup's end (true: run it again).
-let catching: (() => void) | null = null;
-let waiting: ((again: boolean) => void) | null = null;
+// What to do after a finished setup: check again or retry (`then`, the
+// caller's own, safe), or ask for the stopped action again (`again`).
 let after: (() => void) | null = null;
+let again: string | null = null;
 
-function hold(error: unknown): Promise<boolean> | null {
-  if (!catching || !/passkey|cancel/i.test(String(error instanceof Error ? error.message : error))) return null;
-  const caught = catching;
-  catching = null;
-  caught();
+/// Resolves when the passkey request in progress has ended (or after
+/// CATCH_MS), so the setup's own passkey dialog doesn't start under it.
+function requestEnded(): Promise<void> {
   return new Promise((resolve) => {
-    waiting = resolve;
+    let un: (() => void) | null = null;
+    let over = false;
+    const end = () => {
+      if (over) return;
+      over = true;
+      clearTimeout(timer);
+      un?.();
+      resolve();
+    };
+    const timer = setTimeout(end, CATCH_MS);
+    onPresenceDone(end)
+      .then((u) => (over ? u() : (un = u)))
+      .catch(() => {});
   });
-}
-
-function release(again: boolean) {
-  const w = waiting;
-  waiting = null;
-  setCommandFailureHook(null);
-  w?.(again);
 }
 
 function message(e: unknown): string {
@@ -100,28 +106,17 @@ async function run() {
   }
 }
 
-/// Start the setup. `stoppedCommand`: it was started from a passkey request
-/// (call `presenceCancel()` right after); the command that asked waits and
-/// runs again when the setup is done. `then`: what to do after a setup that
-/// finished (check again, retry an action).
-export async function startPasskeySetup(opts: { stoppedCommand?: boolean; then?: () => void } = {}) {
+/// Start the setup. `stopped`: it was started from the passkey request for
+/// this action (its summary; call `presenceCancel()` right after): the action
+/// fails, and once the setup is done the person is asked to do it again.
+/// `then`: what to do after a setup that finished (check again, or retry an
+/// action that was refused before it did anything).
+export async function startPasskeySetup(opts: { stopped?: string; then?: () => void } = {}) {
   if (state.step !== "closed") return;
   after = opts.then ?? null;
+  again = opts.stopped ?? null;
   set({ step: "working", doing: "passkey" });
-  if (opts.stoppedCommand) {
-    setCommandFailureHook(hold);
-    // The stopped command fails first and releases the app; then the setup.
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(() => {
-        catching = null;
-        resolve();
-      }, CATCH_MS);
-      catching = () => {
-        clearTimeout(timer);
-        resolve();
-      };
-    });
-  }
+  if (opts.stopped !== undefined) await requestEnded();
   await run();
 }
 
@@ -132,20 +127,25 @@ export function retryPasskeySetup() {
   void run();
 }
 
-/// Done (the recovery key's words written down): close, and run what waited.
+/// Done (the recovery key's words written down): close and run `then`, or
+/// say to do the stopped action again.
 export function finishPasskeySetup() {
   const then = after;
   after = null;
+  if (again !== null) {
+    const what = again;
+    again = null;
+    set({ step: "done", again: what });
+    return;
+  }
   set(CLOSED);
-  release(true);
   then?.();
 }
 
-/// Closed without finishing: what waited fails as it did.
+/// Closed without finishing (or after "do it again"): nothing runs.
 export function closePasskeySetup() {
   if (state.step === "working") return;
   after = null;
-  catching = null;
+  again = null;
   set(CLOSED);
-  release(false);
 }

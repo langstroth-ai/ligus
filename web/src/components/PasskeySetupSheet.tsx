@@ -64,6 +64,18 @@ export function PasskeySetupSheet() {
             </div>
           </>
         )}
+        {s.step === "done" && (
+          <>
+            <p className="text-sm" aria-live="polite" data-testid="passkey-setup-again">
+              Passkey ready. Now do what you were doing again: {s.again}.
+            </p>
+            <div className="flex justify-end">
+              <Button variant="primary" size="md" onClick={closePasskeySetup}>
+                OK
+              </Button>
+            </div>
+          </>
+        )}
         {s.step === "failed" && (
           <>
             <p className="text-sm" role="alert">

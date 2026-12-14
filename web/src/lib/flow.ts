@@ -3,7 +3,7 @@
 // assignment. Typed wrappers around the `flow_*` Tauri commands
 // (app/src/flow.rs; the wire names stay). The shapes mirror the serde
 // (camelCase) structs in ligus_core::flow.
-import { invoke } from "@/lib/ipc";
+import { invoke } from "@tauri-apps/api/core";
 import { shownWorkspace } from "@/lib/shownWorkspace";
 
 export interface HandoffQuality {

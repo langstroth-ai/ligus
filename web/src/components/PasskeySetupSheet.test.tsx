@@ -2,35 +2,69 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-const handlers: Record<string, (e: { payload: unknown }) => void> = {};
+const handlers: Record<string, ((e: { payload: unknown }) => void)[]> = {};
+const emit = (name: string, payload: unknown) => (handlers[name] ?? []).slice().forEach((cb) => cb({ payload }));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn((name: string, cb: (e: { payload: unknown }) => void) => {
-    handlers[name] = cb;
-    return Promise.resolve(() => {});
+    (handlers[name] ??= []).push(cb);
+    return Promise.resolve(() => {
+      handlers[name] = handlers[name].filter((c) => c !== cb);
+    });
   }),
 }));
 
-// A small backend: `agent_add` waits for a passkey confirmation while the
-// account has none (the sheet's Cancel stops it), and succeeds once it has one.
+// A small backend. `implement_proposal` does its work first (a side effect:
+// a patch applied, a command run) and then waits for a passkey confirmation
+// while the account has none; the sheet's Cancel stops it. `send_message` is
+// another command in flight (a message's run) that fails when a run is cancelled.
 const backend = {
   hasPasskey: false,
   hasRecovery: false,
   attempts: 0,
+  other: 0,
   stop: null as ((e: unknown) => void) | null,
+  stopOther: null as ((e: unknown) => void) | null,
   registerFails: false,
+  // The registration itself asks for a passkey (an account with only a
+  // recovery key confirms it with that key).
+  registerAsks: false,
 };
+const ask = (hasPasskey: boolean, summary = "Add agent coder") =>
+  act(async () => {
+    emit("presence://requested", { kind: "agentUpserted", summary, digestShort: "1a2b", op: "get", via: "native", hasPasskey });
+  });
 const invoke = vi.fn(async (cmd: string) => {
   switch (cmd) {
-    case "agent_add":
+    case "implement_proposal":
       backend.attempts++;
       if (backend.hasPasskey) return "added";
       return new Promise((_, reject) => {
         backend.stop = reject;
       });
-    case "presence_cancel":
-      backend.stop?.("unauthorized: passkey confirmation: cancelled");
+    case "send_message":
+      backend.other++;
+      return new Promise((_, reject) => {
+        backend.stopOther = reject;
+      });
+    case "presence_cancel": {
+      // Another command fails first, with "cancelled" in its message.
+      backend.stopOther?.("the run was cancelled");
+      backend.stopOther = null;
+      const stop = backend.stop;
       backend.stop = null;
+      setTimeout(() => {
+        stop?.("unauthorized: passkey confirmation: cancelled");
+        emit("presence://done", false);
+      }, 0);
       return null;
+    }
+    case "presence_use_recovery": {
+      const stop = backend.stop;
+      backend.stop = null;
+      stop?.(null);
+      emit("presence://done", true);
+      return null;
+    }
     case "security_status":
       return {
         passkeys: [
@@ -40,6 +74,16 @@ const invoke = vi.fn(async (cmd: string) => {
       };
     case "passkey_register":
       if (backend.registerFails) throw "Windows Hello isn't set up on this device";
+      if (backend.registerAsks)
+        return new Promise((resolve, reject) => {
+          backend.stop = (v: unknown) => {
+            if (v === null) {
+              backend.hasPasskey = true;
+              resolve(null);
+            } else reject(v);
+          };
+          emit("presence://requested", { kind: "passkeyRegistered", summary: "Register a passkey", digestShort: "3c4d", op: "get", via: "native", hasPasskey: false });
+        });
       backend.hasPasskey = true;
       return null;
     case "recovery_key_create":
@@ -51,32 +95,38 @@ const invoke = vi.fn(async (cmd: string) => {
 });
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invoke(...(a as [string])) }));
 
-import { invoke as ipcInvoke } from "@/lib/ipc";
+import { implementProposal, sendMessage } from "@/lib/ipc";
 import { PresenceSheet } from "./PresenceSheet";
 import { PasskeyNeeded, PasskeySetupSheet } from "./PasskeySetupSheet";
-import { PASSKEY_NEEDED, isNoPasskeyError, passkeySetupState } from "@/lib/passkeySetup";
+import { PASSKEY_NEEDED, closePasskeySetup, isNoPasskeyError, passkeySetupState } from "@/lib/passkeySetup";
 
-const ask = (hasPasskey: boolean) =>
-  act(async () => {
-    handlers["presence://requested"]({
-      payload: { kind: "agentUpserted", summary: "Add agent coder", digestShort: "1a2b", op: "get", via: "native", hasPasskey },
-    });
-  });
+const sheets = () =>
+  render(
+    <>
+      <PresenceSheet />
+      <PasskeySetupSheet />
+    </>,
+  );
 
 describe("a passkey asked for when the account has none", () => {
   beforeEach(() => {
-    Object.assign(backend, { hasPasskey: false, hasRecovery: false, attempts: 0, stop: null, registerFails: false });
+    Object.assign(backend, {
+      hasPasskey: false,
+      hasRecovery: false,
+      attempts: 0,
+      other: 0,
+      stop: null,
+      stopOther: null,
+      registerFails: false,
+      registerAsks: false,
+    });
     invoke.mockClear();
+    act(() => closePasskeySetup());
   });
 
-  it("explains it, sets one up in place and runs the action again", async () => {
-    render(
-      <>
-        <PresenceSheet />
-        <PasskeySetupSheet />
-      </>,
-    );
-    const action = ipcInvoke<string>("agent_add", { name: "coder" });
+  it("explains it, sets one up in place and asks for the action again, without running it again", async () => {
+    sheets();
+    const action = implementProposal("s1", "p1").catch((e) => `failed: ${e}`);
     await ask(false);
     const sheet = screen.getByTestId("presence-no-passkey");
     expect(sheet).toHaveTextContent(PASSKEY_NEEDED);
@@ -86,38 +136,58 @@ describe("a passkey asked for when the account has none", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Set up passkey" }));
     expect(invoke).toHaveBeenCalledWith("presence_cancel");
+    // The action fails as a cancelled confirmation does.
+    await expect(action).resolves.toBe("failed: unauthorized: passkey confirmation: cancelled");
     // The passkey, then the recovery key, then its words.
     expect(await screen.findByTestId("passkey-setup-words")).toHaveTextContent("orbit maple harbor velvet");
     expect(invoke).toHaveBeenCalledWith("passkey_register", { label: "Passkey" });
     expect(invoke).toHaveBeenCalledWith("recovery_key_create");
-    expect(backend.attempts).toBe(1);
 
     await userEvent.click(screen.getByRole("button", { name: "I wrote them down" }));
-    // The stopped action ran again, now with a passkey, and succeeded.
-    await expect(action).resolves.toBe("added");
-    expect(backend.attempts).toBe(2);
+    // It may have done part of its work before it asked: never run it again
+    // for the person; ask them to.
+    expect(screen.getByTestId("passkey-setup-again")).toHaveTextContent("do what you were doing again: Add agent coder");
+    expect(backend.attempts).toBe(1);
+    await userEvent.click(screen.getByRole("button", { name: "OK" }));
     expect(screen.queryByTestId("passkey-setup")).toBeNull();
     expect(passkeySetupState().step).toBe("closed");
+    expect(backend.attempts).toBe(1);
   });
 
-  it("lets the action fail as before when the setup is closed", async () => {
-    backend.registerFails = true;
-    render(
-      <>
-        <PresenceSheet />
-        <PasskeySetupSheet />
-      </>,
-    );
-    const action = ipcInvoke<string>("agent_add").catch((e) => `failed: ${e}`);
+  it("leaves other commands that fail meanwhile alone", async () => {
+    sheets();
+    const other = sendMessage("s2", "hello").catch((e) => `other failed: ${e}`);
+    const action = implementProposal("s1", "p1").catch((e) => `failed: ${e}`);
     await ask(false);
     await userEvent.click(screen.getByRole("button", { name: "Set up passkey" }));
-    const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Windows Hello isn't set up on this device");
-    // What a passkey is, again, where it failed.
-    expect(screen.getByTestId("passkey-setup")).toHaveTextContent("Windows Settings → Accounts → Sign-in options");
-    await userEvent.click(screen.getByRole("button", { name: "Close" }));
-    await expect(action).resolves.toBe("failed: unauthorized: passkey confirmation: cancelled");
+    await expect(other).resolves.toBe("other failed: the run was cancelled");
+    await expect(action).resolves.toMatch(/^failed:/);
+    await screen.findByTestId("passkey-setup-words");
+    await userEvent.click(screen.getByRole("button", { name: "I wrote them down" }));
+    await userEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(backend.other).toBe(1);
     expect(backend.attempts).toBe(1);
+  });
+
+  it("an account with only a recovery key confirms the new passkey with it", async () => {
+    backend.hasRecovery = true;
+    backend.registerAsks = true;
+    sheets();
+    const action = implementProposal("s1", "p1").catch((e) => `failed: ${e}`);
+    await ask(false);
+    await userEvent.click(screen.getByRole("button", { name: "Set up passkey" }));
+    await action;
+    // The registration's own request: the recovery key, no second setup.
+    await waitFor(() => expect(screen.getByTestId("presence-no-passkey")).toHaveTextContent("Register a passkey"));
+    const sheet = screen.getByTestId("presence-no-passkey");
+    expect(sheet).toHaveTextContent("Confirm the new passkey with your recovery key");
+    expect(screen.queryByRole("button", { name: "Set up passkey" })).toBeNull();
+    await userEvent.type(screen.getByLabelText("Recovery key words"), "orbit maple");
+    await userEvent.click(screen.getByRole("button", { name: "Confirm with recovery key" }));
+    expect(await screen.findByTestId("passkey-setup-again")).toHaveTextContent("Add agent coder");
+    expect(backend.hasPasskey).toBe(true);
+    expect(invoke).not.toHaveBeenCalledWith("recovery_key_create");
+    await userEvent.click(screen.getByRole("button", { name: "OK" }));
   });
 
   it("tries the setup again after a failure", async () => {
@@ -154,10 +224,6 @@ describe("a passkey asked for when the account has none", () => {
     await waitFor(() => expect(ready).toHaveBeenCalledTimes(1));
     expect(invoke).not.toHaveBeenCalledWith("recovery_key_create");
     expect(screen.queryByTestId("passkey-setup")).toBeNull();
-  });
-
-  it("lets other failures through untouched", async () => {
-    await expect(ipcInvoke("nope")).rejects.toBe("unexpected nope");
   });
 
   it("recognises the refusals that mean no passkey yet", () => {
