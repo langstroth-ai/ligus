@@ -38,7 +38,7 @@ use crate::Config;
 
 /// The turn lifecycle, its sink and the dispatch state live in the host
 /// runtime; serve reaches them through here.
-pub use ligus_runtime::host_runtime::{DrainState, NoSink, TurnSink, TurnState};
+pub use ligus_runtime::host_runtime::{NoSink, TurnSink, TurnState};
 
 /// Everything a drain pass needs besides the service.
 pub struct WorkerCtx<'a> {
@@ -414,8 +414,8 @@ pub fn agent_workspace_runtime(
 }
 
 /// This box as a host runtime profile: `ligus worker` runs its whole loop
-/// on it ([`ligus_runtime::host_runtime::HostRuntime`]); `ligus serve`
-/// runs only its dispatch pass ([`drain_tick`]) from its own loop.
+/// on it ([`ligus_runtime::host_runtime::HostRuntime`]); `ligus serve` runs
+/// on it too, wrapped in its own hooks (`serve::host::ServeProfile`).
 pub struct BoxProfile<'a> {
     pub ctx: &'a WorkerCtx<'a>,
     pub svc: &'a Mutex<ChatService>,
@@ -540,19 +540,6 @@ impl HostProfile for BoxProfile<'_> {
     fn mcp_catalogue(&self) -> Result<Vec<McpServerSpec>> {
         crate::mcp_config::load_from_env()
     }
-}
-
-/// One dispatch pass of `ligus serve`'s worker: answer every queued mention
-/// for an agent this box hosts that another device hasn't already claimed
-/// (see [`ligus_runtime::host_runtime::dispatch_pass`]). Returns `Err` only on
-/// a pass-fatal store error (the caller logs and retries).
-pub async fn drain_tick(
-    ctx: &WorkerCtx<'_>,
-    svc: &Mutex<ChatService>,
-    drain: &mut DrainState,
-    sink: &dyn TurnSink,
-) -> Result<()> {
-    ligus_runtime::host_runtime::dispatch_pass(&BoxProfile { ctx, svc, sink, beat: None }, drain).await
 }
 
 /// Apply every open request that names this host (Phase B, "Apply on

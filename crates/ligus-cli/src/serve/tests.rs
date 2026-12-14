@@ -1943,6 +1943,41 @@ async fn a_stop_past_its_grace_stops_the_turn_in_flight() {
     assert!(s.messages.iter().any(|m| m.body.contains("shutting down")), "the asker is told: {:?}", s.messages);
 }
 
+/// Serve's host runtime profile: its own sync task syncs (never the
+/// runtime), so the runtime neither syncs nor finishes deferred completions;
+/// a pool agent's turn is still contested (there is a relay); a kick wakes a
+/// round; the handle enforces the shutdown grace; the idle pause is 3 s.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_runs_on_the_host_runtime_with_its_own_hooks() {
+    use ligus_runtime::host_runtime::HostProfile;
+    let (endpoint, _) = spawn_model(vec![vec![delta(json!({"content": "hi"}))]]).await;
+    let h = harness(&endpoint, "m", &[("README.md", "x\n")]).await;
+    let shared = h.handle.shared.clone();
+    let sink = ServeSink(shared.clone());
+    let ctx = WorkerCtx {
+        cfg: &shared.cfg,
+        ws: shared.ws,
+        my_host: &shared.host_id,
+        host_label: &shared.opts.label,
+        settings: ToolSettings::from_env(),
+        ligus: None,
+        presence: Some(&shared.presence),
+        stops: Some(shared.turn_stops.clone()),
+    };
+    let profile = host::ServeProfile { inner: worker::BoxProfile { ctx: &ctx, svc: &shared.svc, sink: &sink, beat: None }, shared: &shared };
+    assert_eq!(profile.name(), "worker", "serve's turn log lines keep their prefix");
+    assert!(profile.syncs(), "with a relay, a pool agent's turn is contested");
+    assert!(!profile.drives_sync(), "serve's own sync task syncs");
+    assert_eq!(profile.deferred_completions(), 0, "serve's sync loop finishes deferred completions");
+    assert!(!profile.enforces_stop_grace(), "ServeHandle::stop enforces the grace");
+    assert_eq!(host::serve_timing().idle, Duration::from_secs(3));
+    assert!(h.handle.stop(Duration::from_secs(5)).await, "an idle serve worker stops at once");
+    // A kick (a local write, a hand-off) wakes the next round (the running
+    // worker is stopped first, so it can't take the kick).
+    shared.worker_kick.notify_one();
+    tokio::time::timeout(Duration::from_secs(1), profile.wake()).await.expect("a kick wakes a round");
+}
+
 /// A turn cut off by a restart (placeholder still streaming, stamped as the
 /// mention's reply) is finished as interrupted on the next start instead of
 /// staying "streaming" forever and never being answered.

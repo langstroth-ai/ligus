@@ -10,11 +10,14 @@
 //!
 //! What differs per host comes from its [`HostProfile`]: the transport,
 //! where agents are placed, how a claimed turn's runtime resolves, the repo
-//! gate, the MCP catalogue and the notification sink ([`TurnSink`]).
+//! gate, the MCP catalogue and the notification sink ([`TurnSink`]), and
+//! the hooks a host with its own sync task needs: whether the runtime drives
+//! the sync at all ([`HostProfile::drives_sync`]), who finishes deferred
+//! completions, what wakes a round early ([`HostProfile::wake`]) and who
+//! enforces the shutdown grace ([`HostProfile::enforces_stop_grace`]).
 //!
-//! `ligus worker` runs on it. `ligus serve` uses its dispatch pass
-//! ([`dispatch_pass`]) from its own loop; the desktop keeps its own path for
-//! now.
+//! `ligus worker` and `ligus serve` both run on it; the desktop keeps its
+//! own path for now.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -123,8 +126,18 @@ pub trait HostProfile {
     /// Where turn events go.
     fn sink(&self) -> &dyn TurnSink;
 
-    /// Whether this host syncs with a relay.
+    /// Whether this host syncs with a relay. Also decides whether a pool
+    /// agent's turn is contested (its claim settles over the relay first).
     fn syncs(&self) -> bool;
+    /// Whether the runtime drives [`HostProfile::sync_round`] itself: at the
+    /// top of each round (with its backoff), while a turn runs (so a Stop
+    /// reaches it) and after each pass. `false`: the host syncs from its own
+    /// task (`ligus serve`'s push-stream loop), which also honours stop
+    /// requests and finishes deferred completions after each sync, and the
+    /// runtime never calls `sync_round`.
+    fn drives_sync(&self) -> bool {
+        true
+    }
     /// One sync round with the relay.
     async fn sync_round(&self) -> Result<()> {
         Ok(())
@@ -132,6 +145,12 @@ pub trait HostProfile {
     /// Publish this host's liveness (called on the beat cadence).
     async fn beat(&self) {}
 
+    /// Post-sync hook: replies whose completion couldn't be written when
+    /// their turn ended (a storage error), completed now. Returns how many.
+    /// A host whose own sync task does this returns 0.
+    fn deferred_completions(&self) -> usize {
+        lock(self.service()).finish_deferred_completions()
+    }
     /// Post-sync hook: box admissions waiting on this host.
     fn admissions(&self) {}
     /// Post-sync hook: attachment blobs to renew.
@@ -140,6 +159,21 @@ pub trait HostProfile {
     fn apply_requests(&self) {}
     /// After a dispatch pass: wake the workflow runs waiting on this host.
     fn wake_workflows(&self) {}
+    /// Resolves when the next round should start before
+    /// [`HostTiming::idle`] runs out (a local write, a hand-off, a pull that
+    /// brought work). Never, by default.
+    async fn wake(&self) {
+        std::future::pending::<()>().await
+    }
+    /// Whether the runtime enforces the shutdown grace on a turn in flight
+    /// ([`HostTiming::stop_grace`], then close the stops and give it
+    /// [`HostTiming::stop_wind_down`]). `false`: the host's owner enforces it
+    /// from outside (`ligus serve`'s `ServeHandle::stop` closes the stops),
+    /// and after a shutdown the runtime drives the pass to its end, then
+    /// returns.
+    fn enforces_stop_grace(&self) -> bool {
+        true
+    }
 
     /// The agents this host runs and the runtimes it resolves them against.
     fn placement(&self, svc: &mut ChatService) -> Result<Placement>;
@@ -239,12 +273,14 @@ impl<P: HostProfile> HostRuntime<P> {
         let mut sync_fails: u32 = 0;
         // Liveness beat on the relay's presence channel (not the event log).
         let mut last_beat: Option<std::time::Instant> = None;
+        // Whether the runtime syncs, or the host's own task does.
+        let syncs = p.syncs() && p.drives_sync();
         loop {
             if last_beat.is_none_or(|t| t.elapsed() >= timing.beat_every) {
                 p.beat().await;
                 last_beat = Some(std::time::Instant::now());
             }
-            if p.syncs() {
+            if syncs {
                 match p.sync_round().await {
                     Ok(()) => sync_fails = 0,
                     Err(e) => {
@@ -275,6 +311,14 @@ impl<P: HostProfile> HostRuntime<P> {
                     r = &mut tick => break r,
                     _ = &mut stop_now => {
                         println!("{name}: shutdown signal received — letting the turn in flight finish.");
+                        if !p.enforces_stop_grace() {
+                            // The host's owner stops the turn once its grace
+                            // runs out; the pass ends when its turns do.
+                            if let Err(e) = (&mut tick).await {
+                                eprintln!("{name}: tick failed (retrying): {e}");
+                            }
+                            return Ok(());
+                        }
                         if tokio::time::timeout(timing.stop_grace, &mut tick).await.is_err() {
                             if let Some(stops) = p.stops() {
                                 stops.close();
@@ -284,7 +328,7 @@ impl<P: HostProfile> HostRuntime<P> {
                         }
                         return Ok(());
                     }
-                    _ = in_turn_sync.tick(), if p.syncs() && syncing.is_none() => {
+                    _ = in_turn_sync.tick(), if syncs && syncing.is_none() => {
                         syncing = Some(Box::pin(p.sync_round()));
                     }
                     synced = async { syncing.as_mut().expect("guarded by is_some").await }, if syncing.is_some() => {
@@ -299,17 +343,21 @@ impl<P: HostProfile> HostRuntime<P> {
                 eprintln!("{name}: tick failed (retrying): {e}");
             }
             p.wake_workflows();
-            if p.syncs() {
+            if syncs {
                 let _ = p.sync_round().await;
             }
-            // Sleep until the next round, but wake at once on a shutdown so
-            // a redeploy or Ctrl-C exits cleanly between rounds.
+            // Sleep until the next round (or the profile's wake), but stop at
+            // once on a shutdown so a redeploy or Ctrl-C exits cleanly between
+            // rounds. Shutdown first: a stop that also wakes the host never
+            // starts another round.
             tokio::select! {
-                _ = tokio::time::sleep(timing.idle) => {}
+                biased;
                 _ = shutdown() => {
                     println!("{name}: shutdown signal received — stopping.");
                     return Ok(());
                 }
+                _ = tokio::time::sleep(timing.idle) => {}
+                _ = p.wake() => {}
             }
         }
     }
@@ -320,7 +368,7 @@ impl<P: HostProfile> HostRuntime<P> {
 fn after_sync<P: HostProfile>(p: &P, name: &str) {
     // Replies whose completion couldn't be written when their turn ended
     // (a storage error): completed now.
-    let finished = lock(p.service()).finish_deferred_completions();
+    let finished = p.deferred_completions();
     if finished > 0 {
         println!("{name}: completed {finished} reply(s) whose completion failed earlier");
     }
@@ -655,3 +703,7 @@ impl TurnHost for ProfileTurnHost<'_> {
     }
 }
 
+
+#[cfg(test)]
+#[path = "host_runtime_tests.rs"]
+mod tests;
