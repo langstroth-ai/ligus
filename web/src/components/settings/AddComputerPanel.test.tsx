@@ -2,6 +2,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { AddComputerPanel } from "./AddComputerPanel";
+import { PasskeySetupSheet } from "@/components/PasskeySetupSheet";
+import { toast } from "@/components/Toast";
 import * as ipc from "@/lib/ipc";
 
 vi.mock("@/lib/ipc", () => ({
@@ -9,6 +11,10 @@ vi.mock("@/lib/ipc", () => ({
   addComputer: vi.fn(),
   removeDuplicateMember: vi.fn(async () => {}),
   approvalMatchPaste: vi.fn(async () => null),
+  securityStatus: vi.fn(async () => ({ passkeys: [] })),
+  passkeyRegister: vi.fn(async () => {}),
+  recoveryKeyCreate: vi.fn(async () => "orbit maple harbor velvet"),
+  onPresenceDone: vi.fn(async () => () => {}),
 }));
 vi.mock("@/components/Toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
@@ -89,6 +95,30 @@ describe("AddComputerPanel", () => {
     expect(writeText).toHaveBeenLastCalledWith("2C41-88E0-1B9D-04AF-6E73");
     expect(screen.getByTestId("add-computer-how").textContent).toContain("lt --plain link-redeem");
     for (const call of log.mock.calls) expect(String(call)).not.toContain("SEALED");
+  });
+
+  it("without a passkey yet: explains it, sets one up in place, then adds the computer", async () => {
+    vi.mocked(ipc.inspectComputerRequest).mockResolvedValue({ ...request, previousMember: null });
+    vi.mocked(ipc.addComputer)
+      .mockRejectedValueOnce("Refused: add a passkey first (Settings > Passkeys & keys): adding a computer is confirmed with it")
+      .mockResolvedValueOnce({ grant: "ligusgrant1:abc", expiresInMinutes: 30, thisDesktop: request.thisDesktop, previousMember: null });
+    render(
+      <>
+        <AddComputerPanel onDone={() => {}} onCancel={() => {}} />
+        <PasskeySetupSheet />
+      </>,
+    );
+    await userEvent.type(screen.getByLabelText("The computer's link request"), "liguslink1:x");
+    await userEvent.click(await screen.findByLabelText("The computer shows the same fingerprint"));
+    await userEvent.click(screen.getByRole("button", { name: "Add with passkey" }));
+    expect(await screen.findByTestId("passkey-needed")).toHaveTextContent("This needs a passkey: a sign-in your computer or phone keeps for you.");
+    expect(toast.error).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Set up passkey" }));
+    await screen.findByTestId("passkey-setup-words");
+    expect(ipc.passkeyRegister).toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "I wrote them down" }));
+    await screen.findByTestId("add-computer-grant");
+    expect(ipc.addComputer).toHaveBeenCalledTimes(2);
   });
 
   it("refuses a computer that is someone else's here", async () => {

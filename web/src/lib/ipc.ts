@@ -2831,6 +2831,9 @@ export type PresencePromptDto = {
   digestShort: string;
   op: "get" | "create";
   via?: "browser" | "native" | "dismissed";
+  /** False when the account has no passkey this request could be confirmed
+   * with: the sheet explains what a passkey is and offers to set one up. */
+  hasPasskey?: boolean;
 };
 
 export const securityStatus = () => invoke<SecurityStatusDto>("security_status");
