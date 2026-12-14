@@ -1161,6 +1161,31 @@ impl EventStore {
             ])?)
     }
 
+    /// Append envelopes this device authored, all or none, in one
+    /// transaction (each as [`EventStore::append_envelope`]).
+    pub fn append_envelopes(&self, envs: &[SessionEventEnvelope]) -> Result<()> {
+        let tx = write_tx(&self.conn)?;
+        for env in envs {
+            if let Err(e) = self.append_envelope(env) {
+                drop(tx);
+                self.forget_caches();
+                return Err(e);
+            }
+        }
+        if let Err(e) = tx.commit() {
+            self.forget_caches();
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    /// Forget what the caches learned (after a write that rolled back).
+    fn forget_caches(&self) {
+        self.projections.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.configs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.heads.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
     /// Append an envelope this device authored, verbatim (its JSON, and so
     /// its signed `sequence`, are stored as given). Fails if its event id is
     /// already stored.

@@ -44,6 +44,7 @@ pub mod links;
 pub mod profiles;
 pub mod retire;
 pub mod leave;
+pub mod local_mode;
 pub mod phone;
 pub mod rules;
 pub mod rules4;
@@ -311,6 +312,19 @@ pub struct Ctx<'a> {
     /// Workspace authorization is on (a chat log folded against its config
     /// timeline). Off for the config log itself and for unchecked folds.
     pub checked: bool,
+    /// Whether local mode may stand in for presence on this event
+    /// ([`local_mode::substitutes_presence`]): false only for a chat event a
+    /// local-mode end doesn't cover. Every caller outside the fold passes
+    /// `true`.
+    pub local_allowed: bool,
+}
+
+/// A decision, and whether it stood only because local mode stood in for
+/// its author's presence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judged {
+    pub decision: Decision,
+    pub via_local_mode: bool,
 }
 
 fn author_of(env: &SessionEventEnvelope) -> &str {
@@ -319,6 +333,20 @@ fn author_of(env: &SessionEventEnvelope) -> &str {
 
 /// The single authorization entry point for folds and authoring.
 pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
+    authorize_judged(env, ctx).decision
+}
+
+/// [`authorize`], also saying whether the event stood only through local
+/// mode ([`local_mode`]).
+pub fn authorize_judged(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Judged {
+    let mut via_local = false;
+    let decision = authorize_inner(env, ctx, &mut via_local);
+    let via_local_mode = via_local && decision.is_allow();
+    Judged { decision, via_local_mode }
+}
+
+fn authorize_inner(env: &SessionEventEnvelope, ctx: &Ctx<'_>, via_local: &mut bool) -> Decision {
+    let _ = &via_local;
     let author = author_of(env);
     let fold = ctx.fold;
 

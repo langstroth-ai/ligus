@@ -660,6 +660,14 @@ pub enum SessionEvent {
     /// stops offering it; the sharer's or the Admin's device also deletes the
     /// blob from the relay.
     AttachmentDeleted { attachment_id: Uuid },
+    /// Local mode ends (config log): the founder, from the computer that made the
+    /// workspace, before its first passkey or anyone else joins. `watermark` names
+    /// that computer's newest events on every log where it wrote something local
+    /// mode confirmed; later events of that computer that the watermark doesn't
+    /// reach never count through local mode, whatever position they claim
+    /// ([`crate::authz::local_mode`]). Additive: an older build decodes it as
+    /// `Unknown`.
+    LocalModeEnded { watermark: Vec<crate::watermark::Watermark> },
     /// Forward-compat catch-all: an event `kind` this build does not recognize
     /// (produced by a newer client). Serde deserializes an unknown tag here
     /// instead of failing the whole stream; it projects as a no-op. The raw
@@ -767,6 +775,7 @@ impl SessionEvent {
             SessionEvent::AttachmentHashUnblocked { .. } => "attachmentHashUnblocked",
             SessionEvent::AttachmentShared { .. } => "attachmentShared",
             SessionEvent::AttachmentDeleted { .. } => "attachmentDeleted",
+            SessionEvent::LocalModeEnded { .. } => "localModeEnded",
             SessionEvent::Unknown => "unknown",
         }
     }
@@ -820,7 +829,8 @@ impl SessionEvent {
             | SessionEvent::AttachmentPolicySet { .. }
             | SessionEvent::PostQuantumSealsRequired { .. }
             | SessionEvent::AttachmentHashBlocked { .. }
-            | SessionEvent::AttachmentHashUnblocked { .. } => EventScope::Workspace,
+            | SessionEvent::AttachmentHashUnblocked { .. }
+            | SessionEvent::LocalModeEnded { .. } => EventScope::Workspace,
             SessionEvent::FlowRecorded { record } if record.is_config() => EventScope::Workspace,
             SessionEvent::WorkflowRunUpserted { .. } => EventScope::Run,
             _ => EventScope::Session,
@@ -1514,6 +1524,8 @@ impl ChatSession {
                     self.guards.stale_proposals.insert(*proposal_id);
                 }
             }
+            // Read by the roster tracker (authz::local_mode), not the session.
+            SessionEvent::LocalModeEnded { .. } => {}
             // Unrecognized (newer-client) event — inert in this build.
             SessionEvent::Unknown => {}
         }
@@ -2340,7 +2352,7 @@ fn fold_pass(
                     break 'judge;
                 }
             }
-            let ctx = authz::Ctx { fold: &session, running: &tracker.state, workspace: at, trusted, checked };
+            let ctx = authz::Ctx { fold: &session, running: &tracker.state, workspace: at, trusted, checked, local_allowed: true };
             if authz::authorize(env, &ctx) != Decision::Allow {
                 break 'judge;
             }

@@ -114,6 +114,7 @@ fn tag(e: &SessionEvent) -> &'static str {
         E::MemberRetired { .. } => "memberRetired",
         E::MemberLeft { .. } => "memberLeft",
         E::TurnDelegated { .. } => "turnDelegated",
+        E::LocalModeEnded { .. } => "localModeEnded",
         E::Unknown => "unknown",
     }
 }
@@ -139,6 +140,7 @@ const ALL: &[&str] = &[
     "profileUpdated", "deviceLabelSet", "memberRetired", "memberLeft", "turnDelegated",
     "proposalApplyWithdrawn", "workspaceSandboxSet", "workspaceRepoAliasesSet", "workspaceHostAliasSet", "chatBaseRepinned", "attachmentPolicySet", "attachmentHashBlocked", "attachmentHashUnblocked", "attachmentShared",
     "attachmentDeleted", "proposalArchivePolicySet", "deviceHybridKeyPublished", "postQuantumSealsRequired",
+    "localModeEnded",
 ];
 
 #[test]
@@ -783,6 +785,52 @@ fn repin_goldens() {
     });
     sign_envelope(&mut e, u(1), &kp);
     std::fs::write(path, format!("{{\"label\":\"chatBaseRepinned\",\"pk\":\"{pk}\",\"envelope\":{}}}\n", serde_json::to_string(&e).unwrap())).unwrap();
+}
+
+/// Writes the local-mode lines (`authz::local_mode`): an end with a
+/// watermark over the config log and a chat, and one with none. Run with
+/// `LIGUS_GOLDEN_OUT=<path> --ignored`, then append the lines.
+#[test]
+#[ignore]
+fn local_mode_goldens() {
+    let Ok(path) = std::env::var("LIGUS_GOLDEN_OUT") else { return };
+    let kp = device();
+    let pk: String = kp.public_key_bytes().iter().map(|b| format!("{b:02x}")).collect();
+    let ws = u(2);
+    let chat = u(3);
+    let cfg = ligus_core::workspace_config_session_id(ws);
+    let wm = vec![
+        Watermark { signer: u(1), log: cfg, heads: vec![u(0x7001)], gaps: vec![] },
+        Watermark { signer: u(1), log: chat, heads: vec![u(0x7002)], gaps: vec![u(0x7003)] },
+    ];
+    let cases = [
+        ("localModeEnded", 0u64, SessionEvent::LocalModeEnded { watermark: wm }),
+        ("localModeEnded/empty", 1, SessionEvent::LocalModeEnded { watermark: vec![] }),
+    ];
+    let mut out = String::new();
+    for (label, i, payload) in cases {
+        let mut e = SessionEventEnvelope::new(cfg, ws, 601 + i as i64, payload);
+        e.id = u(0x7010 + 2 * i as u128);
+        e.event_id = u(0x7011 + 2 * i as u128);
+        e.timestamp = Timestamp::epoch();
+        let mut actor = ActorIdentity::new(u(9).to_string(), "Mara", ActorKind::Human);
+        actor.account_id = Some(u(9));
+        actor.device_id = Some(u(1));
+        e.actor_stamp = Some(ActorStamp {
+            actor,
+            recorded_at: Timestamp::epoch(),
+            cfg_frontier: Some(CfgFrontier { lamport: 60 + i, event_id: u(0x7001) }),
+            presence: None,
+            runtime_effect: false,
+            prev: Some(u(0x7001)),
+            sig_alg: SigAlg::Ed25519,
+            log_head: None,
+        });
+        ligus_core::lamport::stamp_next(&mut e, Some(CfgFrontier { lamport: 60 + i, event_id: u(0x7001) }));
+        sign_envelope(&mut e, u(1), &kp);
+        out.push_str(&format!("{{\"label\":\"{label}\",\"pk\":\"{pk}\",\"envelope\":{}}}\n", serde_json::to_string(&e).unwrap()));
+    }
+    std::fs::write(path, out).unwrap();
 }
 
 /// Writes the file-attachment lines (issue #118): the policy, the blocklist,

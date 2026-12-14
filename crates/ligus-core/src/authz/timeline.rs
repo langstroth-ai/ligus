@@ -192,6 +192,15 @@ pub struct RosterState {
     /// accepts by publishing its own copy, which needs no presence (the
     /// publisher's did).
     pub unaccepted: BTreeSet<(Uuid, Uuid)>,
+    /// Local mode at this position (`authz::local_mode`).
+    pub local: super::local_mode::LocalMode,
+    /// An allowed `LocalModeEnded` is on the log (the sharing gate,
+    /// [`super::local_mode::sharing_refusal`], reads it).
+    pub local_ended_explicitly: bool,
+    /// The computer local mode held on (the seed's signer), if it ever
+    /// held: kept after the end, so the sharing gate can tell that
+    /// computer's own certificate from another's.
+    pub local_device: Option<Uuid>,
 }
 
 impl RosterState {
@@ -899,6 +908,11 @@ pub struct ConfigTimeline {
     /// Each account's anchor on this log (`crate::account_keys`): the device
     /// that signed its first word (the founder's seed, or its own admission).
     anchors: BTreeMap<Uuid, Uuid>,
+    /// Where local mode ended ([`super::local_mode::LocalEnd`]), if it did.
+    local_end: Option<super::local_mode::LocalEnd>,
+    /// Config events that stood only through local mode (the positional
+    /// pass): the ones the end doesn't cover are denied.
+    local_path: BTreeSet<crate::copies::CopyRef>,
     fingerprint: u64,
 }
 
@@ -1021,6 +1035,28 @@ impl ConfigTimeline {
         &self.anchors
     }
 
+    /// Where local mode ended on this log, if it did.
+    pub fn local_end(&self) -> Option<&super::local_mode::LocalEnd> {
+        self.local_end.as_ref()
+    }
+
+    /// Record where local mode ended (the first allowed closing event).
+    pub fn set_local_end(&mut self, end: super::local_mode::LocalEnd) {
+        if self.local_end.is_none() {
+            self.local_end = Some(end);
+        }
+    }
+
+    /// Note a config event that stood only through local mode.
+    pub fn note_local_path(&mut self, copy: crate::copies::CopyRef) {
+        self.local_path.insert(copy);
+    }
+
+    /// The config events that stood only through local mode.
+    pub fn local_path(&self) -> &BTreeSet<crate::copies::CopyRef> {
+        &self.local_path
+    }
+
     /// Record the state after the folded event `key` (`changed` = a new state).
     pub fn push(&mut self, key: (u64, Uuid), state: &RosterState, changed: bool) {
         if changed {
@@ -1053,6 +1089,7 @@ impl ConfigTimeline {
         }
         self.states[0].fingerprint().hash(&mut h);
         self.cuts.hash(&mut h);
+        self.local_end.hash(&mut h);
         for e in self.signer_events.iter() {
             e.event_id.hash(&mut h);
             crate::copies::copy_key(e).hash(&mut h);

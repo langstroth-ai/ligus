@@ -355,6 +355,8 @@ pub fn min_role_for(event: &SessionEvent) -> WorkspaceRole {
         SessionEvent::AttachmentShared { .. } | SessionEvent::AttachmentDeleted { .. } => WorkspaceRole::Viewer,
         // A newer-client event this build can't author or interpret — require
         // the highest role so it can never be produced locally by accident.
+        // Ending local mode is the founder's (the sole Owner; `authz::local_mode`).
+        SessionEvent::LocalModeEnded { .. } => WorkspaceRole::Owner,
         SessionEvent::Unknown => WorkspaceRole::Owner,
     }
 }

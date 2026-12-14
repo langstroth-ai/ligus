@@ -1404,6 +1404,12 @@ pub fn new_session(c: &mut std::process::Command) {
     let _ = c;
 }
 
+/// Set to `1` in the environment of every process Ligus starts for an agent
+/// (CLI agent turns, commands, pre-flight tests, stdio MCP servers): a
+/// `ligus` CLI started by an agent then never confirms a local-mode change
+/// for the person (`chat_service::LocalConsentProvider`).
+pub const AGENT_TURN_ENV: &str = "LIGUS_AGENT_TURN";
+
 /// The plan's env plus the proxy variables.
 pub fn plan_env(plan: &EnforcementPlan, proxy: Option<&EgressProxy>) -> Vec<(OsString, OsString)> {
     let mut env = plan.env.clone();

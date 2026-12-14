@@ -46,6 +46,8 @@ mod identity;
 pub mod keys;
 mod leave;
 mod links;
+mod local_consent;
+pub use local_consent::{LocalConsentProvider, LocalConsentRequest, LOCAL_CONSENT_REQUIRED, SECURITY_OFF};
 mod memory;
 pub use memory::MemoryDraft;
 pub use links::{links_for_account, LinkDraft, ShownLink, WorkspaceLinks};
@@ -161,6 +163,9 @@ pub struct ChatService {
     runtime_effect: bool,
     /// Asks a person for a passkey assertion (the desktop, B3).
     presence_provider: Option<std::sync::Arc<dyn PresenceProvider>>,
+    /// Confirms local-mode changes by hand (the desktop's sheet, a terminal
+    /// prompt; `local_consent`). None on serve and workers.
+    local_consent: Option<std::sync::Arc<dyn LocalConsentProvider>>,
     /// The relying party this device writes into a workspace it founds
     /// (deployment setting; authoring only, never read by the fold).
     deployment_presence: ligus_core::presence::PresencePolicy,
@@ -267,6 +272,7 @@ impl ChatService {
             agent_vault: None,
             runtime_effect: false,
             presence_provider: None,
+            local_consent: None,
             deployment_presence: ligus_core::presence::PresencePolicy::ligus(),
             founding_rules: ligus_core::authz::RULES_NEW_WORKSPACE,
             // This crate's own unit tests run every service with a test
@@ -1093,6 +1099,7 @@ impl ChatService {
             workspace: is_chat.then(|| timeline.current()),
             trusted: false,
             checked: is_chat,
+            local_allowed: true,
         };
         match authz::authorize(env, &ctx) {
             Decision::Allow => Ok(()),
