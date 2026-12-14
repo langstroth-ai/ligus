@@ -483,6 +483,37 @@ fn migrate_event_ids_per_workspace(tx: &Connection) -> Result<()> {
     Ok(())
 }
 
+/// How many more times a `BEGIN IMMEDIATE` that SQLite refused as busy is
+/// tried ([`begin_immediate`]), and the longest pause before one.
+const BEGIN_RETRIES: u32 = 10;
+const BEGIN_RETRY_MAX_PAUSE: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// `BEGIN IMMEDIATE`, tried again a few times (about two seconds in all)
+/// if SQLite refuses it as busy. The busy timeout covers the usual case,
+/// another connection writing; this is for a refusal SQLite makes without
+/// waiting, seen rarely on Windows ("database is locked" well inside the
+/// timeout, while no write held the lock for long). The transaction hasn't
+/// started when the BEGIN fails, nothing has run in it, so trying again is
+/// safe.
+fn begin_immediate(conn: &Connection) -> rusqlite::Result<()> {
+    let mut pause = std::time::Duration::from_millis(5);
+    let mut attempt = 0;
+    loop {
+        match conn.execute_batch("BEGIN IMMEDIATE") {
+            Err(rusqlite::Error::SqliteFailure(e, _)) if e.code == rusqlite::ErrorCode::DatabaseBusy && attempt < BEGIN_RETRIES => {
+                attempt += 1;
+                // Jitter, so connections refused together don't retry together.
+                let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
+                let wait = pause / 2 + pause.mul_f64(f64::from(nanos % 1000) / 2000.0);
+                tracing::debug!(target: "event_store", extended_code = e.extended_code, attempt, ?wait, "BEGIN IMMEDIATE refused as busy; trying again");
+                std::thread::sleep(wait);
+                pause = (pause * 2).min(BEGIN_RETRY_MAX_PAUSE);
+            }
+            r => return r,
+        }
+    }
+}
+
 /// A write transaction: `BEGIN IMMEDIATE`, so it takes the file's write lock
 /// up front, waiting for it (the busy timeout) while another connection
 /// writes. Every transaction here that writes uses it. A deferred one that
@@ -495,7 +526,11 @@ fn migrate_event_ids_per_workspace(tx: &Connection) -> Result<()> {
 /// or roll back together. Dropped without [`WriteTx::commit`], it rolls back.
 pub(crate) fn write_tx(conn: &Connection) -> rusqlite::Result<WriteTx<'_>> {
     let nested = !conn.is_autocommit();
-    conn.execute_batch(if nested { "SAVEPOINT ligus_write" } else { "BEGIN IMMEDIATE" })?;
+    if nested {
+        conn.execute_batch("SAVEPOINT ligus_write")?;
+    } else {
+        begin_immediate(conn)?;
+    }
     Ok(WriteTx { conn, nested, done: false })
 }
 
@@ -1150,7 +1185,7 @@ impl EventStore {
     /// lock, it can't go stale again. Writes made meanwhile through this
     /// store commit with `end_write(true)` and roll back otherwise.
     pub(crate) fn begin_write(&self) -> Result<()> {
-        self.conn.execute_batch("BEGIN IMMEDIATE")?;
+        begin_immediate(&self.conn)?;
         Ok(())
     }
 
@@ -1192,7 +1227,7 @@ impl EventStore {
     /// leaves the ones before it stored, as separate transactions did.
     pub(crate) fn begin_page(&self) -> Result<PageTx> {
         if self.conn.is_autocommit() {
-            self.conn.execute_batch("BEGIN IMMEDIATE")?;
+            begin_immediate(&self.conn)?;
             Ok(PageTx { nested: false })
         } else {
             self.conn.execute_batch("SAVEPOINT ligus_page")?;
