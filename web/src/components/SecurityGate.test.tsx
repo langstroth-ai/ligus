@@ -154,3 +154,36 @@ describe("gated panels while security is off", () => {
     expect(calls).not.toContain("phone_enroll_precheck");
   });
 });
+
+describe("turning security on says it is for good", () => {
+  beforeEach(() => {
+    state.local = true;
+    state.passkeys = [];
+    state.rules = 6;
+    calls.length = 0;
+    setShownWorkspace("w1");
+  });
+
+  it("says it can't be turned off before the passkey, and after it offers Finish later with the risk", async () => {
+    render(<InviteButton run={() => {}} />, { wrapper });
+    await userEvent.click(screen.getByRole("button", { name: "Invite" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Set up" }));
+    expect(await screen.findByTestId("turn-on-one-way")).toHaveTextContent("It can't be turned off again.");
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Create a passkey" }));
+    await screen.findByRole("button", { name: "Create the recovery key" });
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Finish later" })).toBeInTheDocument();
+    expect(screen.getByTestId("turn-on-finish-later-warning")).toHaveTextContent("Until you save a recovery key, a lost passkey can't be replaced");
+    expect(screen.queryByTestId("turn-on-one-way")).toBeNull();
+  });
+
+  it("a gated panel left half way opens, instead of asking to turn security on again", async () => {
+    render(<AdmitBoxModal workspaceId="w1" workspaceName="Acme" onClose={() => {}} />, { wrapper });
+    await userEvent.click(await screen.findByRole("button", { name: "Set up" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Create a passkey" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Finish later" }));
+    expect(await screen.findByRole("tab", { name: "Paste a join request" })).toBeInTheDocument();
+    expect(screen.queryByText("Turn on security first")).toBeNull();
+  });
+});

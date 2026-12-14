@@ -32,12 +32,19 @@ export const STEP_PASSKEY = "1. Create a passkey";
 export const STEP_RECOVERY = "2. Save your recovery key";
 export const STEP_RULES = "3. Move this workspace to the current rules";
 export const TURN_ON_FAILED = "No passkey was created, so nothing changed. Security is still off.";
+/** Said before the passkey: the step that can't be taken back. */
+export const ONE_WAY = "Once your passkey is created, security stays on for this workspace. It can't be turned off again.";
+/** Said when leaving after the passkey but before the recovery key. */
+export const FINISH_LATER_WARNING =
+  "Security is on now. Until you save a recovery key, a lost passkey can't be replaced, and the changes that need it stay locked. Finish any time in Settings → Passkeys & keys.";
 
 /// "Turn on security": a passkey, the recovery key's words (shown once), and
 /// for an older workspace the move to the current rules. Each is one
 /// confirmation in the system passkey dialog. If the passkey isn't created,
-/// nothing is written and security stays off. `onDone` runs after "Security
-/// is on." in place of `onClose` (the action that asked for it carries on).
+/// nothing is written and security stays off. Once it is, security stays on:
+/// the sheet says so before, and after it Cancel becomes "Finish later" with
+/// what a missing recovery key risks. `onDone` runs after "Security is on."
+/// in place of `onClose` (the action that asked for it carries on).
 export function TurnOnSecuritySheet({ onClose, onDone }: { onClose: () => void; onDone?: () => void }) {
   const qc = useContext(QueryClientContext);
   const [step, setStep] = useState<Step>("loading");
@@ -201,6 +208,16 @@ export function TurnOnSecuritySheet({ onClose, onDone }: { onClose: () => void; 
             </code>
           </div>
         )}
+        {step === "passkey" && (
+          <p className="text-xs text-ink-soft" data-testid="turn-on-one-way">
+            {ONE_WAY}
+          </p>
+        )}
+        {step === "recovery" && (
+          <p className="text-xs" style={{ color: "var(--ligus-warn-ink)" }} data-testid="turn-on-finish-later-warning">
+            {FINISH_LATER_WARNING}
+          </p>
+        )}
         {step === "done" && (
           <p className="text-sm" data-testid="turn-on-done">
             Security is on.
@@ -212,7 +229,9 @@ export function TurnOnSecuritySheet({ onClose, onDone }: { onClose: () => void; 
           </p>
         )}
         <div className="flex justify-end gap-2">
-          {step !== "done" && step !== "words" && <Button onClick={onClose}>Cancel</Button>}
+          {/* Before the passkey nothing is written: Cancel. After it
+              security is on for good: Finish later. */}
+          {step !== "done" && step !== "words" && <Button onClick={onClose}>{step === "passkey" || step === "loading" ? "Cancel" : "Finish later"}</Button>}
           {action}
         </div>
       </div>

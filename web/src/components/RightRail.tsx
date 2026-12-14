@@ -69,6 +69,8 @@ import { fileToAvatarDataUrl } from "@/lib/avatar";
 import { PRIMARY_NAME, PRIMARY_HANDLE } from "@/lib/agent";
 import { toast, errMsg } from "@/components/Toast";
 import { inviteError } from "@/lib/invites";
+import { useSecurityGate } from "@/components/SecurityGate";
+import { isSecurityOff } from "@/lib/ipc/security";
 import { confirmThen } from "@/lib/confirm";
 import { openSandboxForAgent, openSettingsTab } from "@/lib/nav";
 import { RelayMembershipLine, RelayMembershipTip, relayMembershipCopy } from "@/components/RelayMembershipLine";
@@ -1974,6 +1976,9 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
   // An invite link is how a person joins: single-use, issued by an Admin on
   // the config log, carrying your safety code. Open by default.
   const [inviteOpen, setInviteOpen] = useState(false);
+  // Inviting someone while security is off asks to turn it on first (then
+  // opens the invite sheet); a refusal that slips past shows the same gate.
+  const inviteGate = useSecurityGate("invite");
   const [inviteOptions, setInviteOptions] = useState(false);
   const [sheet, setSheet] = useState<"history" | "agent" | null>(null);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
@@ -2052,6 +2057,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
       toast.success("Invite link copied. It works once.");
     },
     onError: (e) => {
+      if (isSecurityOff(e)) return inviteGate.ask(() => inviteMutation.mutate());
       const m = inviteError(e);
       toast.error(m.action ? m.message : `Couldn't create an invite: ${m.message}`, m.action);
     },
@@ -2126,7 +2132,10 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
         toast.error("This relay doesn't support invites (open/self-host), or you're not an admin.");
       }
     },
-    onError: (e) => toast.error(`Couldn't create invite: ${errMsg(e)}`),
+    onError: (e) => {
+      if (isSecurityOff(e)) return inviteGate.ask(() => createInviteMutation.mutate());
+      toast.error(`Couldn't create invite: ${errMsg(e)}`);
+    },
   });
   const revokeInviteMutation = useMutation({
     mutationFn: (id: string) => workspaceRevokeInvite(id),
@@ -2196,7 +2205,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
       title="People"
       about="Workspace members and governance roles for this chat."
       docs={PANE_DOCS.people}
-      primary={{ label: "Invite", onClick: () => setInviteOpen(true) }}
+      primary={{ label: "Invite", onClick: () => inviteGate.guard(() => setInviteOpen(true)) }}
       more={[
         { label: "Membership history", onSelect: () => setSheet("history") },
         { label: "Add a box…", onSelect: () => openSetup("box") },
@@ -2379,6 +2388,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
         </Section>
       )}
 
+      {inviteGate.sheet}
       {inviteOpen && (
         <Sheet
           title="Invite someone"

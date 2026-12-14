@@ -36,8 +36,11 @@ export function switchLine(s: SandboxSwitchDto): string {
 }
 
 /// How this device confirms it's you, for the button.
-function confirmWords(s: SandboxSwitchDto): string {
-  return s.presence === "touch-id" ? "Touch ID or your password" : "your passkey";
+export function confirmWords(s: SandboxSwitchDto): string {
+  if (s.presence === "touch-id") return "Touch ID or your password";
+  // Security off (local mode): the same confirmation sheet as every change.
+  if (s.presence === "click") return "a click";
+  return "your passkey";
 }
 
 /// The sheet: the warning, how long, where, and (for the Owner) this

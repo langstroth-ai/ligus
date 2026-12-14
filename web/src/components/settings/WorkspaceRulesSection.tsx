@@ -6,6 +6,8 @@ import { toast, errMsg } from "@/components/Toast";
 import { confirmDialog } from "@/components/Dialog";
 import { ReviewRulesByPathSection } from "@/components/work/ReviewRulesByPath";
 import { setupRun, workspaceRulesUpgrade, type PinOfferDto } from "@/lib/ipc";
+import { useLocalMode } from "@/lib/securityGate";
+import { TurnOnSecuritySheet } from "@/components/TurnOnSecuritySheet";
 
 /// Settings > Workspace rules (workspace model v3, 15.2). Below the newest
 /// rules this build enforces, the Owner sees what upgrading changes and the
@@ -13,7 +15,9 @@ import { setupRun, workspaceRulesUpgrade, type PinOfferDto } from "@/lib/ipc";
 /// read-only here), and one button: one passkey, never back. On rules 4 and
 /// later, agents that still name a runtime can be pinned to what it runs, so
 /// their model is theirs to change. Below that, review rules by path (any
-/// rules level; Admins change them).
+/// rules level; Admins change them). With security off (local mode) the
+/// upgrade would need a passkey, so the Owner is offered turning security
+/// on instead, which moves the rules as its last step.
 export function WorkspaceRulesSection() {
   return (
     <>
@@ -26,6 +30,8 @@ export function WorkspaceRulesSection() {
 function WorkspaceRulesStatus() {
   const qc = useQueryClient();
   const status = useRules4Status();
+  const local = useLocalMode();
+  const [turningOn, setTurningOn] = useState(false);
   const [showChanges, setShowChanges] = useState(false);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["rules4-status"] });
@@ -80,6 +86,24 @@ function WorkspaceRulesStatus() {
       <p className="text-xs text-ink-soft" data-testid="rules4-not-owner">
         This workspace is on rules {st.rules}. Its Owner can upgrade it to rules {st.latest}.
       </p>
+    </Section>
+  ) : local ? (
+    <Section title="Workspace rules" help="rules.workspace-rules">
+      <p className="text-xs text-ink-soft" data-testid="rules4-local">
+        This workspace is on rules {st.rules}. Moving it to rules {st.latest} takes a passkey, so it happens when you turn
+        security on (its last step).
+      </p>
+      <Button variant="primary" size="md" onClick={() => setTurningOn(true)}>
+        Turn on security
+      </Button>
+      {turningOn && (
+        <TurnOnSecuritySheet
+          onClose={() => {
+            setTurningOn(false);
+            refresh();
+          }}
+        />
+      )}
     </Section>
   ) : (
     <Section

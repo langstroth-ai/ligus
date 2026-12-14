@@ -153,7 +153,14 @@ export function SecurityGated({
   return (
     <>
       <GateBody action={action} onSetUp={() => setState("turnOn")} onNotNow={onCancel} />
-      {state === "turnOn" && <TurnOnSecuritySheet onClose={() => setState("gate")} onDone={() => setState("open")} />}
+      {state === "turnOn" && (
+        <TurnOnSecuritySheet
+          // Left half way (Finish later after the passkey): security is on,
+          // so the panel opens; left before it, the gate stays.
+          onClose={() => void inLocalMode().then((local) => setState(local ? "gate" : "open"))}
+          onDone={() => setState("open")}
+        />
+      )}
     </>
   );
 }

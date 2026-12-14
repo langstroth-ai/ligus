@@ -23,7 +23,8 @@ sharedWorkspaces: boolean,
  */
 setAt: string, 
 /**
- * How it was confirmed (`touch-id`, `passkey`, `recovery-key`).
+ * How it was confirmed (`touch-id`, `passkey`, `recovery-key`, or
+ * `click` while security was off).
  */
 via: string, 
 /**
@@ -52,7 +53,8 @@ deviceHasSharedWorkspace: boolean,
 limit: string, 
 /**
  * How this device confirms it's you: "touch-id" (Touch ID or the login
- * password) or "passkey".
+ * password), "passkey", or "click" (security is off in the active
+ * workspace and nobody else is on this device: the confirmation sheet).
  */
 presence: string, 
 /**

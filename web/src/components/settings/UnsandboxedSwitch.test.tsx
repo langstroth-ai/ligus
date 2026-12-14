@@ -14,7 +14,7 @@ vi.mock("@/lib/ipc", () => ({
 vi.mock("@/components/Toast", () => ({ toast: { success: vi.fn(), error: vi.fn() }, errMsg: (e: unknown) => String(e) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { UnsandboxedSheet, switchLine } from "./UnsandboxedSwitch";
+import { UnsandboxedSheet, confirmWords, switchLine } from "./UnsandboxedSwitch";
 
 const base: SandboxSwitchDto = {
   unsandboxed: false,
@@ -105,5 +105,13 @@ describe("switchLine", () => {
     expect(switchLine(base)).toBe("Off: your agents run in the sandbox.");
     expect(switchLine({ ...base, unsandboxed: true })).toBe("On until you quit Ligus: your own turns in workspaces where you're the only member; Ligus's own data stays guarded.");
     expect(switchLine({ ...base, unsandboxed: true, guard: "off", sharedWorkspaces: true })).toContain("also in shared workspaces; no protection at all");
+  });
+});
+
+describe("confirmWords", () => {
+  it("never asks for a passkey while security is off", () => {
+    expect(confirmWords(base)).toBe("Touch ID or your password");
+    expect(confirmWords({ ...base, presence: "passkey" })).toBe("your passkey");
+    expect(confirmWords({ ...base, presence: "click" })).toBe("a click");
   });
 });
