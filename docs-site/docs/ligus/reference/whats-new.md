@@ -4,6 +4,33 @@ Changes in each release, newest first, with links to where each is documented.
 Full release notes are on the
 [GitHub releases page](https://github.com/langstroth-ai/ligus/releases).
 
+## 0.8.3
+
+A cancelled passkey prompt no longer leaves the first run stuck, dialogs and
+the window fit small screens, and a step that needs a passkey you don't have
+explains how to get one. Update the desktop app.
+
+### New
+
+- **Help when a step needs a passkey you don't have.** The passkey sheet,
+  **Add a phone** and **Add a computer** explain what a passkey is and how to
+  get one, and offer **Set up passkey** in place. The `ligus` CLI points to
+  Settings → Passkeys & keys in the desktop app.
+
+### Fixed
+
+- **A cancelled passkey prompt no longer freezes the first run.** Closing
+  Windows Hello or Touch ID, or choosing **Cancel**, makes every button work
+  again, and the Security row says the passkey wasn't created. See
+  [First launch](../getting-started/first-launch.md).
+- **A closed passkey prompt is a calm note**, not an error, in Settings,
+  Add workspace and the approval sheet.
+- **Dialogs fit small windows**: their content scrolls, and the title and
+  buttons stay in view.
+- **The window fits the screen** it opens on, above the taskbar.
+
+Using Ligus on your own without a passkey at all is coming in 0.10.
+
 ## 0.8.2
 
 Chats no longer get stuck on "generating" or draw your message twice. Stop and
