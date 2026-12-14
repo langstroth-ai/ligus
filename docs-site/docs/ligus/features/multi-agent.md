@@ -118,7 +118,7 @@ Members have two independent axes:
   Drives permissions (who can change policy, delete chats, approve, …)
   and is the axis you can mention as a group (`@owners`, …).
 - **Functional title** — free text like *Lead*, *QA*, *PM* (set in the
-  People pane). Optional; empty = a flat/equal team. Titles are shown in
+  People & hosts pane). Optional; empty = a flat/equal team. Titles are shown in
   the roster to help humans and agents decide **who** to address, but you
   reach that person by their name/handle, not `@title`.
 

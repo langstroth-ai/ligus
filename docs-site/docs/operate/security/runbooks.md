@@ -8,7 +8,7 @@ says what the step achieves and what it doesn't. Background:
     **Revoking** a device or removing a member stops their **new events**
     from being accepted. **Rotating** the workspace key stops them from
     **reading new traffic**. You usually need both. **Remove & revoke** on a
-    member (People pane) does both; **Settings → Passkeys & keys → Rotate
+    member (People & hosts pane) does both; **Settings → Passkeys & keys → Rotate
     workspace key** rotates on its own. A rotation is a signed event on the
     workspace's config log, sealed to the key-agreement keys every remaining
     member's devices published themselves, `ligus serve` and `ligus worker`
@@ -149,7 +149,7 @@ can act as that device and read everything it could.
 
 ## Offboarding a person {#offboarding}
 
-1. **Admin, People pane → Members → Remove & revoke** on the person. This
+1. **Admin, People & hosts pane → People → Remove & revoke** on the person. This
    removes them from the roster and rotates the workspace key, sealed to
    every remaining member's devices (desktops, `ligus serve` and `ligus
    worker` boxes). The toast says whether the key was rotated ("No relay
@@ -177,8 +177,8 @@ can act as that device and read everything it could.
 For a `ligus serve` or `ligus worker` box that is its own member (see
 [Admitting a box](../ops/admitting-a-box.md)).
 
-1. **Admin, People pane → Members → Remove & revoke** on the box's member,
-   or, on the desktop that generated its bootstrap, **People → Relay members → Remove** on its `ligus-box:` identity. Either one removes
+1. **Admin, People & hosts pane → Hosts → Remove & revoke** in the box's **⋯** menu,
+   or, on the desktop that generated its bootstrap, **People & hosts → Relay only → Remove** on its `ligus-box:` identity. Either one removes
    the box's member from the workspace roster and then rotates the
    workspace key to the members who remain. The relay-roster path also
    takes the box off the relay, and for a box that never joined it closes

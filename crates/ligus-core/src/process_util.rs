@@ -290,6 +290,20 @@ mod tests {
         assert!(env.is_empty(), "{env:?}");
     }
 
+    /// A tool's own settings exported where Ligus runs (aider-mcp's
+    /// `AIDER_*`) don't reach an MCP server or agent: the docs tell users to
+    /// set them in the server's command (`env NAME=value server`) instead.
+    #[test]
+    fn child_env_drops_tool_settings_from_parent() {
+        let parent: Vec<(OsString, OsString)> = [("PATH", "/usr/bin"), ("AIDER_MCP_TIMEOUT_SECONDS", "1200"), ("AIDER_BINARY", "/opt/aider")]
+            .iter()
+            .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+            .collect();
+        let env = super::child_env_from(parent, &Default::default());
+        let names: Vec<_> = env.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["PATH"]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn hardened_git_ignores_repo_hooks_and_fsmonitor() {

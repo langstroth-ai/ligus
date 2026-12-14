@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { WorkflowsPane, statusTone, statusLabel, readingOrder, UNDO_MS, workflowDeleteConsequences } from "./WorkflowsPane";
+import { WorkflowDefinitionsSection, WorkflowRunRows, statusTone, statusLabel, readingOrder, UNDO_MS, workflowDeleteConsequences } from "./WorkflowsPane";
+import { useWorkflowRuns } from "@/lib/queries";
 import { DialogHost } from "@/components/Dialog";
 import * as ipc from "@/lib/ipc";
 
@@ -64,17 +65,25 @@ vi.mock("@/components/Toast", () => ({
   errMsg: (e: unknown) => String(e),
 }));
 
+// The definitions (Agents & tools > Workflows) and the runs (Session > Task)
+// as the inspector shows them.
+function Runs({ sessionId }: { sessionId: string }) {
+  const runs = useWorkflowRuns(sessionId);
+  return <WorkflowRunRows sessionId={sessionId} runs={runs.data ?? []} />;
+}
+
 function setup() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={qc}>
-      <WorkflowsPane sessionId="s1" />
+      <WorkflowDefinitionsSection sessionId="s1" />
+      <Runs sessionId="s1" />
       <DialogHost />
     </QueryClientProvider>,
   );
 }
 
-describe("WorkflowsPane", () => {
+describe("Workflows", () => {
   beforeEach(() => vi.clearAllMocks());
 
   it("lists definitions and runs with node chips", async () => {
@@ -161,7 +170,7 @@ describe("WorkflowsPane", () => {
   });
 });
 
-describe("WorkflowsPane: deleting a workflow", () => {
+describe("Workflows: deleting a workflow", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -241,14 +250,16 @@ describe("WorkflowsPane: deleting a workflow", () => {
   });
 });
 
-describe("WorkflowsPane: help", () => {
-  it("has a ? link to the docs instead of an intro paragraph", async () => {
+describe("Workflows: help", () => {
+  it("explains itself behind the section's ?, not in a paragraph", async () => {
     setup();
     await screen.findAllByText("Review gate");
-    const help = screen.getByTestId("pane-help");
-    expect(help).toHaveAttribute("href", "https://docs.langstroth.ai/ligus/features/workflows/");
-    expect(help.getAttribute("aria-label")).toContain("Multi-stage agent pipelines");
-    expect(screen.queryByText(/^Multi-stage agent pipelines/)).toBeNull();
+    const help = screen.getByRole("button", { name: "About Workflows" });
+    expect(help).toHaveAttribute("data-help", "workflows.getting");
+    // The explanation is the ?'s description, never a paragraph on screen.
+    expect(help.getAttribute("aria-describedby")).toBeTruthy();
+    expect(screen.getAllByText(/^Multi-stage agent pipelines/).every((el) => el.classList.contains("sr-only"))).toBe(true);
+    expect(screen.getByText("this chat")).toBeInTheDocument();
   });
 });
 

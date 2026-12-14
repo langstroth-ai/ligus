@@ -15,7 +15,7 @@
 //!   box (no request) it is a plain bearer `hivews1:` code: keep it in a
 //!   Secret, single use, and short-lived.
 //!
-//! The event-log rules are in `ligus_core::admission`.
+//! The event-log rules are in `crate::admission`.
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -51,16 +51,16 @@ pub struct JoinRequest {
     /// reads the request (and seals X25519-only), and outside the
     /// fingerprint, so both sides show the same one across versions. Bound
     /// to the box by [`Self::mlkem_signature`] ([`crate::hybrid_binding`]).
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "ligus_core::b64_serde::opt")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::b64_serde::opt")]
     pub mlkem_public: Option<Vec<u8>>,
     /// Ed25519 by the box's device key over its ML-KEM key.
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "ligus_core::b64_serde::opt")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::b64_serde::opt")]
     pub mlkem_signature: Option<Vec<u8>>,
 }
 
 impl JoinRequest {
     /// This request with the box's ML-KEM key, signed by its device key.
-    pub fn with_mlkem(mut self, device: &ligus_core::crypto::SigningKeypair, mlkem_public: Option<[u8; ligus_core::e2ee::MLKEM768_PUBLIC_LEN]>) -> Self {
+    pub fn with_mlkem(mut self, device: &crate::crypto::SigningKeypair, mlkem_public: Option<[u8; crate::e2ee::MLKEM768_PUBLIC_LEN]>) -> Self {
         self.mlkem_signature = mlkem_public.map(|m| crate::hybrid_binding::sign(device, self.device_id, &self.ka_public, &m));
         self.mlkem_public = mlkem_public.map(|m| m.to_vec());
         self
@@ -131,7 +131,7 @@ impl JoinRequest {
         }
         // A box's device id is the one its key derives: an admission bound to
         // the request names the device that key is.
-        if r.device_id != ligus_core::crypto::device_id_for(ligus_core::crypto::SigAlg::Ed25519, &r.device_public_key) {
+        if r.device_id != crate::crypto::device_id_for(crate::crypto::SigAlg::Ed25519, &r.device_public_key) {
             return Err("the join request's device id isn't the one its key derives".into());
         }
         Ok(r)
@@ -139,7 +139,7 @@ impl JoinRequest {
 
     /// Seal `invite` (a `hivews1:` code) to this box: `ligusadmit1:…`.
     pub fn seal(&self, invite: &str) -> Result<String, String> {
-        let blob = ligus_core::e2ee::seal_for(&self.ka_public, self.mlkem_public.as_deref(), invite.as_bytes())
+        let blob = crate::e2ee::seal_for(&self.ka_public, self.mlkem_public.as_deref(), invite.as_bytes())
             .map_err(|e| e.to_string())?;
         let json = serde_json::to_vec(&blob).map_err(|e| e.to_string())?;
         Ok(format!("{SEALED_PREFIX}{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json)))
@@ -159,7 +159,7 @@ pub fn clamp_label(label: &str) -> String {
 
 /// The `hivews1:` invite inside an admission code: opened with this box's
 /// key-agreement key when sealed, as is when it is a bearer code.
-pub fn open_admission(code: &str, ka: &ligus_core::KeyAgreementKeypair) -> Result<String, String> {
+pub fn open_admission(code: &str, ka: &crate::KeyAgreementKeypair) -> Result<String, String> {
     let code = code.trim();
     if code.len() > MAX_CODE_LEN {
         return Err("that admission code is too long".into());
@@ -173,10 +173,10 @@ pub fn open_admission(code: &str, ka: &ligus_core::KeyAgreementKeypair) -> Resul
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body.trim().as_bytes())
         .map_err(|_| "the admission code isn't valid base64url")?;
-    let blob: ligus_core::SealedBlob = serde_json::from_slice(&bytes).map_err(|_| "the admission code is malformed")?;
+    let blob: crate::SealedBlob = serde_json::from_slice(&bytes).map_err(|_| "the admission code is malformed")?;
     crate::hybrid_binding::note_if_downgraded(ka, &blob, "admission code");
     let plain = zeroize::Zeroizing::new(
-        ligus_core::e2ee::open(ka, &blob).map_err(|_| "this admission code was sealed to another box".to_string())?,
+        crate::e2ee::open(ka, &blob).map_err(|_| "this admission code was sealed to another box".to_string())?,
     );
     let s = std::str::from_utf8(&plain).map_err(|_| "the admission code is malformed")?;
     if !s.starts_with("hivews1:") {
@@ -192,7 +192,7 @@ pub const REDEEM_KEY_FIELD: &str = "ak";
 
 /// `invite` (a `hivews1:` code) with its redeem key seed added: what lets its
 /// holder redeem the box admission or person invite
-/// (`ligus_core::admission`).
+/// (`crate::admission`).
 pub fn with_redeem_key(invite: &str, seed: &[u8; 32]) -> Result<String, String> {
     let mut v = invite_json(invite)?;
     let hex: String = seed.iter().map(|b| format!("{b:02x}")).collect();
@@ -238,15 +238,15 @@ mod b64 {
 mod tests {
     use super::*;
 
-    fn request(ka: &ligus_core::KeyAgreementKeypair) -> JoinRequest {
-        let device = ligus_core::crypto::device_id_for(ligus_core::crypto::SigAlg::Ed25519, &[3; 32]);
+    fn request(ka: &crate::KeyAgreementKeypair) -> JoinRequest {
+        let device = crate::crypto::device_id_for(crate::crypto::SigAlg::Ed25519, &[3; 32]);
         JoinRequest::new(Uuid::new_v4(), device, &[3; 32], &ka.public_key_bytes(), "build-1\n")
     }
 
     /// A join request naming a device id its key doesn't derive is refused.
     #[test]
     fn a_join_request_under_another_device_id_is_refused() {
-        let ka = ligus_core::KeyAgreementKeypair::generate().unwrap();
+        let ka = crate::KeyAgreementKeypair::generate().unwrap();
         let mut r = request(&ka);
         r.device_id = Uuid::new_v4();
         let err = JoinRequest::decode(&r.encode()).unwrap_err();
@@ -256,7 +256,7 @@ mod tests {
     /// A label that isn't its own clamp is refused on decode.
     #[test]
     fn a_join_requests_label_is_bounded_and_clean() {
-        let ka = ligus_core::KeyAgreementKeypair::generate().unwrap();
+        let ka = crate::KeyAgreementKeypair::generate().unwrap();
         let mut r = request(&ka);
         assert_eq!(JoinRequest::decode(&r.encode()).unwrap().label, "build-1");
         r.label = "x".repeat(65);
@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_join_request_round_trips_and_shows_its_fingerprint() {
-        let ka = ligus_core::KeyAgreementKeypair::generate().unwrap();
+        let ka = crate::KeyAgreementKeypair::generate().unwrap();
         let r = request(&ka);
         assert_eq!(r.label, "build-1", "control characters are dropped");
         let back = JoinRequest::decode(&r.encode()).unwrap();
@@ -287,8 +287,8 @@ mod tests {
         // `account_id`, so a request swapped in transit (the box's device key
         // kept, its key-agreement key or account replaced) must not show the
         // fingerprint the box printed.
-        let ka = ligus_core::KeyAgreementKeypair::generate().unwrap();
-        let mitm = ligus_core::KeyAgreementKeypair::generate().unwrap();
+        let ka = crate::KeyAgreementKeypair::generate().unwrap();
+        let mitm = crate::KeyAgreementKeypair::generate().unwrap();
         let r = request(&ka);
         let mut swapped_ka = r.clone();
         swapped_ka.ka_public = mitm.public_key_bytes().to_vec();
@@ -326,8 +326,8 @@ mod tests {
 
     #[test]
     fn a_sealed_admission_opens_only_on_the_box_that_asked() {
-        let ka = ligus_core::KeyAgreementKeypair::generate().unwrap();
-        let other = ligus_core::KeyAgreementKeypair::generate().unwrap();
+        let ka = crate::KeyAgreementKeypair::generate().unwrap();
+        let other = crate::KeyAgreementKeypair::generate().unwrap();
         let sealed = request(&ka).seal("hivews1:secret").unwrap();
         assert!(sealed.starts_with(SEALED_PREFIX));
         assert!(!sealed.contains("secret"));

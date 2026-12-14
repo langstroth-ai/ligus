@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { qk, useAgents, useWorkflows, useWorkspaceHosts } from "@/lib/queries";
 import {
-  listAgents,
-  listWorkflows,
-  listWorkflowRuns,
   removeWorkflow,
   setWorkflowEnabled,
   workflowChangeRequest,
@@ -12,11 +10,9 @@ import {
   cancelWorkflowRun,
   resumeWorkflowRun,
   handOverWorkflowRun,
-  listWorkspaceHosts,
   voteProposal,
   onWorkflowRun,
   onChatStream,
-  onWorkspaceSynced,
   type WorkflowDefinitionDto,
   type WorkflowNodeDto,
   type WorkflowRunDto,
@@ -25,12 +21,11 @@ import {
 } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
 import { confirmDialog } from "@/components/Dialog";
-import { Badge, Button, Section, ErrorState, LinkButton, RowList } from "@/components/ui";
+import { Badge, Button, EmptyHint, ErrorState, LinkButton, MetaTag, RowList, Section } from "@/components/ui";
 import { useRowMenu } from "@/components/RowMenu";
-import { PANE_DOCS } from "@/lib/docs";
 import { IconChevronRight, IconLock } from "@/lib/icons";
 import { Sheet } from "@/components/kit/Sheet";
-import { RailFrame, EmptyHint, fieldStyle } from "@/components/RightRail";
+import { fieldStyle } from "@/components/inspector/RailFrame";
 import { RunLeaseLine } from "@/components/guards/RunLeaseLine";
 
 /// Visual tone for a node/run status chip. Exported for tests.
@@ -81,8 +76,8 @@ export function readingOrder(nodes: WorkflowNodeDto[]): WorkflowNodeDto[] {
 }
 
 /// A read-only rendering of a definition's stages: who runs each one, what
-/// it waits for, its prompt, and how a gate decides. Shared by the Workflows
-/// pane and workflow proposals in the Review pane.
+/// it waits for, its prompt, and how a gate decides. Shared by the workflow
+/// definitions and workflow proposals in the Review pane.
 export function WorkflowStages({
   nodes,
   agentName,
@@ -128,103 +123,83 @@ export function WorkflowStages({
   );
 }
 
-export function WorkflowsPane({ sessionId }: { sessionId: string }) {
+/// Keeps this chat's workflow definitions and runs fresh while the inspector
+/// is open: the engine emits workflow://run on every persisted transition
+/// (gates also create proposals, stages post chat messages), and an approved
+/// workflow proposal adds a definition once its turn lands. Syncs refresh
+/// both through the event bridge.
+export function useWorkflowEvents(sessionId: string) {
   const qc = useQueryClient();
-  const workflows = useQuery({
-    queryKey: ["workflows", sessionId],
-    queryFn: () => listWorkflows(sessionId),
-  });
-  const runs = useQuery({
-    queryKey: ["workflow-runs", sessionId],
-    queryFn: () => listWorkflowRuns(sessionId),
-  });
-  const agents = useQuery({
-    queryKey: ["agents", sessionId],
-    queryFn: () => listAgents(sessionId),
-  });
-  // Online devices, for the "hand over to" picker on a run whose driver
-  // stopped beating.
-  const hosts = useQuery({ queryKey: ["workspace-hosts"], queryFn: listWorkspaceHosts });
-  const agentName = (id: string) => agents.data?.find((a) => a.id === id)?.name;
-  const deletes = usePendingDeletes(sessionId);
-
-  // Live run updates: the engine emits workflow://run on every persisted
-  // transition; gates also create proposals and stages post chat messages.
   useEffect(() => {
-    const unlisten = onWorkflowRun((e) => {
+    if (!sessionId) return;
+    const unlistenRun = onWorkflowRun((e) => {
       if (e.sessionId !== sessionId) return;
-      qc.invalidateQueries({ queryKey: ["workflow-runs", sessionId] });
-      qc.invalidateQueries({ queryKey: ["proposals", sessionId] });
-      qc.invalidateQueries({ queryKey: ["chat", sessionId] });
+      qc.invalidateQueries({ queryKey: qk.workflowRuns(sessionId) });
+      qc.invalidateQueries({ queryKey: qk.proposals(sessionId) });
+      qc.invalidateQueries({ queryKey: qk.chat(sessionId) });
     });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, [sessionId, qc]);
-
-  // An approved workflow proposal adds a definition (here or on a teammate's
-  // device, arriving via sync), so refresh after turns and syncs.
-  useEffect(() => {
     const unlistenStream = onChatStream((e) => {
       if (e.sessionId === sessionId && e.phase !== "delta") {
-        qc.invalidateQueries({ queryKey: ["workflows", sessionId] });
+        qc.invalidateQueries({ queryKey: qk.workflows(sessionId) });
       }
     });
-    const unlistenSync = onWorkspaceSynced(() => {
-      qc.invalidateQueries({ queryKey: ["workflows", sessionId] });
-      qc.invalidateQueries({ queryKey: ["workflow-runs", sessionId] });
-    });
     return () => {
+      unlistenRun.then((fn) => fn());
       unlistenStream.then((fn) => fn());
-      unlistenSync.then((fn) => fn());
     };
   }, [sessionId, qc]);
+}
 
+/// A run is live while it runs or waits at a gate.
+export function runIsLive(run: WorkflowRunDto): boolean {
+  return run.status === "running" || run.status === "awaitingGate";
+}
+
+/// The workflow definitions of this chat (the Agents & tools pane): run one,
+/// pause it, ask an agent to change it, or delete it (with undo).
+export function WorkflowDefinitionsSection({ sessionId }: { sessionId: string }) {
+  const workflows = useWorkflows(sessionId);
+  const agents = useAgents(sessionId);
+  const agentName = (id: string) => agents.data?.find((a) => a.id === id)?.name;
+  const deletes = usePendingDeletes(sessionId);
   return (
-    <RailFrame
+    <Section
       title="Workflows"
-      about="Multi-stage agent pipelines with approval gates. Agents write them; you approve, run and pause them."
-      docs={PANE_DOCS.workflows}
+      help="workflows.getting"
+      info="Multi-stage agent pipelines with approval gates, kept with this chat. Ask an agent here to set one up, e.g. “build a workflow that drafts, reviews, and waits for my approval”. It arrives in Review; approve it and it shows up here. Its runs show under Session."
+      tag={<MetaTag>this chat</MetaTag>}
     >
-      <Section
-        title="Definitions"
-        help="workflows.getting" info="Ask an agent in this chat to set one up, e.g. “build a workflow that drafts, reviews, and waits for my approval”. It arrives in the Review pane; approve it and it shows up here."
-      >
-        <RowList label="Workflow definitions">
-          {(workflows.data ?? []).map((wf) =>
-            deletes.pending.has(wf.id) ? (
-              <DeletedRow key={wf.id} name={wf.name} onUndo={() => deletes.undo(wf.id)} />
-            ) : (
-              <DefinitionRow
-                key={wf.id}
-                sessionId={sessionId}
-                wf={wf}
-                agentName={agentName}
-                onDelete={() => deletes.schedule(wf.id)}
-              />
-            ),
-          )}
-        </RowList>
-        {workflows.isError ? (
-          <ErrorState text="Couldn't load workflows." onRetry={() => void workflows.refetch()} />
-        ) : (
-          (workflows.data ?? []).length === 0 && <EmptyHint text="No workflows yet." />
+      <RowList label="Workflow definitions">
+        {(workflows.data ?? []).map((wf) =>
+          deletes.pending.has(wf.id) ? (
+            <DeletedRow key={wf.id} name={wf.name} onUndo={() => deletes.undo(wf.id)} />
+          ) : (
+            <DefinitionRow key={wf.id} sessionId={sessionId} wf={wf} agentName={agentName} onDelete={() => deletes.schedule(wf.id)} />
+          ),
         )}
-      </Section>
+      </RowList>
+      {workflows.isError ? (
+        <ErrorState text="Couldn't load workflows." onRetry={() => void workflows.refetch()} />
+      ) : (
+        (workflows.data ?? []).length === 0 && <EmptyHint text="No workflows yet." />
+      )}
+    </Section>
+  );
+}
 
-      <Section title="Runs">
-        <RowList label="Workflow runs">
-          {(runs.data ?? []).map((run) => (
-            <RunRow key={run.id} sessionId={sessionId} run={run} hosts={hosts.data ?? []} />
-          ))}
-        </RowList>
-        {runs.isError ? (
-          <ErrorState text="Couldn't load runs." onRetry={() => void runs.refetch()} />
-        ) : (
-          (runs.data ?? []).length === 0 && <EmptyHint text="No runs yet." />
-        )}
-      </Section>
-    </RailFrame>
+/// This chat's workflow runs (Session > Task): each run's stages, the gate
+/// decisions it waits on, its lease and its first error.
+export function WorkflowRunRows({ sessionId, runs }: { sessionId: string; runs: WorkflowRunDto[] }) {
+  // Online devices, for the "hand over to" picker on a run whose driver
+  // stopped beating.
+  const hosts = useWorkspaceHosts();
+  if (runs.length === 0) return null;
+  return (
+    <RowList label="Workflow runs">
+      {runs.map((run) => (
+        <RunRow key={run.id} sessionId={sessionId} run={run} hosts={hosts.data ?? []} />
+      ))}
+    </RowList>
   );
 }
 
@@ -362,7 +337,7 @@ function DefinitionRow({
         },
         () => {
           toggle("change");
-          toast.success("Asked the agent. Its revision will arrive in the Review pane.");
+          toast.success("Asked the agent. Its revision will arrive in Review.");
           qc.invalidateQueries({ queryKey: ["chat", sessionId] });
         },
       );
@@ -455,9 +430,9 @@ function DefinitionRow({
   );
 }
 
-function RunRow({ sessionId, run, hosts }: { sessionId: string; run: WorkflowRunDto; hosts: WorkspaceHostDto[] }) {
+export function RunRow({ sessionId, run, hosts }: { sessionId: string; run: WorkflowRunDto; hosts: WorkspaceHostDto[] }) {
   const qc = useQueryClient();
-  const live = run.status === "running" || run.status === "awaitingGate";
+  const live = runIsLive(run);
   // A resumable run in an interruptible state whose in-process driver is gone
   // (e.g. after an app restart). When the driver is alive, Resume would only
   // return "already being driven", so hide it.

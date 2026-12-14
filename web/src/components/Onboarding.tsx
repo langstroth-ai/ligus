@@ -28,6 +28,7 @@ import { InfoTip } from "@/components/ui";
 import { LinkThisDevice } from "@/components/LinkThisDevice";
 import { AddAgentSheet } from "@/components/setup/AddAgentSheet";
 import { fileToAvatarDataUrl } from "@/lib/avatar";
+import { PASSKEY_NOT_CREATED, RECOVERY_KEY_NOT_CREATED, isPasskeyDismissal } from "@/lib/passkeyNote";
 import { agentsHeadline, canStart, firstWorkspaceName, foundAgents, secureFrom, type SecureState } from "@/lib/firstRun";
 
 // backgroundColor (not the `background` shorthand) so the global `select`
@@ -76,6 +77,9 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
   // Security: the passkey, then the recovery key's words (shown once).
   const [secure, setSecure] = useState<SecureState>("none");
   const [words, setWords] = useState<string | null>(null);
+  // A passkey step that ended without one (the system dialog closed, Cancel,
+  // a timeout, an error): one calm line, never a stuck screen.
+  const [secureNote, setSecureNote] = useState<string | null>(null);
 
   useEffect(() => {
     void (async () => {
@@ -183,16 +187,33 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
 
   /// Security's one button: the passkey, then the recovery key (each is one
   /// confirmation in the system's passkey dialog). A failure keeps what was
-  /// made; the retry makes only what's missing.
+  /// made; the retry makes only what's missing. A ceremony the person didn't
+  /// go through with (the dialog closed, Cancel, a timeout) is one calm line
+  /// saying which part wasn't made; any other failure shows as the error it
+  /// is. Either way every button works again: Set up (or Create a recovery
+  /// key) retries, Start goes on without it.
   const secureNow = () => {
     if (needName()) return;
+    setSecureNote(null);
     void run(async () => {
       await ensureWorkspace();
       if (secure === "none") {
-        await passkeyRegister("Passkey");
+        try {
+          await passkeyRegister("Passkey");
+        } catch (e) {
+          if (!isPasskeyDismissal(e)) throw e;
+          setSecureNote(PASSKEY_NOT_CREATED);
+          return;
+        }
         setSecure("passkey");
       }
-      setWords(await recoveryKeyCreate());
+      try {
+        setWords(await recoveryKeyCreate());
+      } catch (e) {
+        if (!isPasskeyDismissal(e)) throw e;
+        setSecureNote(RECOVERY_KEY_NOT_CREATED);
+        return;
+      }
       setSecure("words");
     });
   };
@@ -406,6 +427,11 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
                   <div className="text-xs" style={soft}>
                     Needed before you invite people. Or later, in Settings → Passkeys & keys.
                   </div>
+                  {secureNote && (
+                    <div className="mt-1 text-xs" style={soft} role="status" data-testid="first-run-passkey-note">
+                      {secureNote}
+                    </div>
+                  )}
                 </div>
                 <button className={outline} style={{ borderColor: "var(--ligus-line)" }} disabled={busy} onClick={secureNow}>
                   {secure === "passkey" ? "Create a recovery key" : "Set up"}

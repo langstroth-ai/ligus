@@ -23,6 +23,8 @@ use std::time::Duration;
 /// of every event whose terminating blank line has arrived. Only complete lines
 /// (those ending in `\n`, optionally preceded by `\r`) are consumed, so bytes
 /// straddling a chunk boundary are buffered until the rest arrives.
+/// [`SseDecoder::feed_frames`] also gives each event's `event:` type and the
+/// comment lines (`: connected`).
 #[derive(Default)]
 pub struct SseDecoder {
     /// Bytes received but not yet forming a complete (newline-terminated) line.
@@ -35,6 +37,17 @@ pub struct SseDecoder {
     /// comment-then-blank-line (the keep-alive/connected frames) dispatches
     /// nothing.
     has_data: bool,
+    /// The current event's `event:` field, if any.
+    event: Option<String>,
+}
+
+/// One decoded piece of an SSE stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SseFrame {
+    /// A comment line, without its `:` (`connected`, `keep-alive`).
+    Comment(String),
+    /// An event: its `event:` type (`None`: the default, a nudge) and data.
+    Event { event: Option<String>, data: String },
 }
 
 impl SseDecoder {
@@ -46,8 +59,19 @@ impl SseDecoder {
     /// by this chunk (in order). Comment lines (`:` prefix) and non-`data`
     /// fields are ignored; a blank line dispatches the buffered event.
     pub fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
+        self.feed_frames(chunk)
+            .into_iter()
+            .filter_map(|f| match f {
+                SseFrame::Event { data, .. } => Some(data),
+                SseFrame::Comment(_) => None,
+            })
+            .collect()
+    }
+
+    /// Like [`feed`](Self::feed), keeping each event's type and the comments.
+    pub fn feed_frames(&mut self, chunk: &[u8]) -> Vec<SseFrame> {
         self.buf.extend_from_slice(chunk);
-        let mut events = Vec::new();
+        let mut frames = Vec::new();
         // Consume every complete line currently in the buffer. A line is only
         // extracted once its `\n` is present, so a partial line (or a multi-byte
         // char split across chunks) stays buffered until the rest arrives.
@@ -61,12 +85,14 @@ impl SseDecoder {
             if line.is_empty() {
                 // Blank line: dispatch the buffered event (if it had data).
                 if self.has_data {
-                    events.push(std::mem::take(&mut self.data));
+                    frames.push(SseFrame::Event { event: self.event.take(), data: std::mem::take(&mut self.data) });
                 }
                 self.data.clear();
                 self.has_data = false;
-            } else if line.starts_with(':') {
-                // Comment (`: connected`, `: keep-alive`) — ignore.
+                self.event = None;
+            } else if let Some(c) = line.strip_prefix(':') {
+                // Comment (`: connected`, `: keep-alive`).
+                frames.push(SseFrame::Comment(c.trim().to_string()));
             } else if let Some(rest) = line.strip_prefix("data:") {
                 // A single optional leading space after the colon is stripped.
                 let rest = rest.strip_prefix(' ').unwrap_or(rest);
@@ -75,12 +101,13 @@ impl SseDecoder {
                 }
                 self.data.push_str(rest);
                 self.has_data = true;
+            } else if let Some(rest) = line.strip_prefix("event:") {
+                self.event = Some(rest.strip_prefix(' ').unwrap_or(rest).to_string());
             } else {
-                // Other fields (`event:`, `id:`, `retry:`) — irrelevant to a
-                // pure nudge; ignore.
+                // Other fields (`id:`, `retry:`) — ignore.
             }
         }
-        events
+        frames
     }
 }
 
@@ -256,6 +283,22 @@ mod tests {
         let mut d = SseDecoder::new();
         let events = d.feed(b"data: a\ndata: b\n\n");
         assert_eq!(events, vec!["a\nb".to_string()]);
+    }
+
+    #[test]
+    fn typed_frames_keep_their_event_and_comments() {
+        let mut d = SseDecoder::new();
+        let frames = d.feed_frames(b": connected\n\ndata: {\"seq\":3}\n\nevent: presence\ndata: {\"state\":\"resync\"}\n\ndata: {\"seq\":4}\n\n");
+        assert_eq!(
+            frames,
+            vec![
+                SseFrame::Comment("connected".into()),
+                SseFrame::Event { event: None, data: "{\"seq\":3}".into() },
+                SseFrame::Event { event: Some("presence".into()), data: "{\"state\":\"resync\"}".into() },
+                // The type doesn't carry over to the next event.
+                SseFrame::Event { event: None, data: "{\"seq\":4}".into() },
+            ]
+        );
     }
 
     #[test]

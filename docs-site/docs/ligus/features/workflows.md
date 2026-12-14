@@ -49,9 +49,13 @@ A phone's approval doesn't add the workflow by itself: once it is
 approved, **Implement** on a desktop adds it. See
 [Ligus on your phone](phone-app.md).
 
-## The Workflows pane
+## Workflows in the inspector {#the-workflows-pane}
 
-Open **Workflows** in the right rail. For each workflow you get:
+A chat's workflows are listed under **Workflows** in the inspector's
+[Agents & tools](right-rail.md#agents-and-tools) pane; its runs, live and
+past, are under **Task** in [Session](right-rail.md#session), and a run
+stopped at a gate also shows in Review's **Queue**. For each workflow you
+get:
 
 - the name, description and a **paused** badge when it's paused;
 - **show stages**: each stage in order, the agent that runs it (or the
@@ -65,7 +69,7 @@ Open **Workflows** in the right rail. For each workflow you get:
   chat. Ligus asks first and says what goes (the workflow and its stages);
   runs already going finish and past runs stay in the history. For a few
   seconds afterwards the card reads *Deleted "…"* with **Undo**; nothing is
-  sent until that passes (or you close the pane);
+  sent until that passes (or you close the inspector);
 - **Ask an agent to change this**: type what should change. Ligus posts a
   message to the chat with your request and the current definition, the
   agent answers with a revision, and the revision arrives in the Review

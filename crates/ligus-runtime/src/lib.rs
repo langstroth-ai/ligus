@@ -25,8 +25,10 @@ mod agent_access_tests;
 #[cfg(test)]
 mod dispatch_outcome_tests;
 pub mod author_gate;
-pub mod box_admission;
-pub mod hybrid_binding;
+/// Box admissions on the wire (`ligusjoin1:`, `ligusadmit1:`); in `ligus_core`.
+pub use ligus_core::box_admission;
+/// The device-bound ML-KEM key of a join or link request; in `ligus_core`.
+pub use ligus_core::hybrid_binding;
 #[cfg(test)]
 mod hybrid_channels_tests;
 pub mod builtin_tools;
@@ -96,6 +98,7 @@ pub mod repos;
 pub mod proposal_preflight;
 pub mod provider;
 pub mod relay_client;
+pub mod relay_push;
 pub mod relay_refusal;
 pub mod remote_manifest;
 pub mod retrieval;

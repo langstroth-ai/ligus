@@ -43,6 +43,13 @@ Once you choose **Set up**, the recovery key's 24 words are shown once, and
 was made but the recovery key wasn't, the button says **Create a recovery
 key** and makes only that.
 
+If you close the system passkey dialog (Windows Hello, Touch ID), the
+**Create a passkey** sheet stays up and offers your browser instead, or
+**Cancel**. Cancelling, a timeout or an error leaves nothing half-made: every
+button works again and the row says "Passkey not created. You can try again
+or skip; it's optional." **Set up** tries again; **Start** goes on without
+it.
+
 The agent row's sheet is the same **Add an agent** sheet as everywhere
 else (see [Add an agent](../getting-started/set-up.md#add-an-agent)), with
 the best source found already picked and a test turn on. An agent that runs
@@ -142,7 +149,7 @@ id = "anthropic"
 name = "Anthropic"
 provider = "anthropic"
 kind = "remote"
-endpoint = "https://api.anthropic.com"
+endpoint = ""      # Anthropic's own; a proxy takes its full Messages URL
 preferred_model = "claude-sonnet-4-5"
 supports_tools = true
 

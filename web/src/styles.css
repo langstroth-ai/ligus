@@ -227,7 +227,11 @@
   display: flex; gap: 11px; padding: calc(var(--gap-turn) / 2) 12px; border-radius: 8px; position: relative; outline: none;
 }
 /* Hairline between consecutive turns (a quiet divider, not a card edge). */
-.tt + .tt { border-top: 1px solid var(--ligus-hairline); }
+.tt + .tt,
+/* The transcript wraps each stored turn in its own row (it is windowed), so
+   carry the hairline across rows and onto the live turn after the last one. */
+[data-vrow]:has(> .tt:last-child) + [data-vrow] > .tt:first-child,
+.chat-transcript:has([data-vrow]:last-child > .tt:last-child) + .tt { border-top: 1px solid var(--ligus-hairline); }
 .tt:hover { background: var(--ligus-hover); }
 .tt:focus-visible { outline: 2px solid var(--tr); outline-offset: -2px; }
 .tt.human { --turn-accent: var(--ligus-accent-warm); }

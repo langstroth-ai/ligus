@@ -67,7 +67,7 @@ dial peer (from its rendezvous publication)
         → return PeerIdentity, mode = "relay"
 ```
 
-The People pane labels each active peer link with its mode so the
+The People & hosts pane labels each active peer link with its mode so the
 user can tell. Performance — direct adds ~5-10ms over the LAN
 baseline; relay-forwarded adds the relay's RTT one extra hop.
 

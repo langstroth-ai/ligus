@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AvatarStack,
   Combobox,
@@ -21,7 +21,10 @@ import {
   presenceColor,
   spellFingerprint,
   visibleRange,
+  renderedIndexes,
+  type VirtualListHandle,
 } from "./index";
+import { KEEP_SELECTION_MAX } from "./VirtualList";
 
 afterEach(() => vi.useRealTimers());
 
@@ -81,6 +84,26 @@ describe("Sheet", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     fireEvent.click(within(dialog).getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("Sheet in a small window", () => {
+  it("scrolls only its body: the header and the footer's actions stay outside the scroll", () => {
+    render(
+      <Sheet title="Tall" side="center" onClose={() => {}} footer={<button>Save</button>}>
+        <div style={{ height: 2000 }}>tall body</div>
+      </Sheet>,
+    );
+    const dialog = screen.getByRole("dialog", { name: "Tall" });
+    const body = within(dialog).getByTestId("sheet-body");
+    const footer = within(dialog).getByTestId("sheet-footer");
+    expect(dialog.className).toMatch(/max-h-\[/);
+    expect(body.className).toMatch(/\bmin-h-0\b.*\bflex-1\b.*\boverflow-y-auto\b/);
+    expect(body).toHaveTextContent("tall body");
+    expect(footer).toContainElement(within(dialog).getByRole("button", { name: "Save" }));
+    expect(body).not.toContainElement(footer);
+    expect(footer.className).toContain("shrink-0");
+    expect(dialog.querySelector("header")!.className).toContain("shrink-0");
   });
 });
 
@@ -294,5 +317,161 @@ describe("VirtualList", () => {
     expect(screen.getByText("row 0")).toBeInTheDocument();
     expect(screen.queryByText("row 500")).not.toBeInTheDocument();
     expect(log.querySelectorAll("[data-index]").length).toBeLessThan(40);
+  });
+
+  it("keeps the rows holding a selection or focus as well as the window", () => {
+    expect(renderedIndexes([10, 12], { selection: null, focus: null }, 100)).toEqual([10, 11, 12]);
+    expect(renderedIndexes([10, 12], { selection: { range: [3, 5], ends: [3, 5] }, focus: 40 }, 100)).toEqual([3, 4, 5, 10, 11, 12, 40]);
+    expect(renderedIndexes([0, 1], { selection: { range: [1, 500], ends: [1] }, focus: 900 }, 4)).toEqual([0, 1, 2, 3]);
+  });
+
+  it("keeps only the end rows of a selection longer than the cap", () => {
+    // Select All in a 2,000-row list: both ends are outside it, so it keeps
+    // no row beyond the window rather than mounting all 2,000.
+    expect(renderedIndexes([10, 12], { selection: { range: [0, 1999], ends: [] }, focus: null }, 2000)).toEqual([10, 11, 12]);
+    // A long drag keeps the rows its ends are in, so the selection survives.
+    expect(renderedIndexes([10, 12], { selection: { range: [3, 3 + KEEP_SELECTION_MAX], ends: [3, 3 + KEEP_SELECTION_MAX] }, focus: null }, 2000)).toEqual([
+      3, 10, 11, 12, 3 + KEEP_SELECTION_MAX,
+    ]);
+  });
+
+  it("renders a list shorter than windowFrom whole, in normal flow", () => {
+    const items = Array.from({ length: 30 }, (_, i) => `row ${i}`);
+    const { container } = render(
+      <VirtualList items={items} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={400} windowFrom={50} />,
+    );
+    const rows = container.querySelectorAll<HTMLElement>("[data-vrow]");
+    expect(rows).toHaveLength(30);
+    expect(rows[0].style.position).toBe("");
+  });
+
+  it("scrolls a row outside the window into it on request", () => {
+    const items = Array.from({ length: 1000 }, (_, i) => `row ${i}`);
+    const handle = { current: null as VirtualListHandle | null };
+    render(<VirtualList ref={handle} items={items} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={40} />);
+    expect(screen.queryByText("row 700")).not.toBeInTheDocument();
+    act(() => {
+      expect(handle.current?.scrollToKey("row 700")).toBe(true);
+    });
+    expect(screen.getByText("row 700")).toBeInTheDocument();
+    expect(handle.current?.scrollToKey("nope")).toBe(false);
+  });
+
+  describe("with layout", () => {
+    // jsdom has no layout: give every row 50px, the scroller a 600px view, and
+    // the scroller's content the list's height, so measuring, following the
+    // end and anchoring run as they do in a browser.
+    const ROW = 50;
+    const restore: (() => void)[] = [];
+    function stub<K extends keyof HTMLElement>(key: K, get: (el: HTMLElement) => unknown) {
+      const proto = HTMLElement.prototype;
+      const prev = Object.getOwnPropertyDescriptor(proto, key) ?? Object.getOwnPropertyDescriptor(Element.prototype, key);
+      Object.defineProperty(proto, key, {
+        configurable: true,
+        get() {
+          const v = get(this as HTMLElement);
+          return v === undefined ? prev?.get?.call(this) : v;
+        },
+      });
+      restore.push(() => {
+        if (prev) Object.defineProperty(proto, key, prev);
+        else delete (proto as unknown as Record<string, unknown>)[key as string];
+      });
+    }
+    const scroller = (el: HTMLElement) => el.firstElementChild?.classList.contains("vlist") ?? false;
+    beforeEach(() => {
+      stub("clientHeight", (el) => (scroller(el) ? 600 : undefined));
+      stub("scrollHeight", (el) => (scroller(el) ? parseFloat((el.firstElementChild as HTMLElement).style.height) || 0 : undefined));
+      const rect = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function (this: Element) {
+        if (this instanceof HTMLElement && this.hasAttribute("data-vrow")) return { top: 0, left: 0, right: 0, bottom: ROW, width: 0, height: ROW, x: 0, y: 0, toJSON() {} } as DOMRect;
+        return rect.call(this);
+      };
+      restore.push(() => {
+        Element.prototype.getBoundingClientRect = rect;
+      });
+    });
+    afterEach(() => {
+      while (restore.length) restore.pop()!();
+    });
+
+    const items = Array.from({ length: 1000 }, (_, i) => `row ${i}`);
+    const scrollEl = (c: HTMLElement) => c.querySelector<HTMLElement>(".overflow-y-auto")!;
+
+    it("follows the end while at the bottom, and a jump away isn't pulled back to it", () => {
+      const handle = { current: null as VirtualListHandle | null };
+      const { container, rerender } = render(
+        <VirtualList ref={handle} items={items} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={40} stickToBottom />,
+      );
+      const el = scrollEl(container);
+      // The reader goes to the end; the rows there get measured.
+      act(() => {
+        el.scrollTop = el.scrollHeight - 600;
+        el.dispatchEvent(new Event("scroll"));
+      });
+      expect(el.scrollTop + 600).toBeGreaterThanOrEqual(el.scrollHeight);
+      // A row arrives at the end: the view follows it.
+      const end = el.scrollHeight;
+      rerender(<VirtualList ref={handle} items={[...items, "row 1000"]} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={40} stickToBottom />);
+      expect(el.scrollHeight).toBe(end + ROW);
+      expect(el.scrollTop).toBe(el.scrollHeight);
+      act(() => {
+        handle.current?.scrollToKey("row 300");
+      });
+      // Measuring the rows the jump brought in must not snap back to the end.
+      const row = screen.getByText("row 300").closest<HTMLElement>("[data-vrow]")!;
+      const top = parseFloat(row.style.top);
+      expect(el.scrollTop).toBeLessThanOrEqual(top);
+      expect(el.scrollTop + 600).toBeGreaterThan(top);
+    });
+
+    it("keeps the row at the top of the view in place while rows above it are measured", () => {
+      const { container, rerender } = render(
+        <VirtualList items={items} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={ROW} />,
+      );
+      const el = scrollEl(container);
+      act(() => {
+        el.scrollTop = 500 * ROW;
+        el.dispatchEvent(new Event("scroll"));
+      });
+      const before = parseFloat(screen.getByText("row 500").closest<HTMLElement>("[data-vrow]")!.style.top) - el.scrollTop;
+      // Five new 50px rows arrive above the view.
+      const more = [...Array.from({ length: 5 }, (_, i) => `new ${i}`), ...items];
+      rerender(<VirtualList items={more} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={ROW} />);
+      const after = parseFloat(screen.getByText("row 500").closest<HTMLElement>("[data-vrow]")!.style.top) - el.scrollTop;
+      expect(after).toBe(before);
+    });
+
+    it("renders the rows at a far scroll position before the next paint", () => {
+      const { container } = render(<VirtualList items={items} itemKey={(s) => s} renderItem={(s) => <div>{s}</div>} estimateHeight={ROW} />);
+      const el = scrollEl(container);
+      expect(screen.queryByText("row 800")).not.toBeInTheDocument();
+      // Outside act: nothing flushes the update unless the list does it itself.
+      const prev = (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT;
+      (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = false;
+      try {
+        el.scrollTop = 800 * ROW;
+        el.dispatchEvent(new Event("scroll"));
+        expect(screen.getByText("row 800")).toBeInTheDocument();
+      } finally {
+        (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = prev;
+      }
+    });
+
+    it("keeps the focused row mounted by key when rows are inserted above it", () => {
+      const list = (xs: string[]) => (
+        <VirtualList items={xs} itemKey={(s) => s} renderItem={(s) => <button type="button">{s}</button>} estimateHeight={ROW} />
+      );
+      const { container, rerender } = render(list(items));
+      const el = scrollEl(container);
+      act(() => screen.getByRole("button", { name: "row 5" }).focus());
+      rerender(list([...Array.from({ length: 3 }, (_, i) => `new ${i}`), ...items]));
+      act(() => {
+        el.scrollTop = 800 * ROW;
+        el.dispatchEvent(new Event("scroll"));
+      });
+      expect(screen.getByRole("button", { name: "row 5" })).toBeInTheDocument();
+      expect(document.activeElement?.textContent).toBe("row 5");
+    });
   });
 });

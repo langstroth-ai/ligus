@@ -1,11 +1,10 @@
 import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useConnectionSettings, useHasIssuerKey, useSyncStatus } from "@/lib/queries";
 import {
-  syncStatus,
   probeRelay,
   type RelayProbeDto,
-  getConnectionSettings,
   updateConnectionSettings,
   p2pMyCode,
   p2pListContacts,
@@ -13,7 +12,6 @@ import {
   p2pRemoveContact,
   p2pShareCode,
   redeemShortCode,
-  hasIssuerKey,
   setRelayIssuerKey,
 } from "@/lib/ipc";
 import {
@@ -61,8 +59,8 @@ const PROBE_ICON: Record<RelayProbeDto["status"], ReactNode> = {
 
 function SyncSection() {
   const qc = useQueryClient();
-  const status = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus });
-  const conn = useQuery({ queryKey: ["connection-settings"], queryFn: getConnectionSettings });
+  const status = useSyncStatus();
+  const conn = useConnectionSettings();
   const s = status.data;
   const c = conn.data;
 
@@ -74,7 +72,7 @@ function SyncSection() {
   // Relay issuer key — mints agent identity tokens for the "Add a remote agent"
   // generator (People pane). Local-only; only the public half sits on the relay.
   const [issuerKey, setIssuerKey] = useState("");
-  const issuerSet = useQuery({ queryKey: ["has-issuer-key"], queryFn: hasIssuerKey });
+  const issuerSet = useHasIssuerKey();
   const saveIssuer = useMutation({
     mutationFn: (k: string) => setRelayIssuerKey(k),
     onSuccess: () => {

@@ -566,7 +566,9 @@ Service and NetworkPolicies).
 | Event streams | 8 open per credential (each tunnel pairing, the phones' token, the operator token), 64 per box; one more answers `429 {"error":"too_many_streams"}` with `Retry-After: 5` |
 | Drafts | `presence`, `admissions` and `phone-actions` drafts are kept per credential (8, 4 and 8 each; 32, 16 and 32 per box) for 5 minutes. A caller sees and spends only its own; a full box answers 503 |
 | Add a phone | codes last 300 s; status long polls up to 25 s; the box republishes a pending request every 10 s; 16 pending, 30 accepted per minute; provisional connections 5 minutes, 8 requests, 4 at once ([Add a phone](#phone-enroll)) |
-| Typing | republish at most every 3 s, expire after 6 s quiet, 30 requests per 10 s, others polled every 2 s while a stream is open |
+| Typing | republish at most every 3 s, expire after 6 s quiet, 30 requests per 10 s, others read every 2 s while a stream is open |
+| Presence (hosts, leases, typing) | on a relay that sends presence events (`GET /v1/capabilities` lists `presence`), read from what the push stream delivers, with one full read when it connects and then at most every 30 s; on an older relay, each read asks the relay as before |
+| Envelope pushes | on a relay that serves batch push, one request per batch (up to its `batchMaxEnvelopes`); otherwise one request per envelope |
 
 There is no separate readiness endpoint; use `/v1/health`. Relay sync state
 shows in the dashboard's built-in section and in `ligus remote status`.

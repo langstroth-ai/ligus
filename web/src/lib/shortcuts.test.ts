@@ -31,18 +31,21 @@ describe("matchShortcut", () => {
     expect(matchShortcut(key({ key: "Escape", metaKey: false }))).toBeNull();
   });
 
-  it("opens the nine panes with ⌘⌥1…9, Activity last", () => {
-    expect(matchShortcut(key({ code: "Digit1", key: "¡", altKey: true }))).toEqual({ id: "pane", pane: PANES[0].id });
-    expect(matchShortcut(key({ code: "Digit9", key: "ª", altKey: true }))).toEqual({ id: "pane", pane: "activity" });
+  it("opens the four panes with ⌘⌥1…4 and Activity with ⌘⌥5", () => {
+    expect(matchShortcut(key({ code: "Digit1", key: "¡", altKey: true }))).toEqual({ id: "pane", pane: "session" });
+    expect(matchShortcut(key({ code: "Digit4", key: "¢", altKey: true }))).toEqual({ id: "pane", pane: "tools" });
+    expect(matchShortcut(key({ code: "Digit5", key: "∞", altKey: true }))).toEqual({ id: "activity" });
+    expect(matchShortcut(key({ code: "Digit6", key: "§", altKey: true }))).toBeNull();
     expect(matchShortcut(key({ code: "Digit0", key: "º", altKey: true }))).toBeNull();
-    expect(PANES[8].id).toBe("activity");
+    expect(PANES.map((p) => p.id)).toEqual(["session", "review", "people", "tools"]);
   });
 });
 
 describe("SHORTCUTS", () => {
-  it("lists a key for every pane, Activity included", () => {
+  it("lists a key for every pane, and one for Activity", () => {
     for (const p of PANES) expect(paneKey(p.id)).toBeDefined();
-    expect(paneKey("activity")).toBe("⌘⌥9");
+    expect(paneKey("tools")).toBe("⌘⌥4");
+    expect(SHORTCUTS.find((s) => s.id === "activity")?.keys).toBe("⌘⌥5");
   });
 
   it("has no two entries on the same keys", () => {

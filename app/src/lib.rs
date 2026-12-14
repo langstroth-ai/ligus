@@ -71,6 +71,7 @@ mod link_request_ui;
 mod link_more;
 mod revoke_everywhere_ui;
 mod stream_coalesce;
+mod change_events;
 mod turn_host;
 mod attention;
 mod notices;
@@ -79,6 +80,7 @@ mod dispatch_outcome;
 mod local_tables_ui;
 mod plain_text;
 mod sync_loop_policy;
+mod window_fit;
 /// In-app live test support (see `tests/app_live.rs`); not in release builds.
 #[cfg(feature = "e2e")]
 #[doc(hidden)]
@@ -14949,6 +14951,7 @@ async fn sync_pull_once(
             }
             if pulled > 0 {
                 let _ = app.emit("workspace://synced", pulled);
+                change_events::emit_stored_after(app, store, before_row);
                 // Answer what just arrived in ANY chat, not only the open one:
                 // the frontend asks `maybe_respond` for the selected chat only,
                 // so an @ligus in a chat the phone just created (never opened
@@ -17668,8 +17671,12 @@ async fn run_peer_sync_session(app: AppHandle, data_dir: PathBuf, db_path: PathB
                     Some((from, data)) => {
                         // Only from a peer this device added: anyone else
                         // who dials the endpoint is dropped unread.
+                        let before = store.max_row_id().unwrap_or(i64::MAX);
                         match sync.apply_from(&mut store, &from, &load_contacts(&data_dir), &data) {
-                            Ok(true) => { let _ = app.emit("workspace://synced", 1); }
+                            Ok(true) => {
+                                let _ = app.emit("workspace://synced", 1);
+                                change_events::emit_stored_after(&app, &store, before);
+                            }
                             Ok(false) => {}
                             Err(e) => eprintln!("p2p: apply: {e}"),
                         }
@@ -18004,6 +18011,9 @@ pub fn run() {
             // Structured logging first, so everything below is captured.
             init_logging(app);
             clock.phase("logging");
+            // A window taller than a small screen hides its bottom (a sheet's
+            // buttons) where nothing can scroll to it: fit it to the screen.
+            window_fit::fit_main_window(app.handle());
             // Before anything spawns a subprocess: repair the minimal PATH that
             // Finder/Dock/DMG launches inherit, so `claude`/`aider`/`pi`/`git`
             // installed in the user's shell PATH are actually found.
@@ -18131,6 +18141,11 @@ pub fn run() {
                 let tray = build_tray_icon(&app.handle())?;
                 app.manage(tray);
             }
+
+            // Scoped `workspace://changed` events for what this device
+            // appends (what a pull stores is told by the sync loop).
+            let local_changes = app.state::<AppState>().service.lock().unwrap().subscribe();
+            change_events::spawn_local(app.handle().clone(), local_changes);
 
             // Always run the background sync loop: it idles (local-only) until a
             // relay is configured and reconnects live when Settings change.

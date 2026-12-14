@@ -19,7 +19,7 @@ Time: about 20 minutes for the relay, 2 minutes per teammate.
 | Decision | Options | Recommendation |
 |---|---|---|
 | Where the relay runs | a VM with Docker Compose or systemd, a container platform, Kubernetes (preview) | a small always-on machine with a volume or Postgres |
-| Relay storage | Postgres, JSON snapshot on a volume, memory | snapshot for a small team; Postgres for more |
+| Relay storage | Postgres, a data directory on a volume (a JSON snapshot on relay 0.6.0, embedded SQLite from the next relay release), memory | a data directory for a small team; Postgres for more |
 | Who may use the relay | open, static token list, signed tokens | signed tokens (`hrt1`) for anything on the internet |
 | Relay-side membership | off, `LANGSTROTH_RELAY_MEMBERSHIP=1` | off to start; see [Server-side membership](server-side-membership.md) |
 

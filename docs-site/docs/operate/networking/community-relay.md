@@ -35,7 +35,7 @@ each component holds.
 The community relay runs with [server-side membership](../ops/server-side-membership.md)
 on, but it has no sign-in: it trusts only tokens signed with its operator's
 membership key, and nobody else can issue those. So for everyone but its
-operator a workspace there stays unclaimed, and the People pane offers no
+operator a workspace there stays unclaimed, and the People & hosts pane offers no
 **Claim ownership**. That doesn't open your workspace to anyone: events are
 end-to-end encrypted and signed, so a stranger who knows the workspace id
 can't read them, pose as a member or change anything; at most they can make

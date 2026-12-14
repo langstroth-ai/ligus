@@ -11,8 +11,8 @@ already share a workspace with.
     computer of yours (`lt`, the `ligus` CLI), link it instead:
     [Add a computer](linked-devices.md).
 
-![People pane, Invite someone: create a single-use invite link](../images/desktop-invite-light.png#only-light){ width="480" loading=lazy }
-![People pane, Invite someone: create a single-use invite link](../images/desktop-invite-dark.png#only-dark){ width="480" loading=lazy }
+![People & hosts pane, Invite someone: create a single-use invite link](../images/desktop-invite-light.png#only-light){ width="480" loading=lazy }
+![People & hosts pane, Invite someone: create a single-use invite link](../images/desktop-invite-dark.png#only-dark){ width="480" loading=lazy }
 
 ## Create / join a team (the ＋ button) {#create-join-a-team-the-button}
 
@@ -66,7 +66,7 @@ workspace you're syncing), then copy a new invite.
 
 ### Relay invite codes {#relay-invite-codes}
 
-On a relay with membership on and a claimed workspace, the People pane's
+On a relay with membership on and a claimed workspace, the People & hosts pane's
 invite also offers **Options: a relay invite code**: a code that puts
 someone on the relay's roster at a set role. It is revocable, can expire
 and can cap its uses, and it shows once. It doesn't replace the invite

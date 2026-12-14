@@ -5,7 +5,7 @@ import type { WorkspaceHostDto } from "@/bindings/WorkspaceHostDto";
 
 vi.mock("@/lib/ipc", () => ({ openExternal: vi.fn(async () => {}) }));
 
-import { BoxRow, HOST_UPGRADE_HOW } from "./RightRail";
+import { BoxRow, HOST_UPGRADE_HOW } from "./inspector/peopleRows";
 
 const host = (over: Partial<WorkspaceHostDto> = {}): WorkspaceHostDto => ({
   id: "h1",

@@ -1,12 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppInfo, useConnectionSettings } from "@/lib/queries";
 import {
-  getConnectionSettings,
   updateConnectionSettings,
   getAgentToolSettings,
   setAgentToolSettings,
   launchHealth,
   openFileAccessSettings,
-  getAppInfo,
   openExternal,
   type AgentToolSettings,
   type ClaudePermissionMode,
@@ -22,7 +21,7 @@ import { confirmThen } from "@/lib/confirm";
 /// immediately.
 export function PermissionsSection() {
   const qc = useQueryClient();
-  const conn = useQuery({ queryKey: ["connection-settings"], queryFn: getConnectionSettings });
+  const conn = useConnectionSettings();
   const c = conn.data;
   const permissionMode: ClaudePermissionMode = c?.permissionMode ?? "default";
 
@@ -107,7 +106,7 @@ export function PermissionsSection() {
     onError: (e) => toast.error(`Couldn't open settings: ${errMsg(e)}`),
   });
 
-  const info = useQuery({ queryKey: ["app-info"], queryFn: getAppInfo });
+  const info = useAppInfo();
   const tier = info.data?.sandboxTier;
 
   return (

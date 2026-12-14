@@ -108,3 +108,9 @@ test-relay = ["dep:axum"]
 tempfile = "3"
 axum = "0.8"
 proptest = { version = "1", default-features = false, features = ["std"] }
+
+# Timings for the sync ingest path (`cargo bench -p ligus-runtime --bench
+# sync_ingest`); a plain main, no bench framework.
+[[bench]]
+name = "sync_ingest"
+harness = false

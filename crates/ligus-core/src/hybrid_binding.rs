@@ -12,7 +12,7 @@
 //! as for an older build); a workspace that requires quantum-safe key
 //! delivery refuses such requests (phase 4).
 
-use ligus_core::crypto::{verify, SigningKeypair};
+use crate::crypto::{verify, SigningKeypair};
 use uuid::Uuid;
 
 const TAG: &[u8] = b"ligus-mlkem-binding-v1\0";
@@ -46,7 +46,7 @@ pub fn check(
     match (mlkem_public, signature) {
         (None, None) => true,
         (Some(m), Some(sig)) => {
-            ligus_core::e2ee::mlkem_public_key_valid(m)
+            crate::e2ee::mlkem_public_key_valid(m)
                 && sig.len() == 64
                 && verify(device_public_key, &preimage(device_id, ka_public, m), sig).is_ok()
         }
@@ -59,7 +59,7 @@ pub fn check(
 /// the request on the way. The code still opens (it is the device's own), but
 /// its workspace key went out without quantum protection; an Admin may want
 /// to rotate the workspace key once every device is updated.
-pub fn note_if_downgraded(ka: &ligus_core::KeyAgreementKeypair, blob: &ligus_core::SealedBlob, what: &str) {
+pub fn note_if_downgraded(ka: &crate::KeyAgreementKeypair, blob: &crate::SealedBlob, what: &str) {
     if ka.mlkem_public_key_bytes().is_some() && !blob.is_hybrid() {
         tracing::warn!(
             "this {what} was sealed without quantum protection although this device offered a quantum-safe key: \
@@ -82,7 +82,7 @@ mod tests {
     fn a_binding_names_the_device_and_its_x25519_key() {
         let d = SigningKeypair::generate().unwrap();
         let id = Uuid::new_v4();
-        let ka = ligus_core::KeyAgreementKeypair::generate().unwrap();
+        let ka = crate::KeyAgreementKeypair::generate().unwrap();
         let m = ka.mlkem_public_key_bytes().unwrap();
         let sig = sign(&d, id, &ka.public_key_bytes(), &m);
         let pk = d.public_key_bytes();

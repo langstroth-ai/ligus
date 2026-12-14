@@ -1,26 +1,18 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppSettings, useChannels, useChat, useChats, useContextTelemetry, useDearthState, useRuntimes, useWorkspaces } from "@/lib/queries";
 import {
   addWorkspaceToList,
   workspaceJoinViaInvite,
   createChat,
   ensureSelfMember,
-  getAppSettings,
   markOnboarded,
   markTourSeen,
-  listWorkspaces,
-  getChat,
   listChats,
-  listChannels,
-  getContextTelemetry,
-  listRuntimes,
-  maybeRespond,
-  notifyMentions,
   onChatStream,
   onChatActivity,
   pickWorkspaceFolder,
   onTrayNavigate,
-  onWorkspaceSynced,
   onSyncError,
   onWorkspaceRemoved,
   removeWorkspaceFromList,
@@ -30,7 +22,6 @@ import {
   setActiveChat,
   setWorkspaceRoot,
   getChatLockdown,
-  getDearthState,
   readWorkspaceFile,
 } from "@/lib/ipc";
 import { setShownWorkspace } from "@/lib/shownWorkspace";
@@ -41,6 +32,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery";
 import { ChatRunsOn } from "@/components/ChatRepoChip";
 import { editorStore } from "@/state/editorStore";
 import { liveTurns } from "@/state/liveTurns";
+import { useEventBridge } from "@/state/eventBridge";
 // Lazy so Monaco (the bulk of the bundle) only loads when the Diff view opens.
 const DiffView = lazy(() => import("@/components/DiffView").then((m) => ({ default: m.DiffView })));
 // Lazy so Monaco + xterm (the code view's heavy deps) only load when it opens.
@@ -58,6 +50,7 @@ import { approvalSheet, useApprovalEvents, useApprovalSheet } from "@/state/appr
 import { DearthBanner } from "@/components/guards/DearthBanner";
 import { LockdownBar } from "@/components/guards/LockdownBar";
 import { AppStatusBar } from "@/components/AppStatusBar";
+import { ActivityLog } from "@/components/ActivityLog";
 import { blockingBanner } from "@/lib/banners";
 import { DialogHost, promptDialog } from "@/components/Dialog";
 import { IconPencil, IconStateNeedsYou, IconMessage, IconDiffFile, IconCode, IconPanelLeft, IconPanelRight, IconGauge } from "@/lib/icons";
@@ -84,7 +77,7 @@ import { AddAgentSheet } from "@/components/setup/AddAgentSheet";
 import { isSetupFlow } from "@/lib/setup";
 import type { SetupFlowId } from "@/lib/ipc";
 import { useCustomThemes } from "@/lib/customThemes";
-import { knownPane } from "@/lib/panes";
+import { knownPane, type UtilityPane } from "@/lib/panes";
 import {
   loadChatUi,
   loadLastChat,
@@ -109,16 +102,6 @@ import {
 } from "@/lib/theme";
 
 type View = "workspace" | "friends" | "inbox";
-type UtilityPane =
-  | "tools"
-  | "review"
-  | "people"
-  | "vaults"
-  | "skills"
-  | "workflows"
-  | "memory"
-  | "activity"
-  | "context";
 
 const UI_SCALE_STORAGE_KEY = "ligus.uiScale";
 const DEFAULT_UI_SCALE = 1;
@@ -127,7 +110,8 @@ const MAX_UI_SCALE = 1.2;
 const MENU_PANE_WIDTH_STORAGE_KEY = "ligus.menuPaneWidth";
 const UTILITY_PANE_WIDTH_STORAGE_KEY = "ligus.utilityPaneWidth";
 const DEFAULT_MENU_PANE_WIDTH = 260;
-const DEFAULT_UTILITY_PANE_WIDTH = 340;
+// The inspector's four text tabs fit at the design's 380px.
+const DEFAULT_UTILITY_PANE_WIDTH = 380;
 const MIN_MENU_PANE_WIDTH = 200;
 const MAX_MENU_PANE_WIDTH = 420;
 const MIN_UTILITY_PANE_WIDTH = 220;
@@ -192,6 +176,8 @@ export function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [errorsOpen, setErrorsOpen] = useState(false);
+  // Activity: this device's runtime log, above the status bar.
+  const [activityOpen, setActivityOpen] = useState(false);
   // A folded "N problems" toast opens the error log.
   useEffect(() => {
     setShowErrorLog(() => setErrorsOpen(true));
@@ -288,11 +274,11 @@ export function App() {
   const autoOpenedContext = useRef(false);
   const qc = useQueryClient();
 
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const settings = useAppSettings();
   // The active workspace's name (the team/room identity) — the sidebar header
   // labels the space by name, not by its project-folder basename.
-  const workspaceList = useQuery({ queryKey: ["workspaces"], queryFn: listWorkspaces });
-  const runtimes = useQuery({ queryKey: ["runtimes"], queryFn: listRuntimes });
+  const workspaceList = useWorkspaces();
+  const runtimes = useRuntimes();
   // First-run gate: block the shell with onboarding until the backend says
   // THIS data dir finished it (settings.json). The webview's localStorage
   // outlives a deleted or reset data dir, so it is never consulted here.
@@ -348,16 +334,8 @@ export function App() {
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoTour]);
-  const activeChat = useQuery({
-    queryKey: ["chat", selectedId],
-    queryFn: () => getChat(selectedId ?? ""),
-    enabled: Boolean(selectedId),
-  });
-  const contextTelemetry = useQuery({
-    queryKey: ["context-telemetry", selectedId, activeChat.data?.runtimeId],
-    queryFn: () => getContextTelemetry(selectedId ?? ""),
-    enabled: Boolean(selectedId),
-  });
+  const activeChat = useChat(selectedId, { enabled: Boolean(selectedId) });
+  const contextTelemetry = useContextTelemetry(selectedId, activeChat.data?.runtimeId, { enabled: Boolean(selectedId) });
   // Apply the resolved palette whenever the accent or the light/dark mode
   // changes, and re-resolve live when the OS appearance flips (mode = auto).
   useEffect(() => {
@@ -410,6 +388,10 @@ export function App() {
         case "pane":
           event.preventDefault();
           togglePaneRef.current(hit.pane as UtilityPane);
+          return;
+        case "activity":
+          event.preventDefault();
+          setActivityOpen((v) => !v);
           return;
         case "composer": {
           // From anywhere: rail, sidebar, a dialog-free canvas.
@@ -521,47 +503,12 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const unlisten = onWorkspaceSynced(() => {
-      // A sync succeeded: refresh the health pill (flips back to Live on recovery).
-      qc.invalidateQueries({ queryKey: ["sync-status"] });
-      qc.invalidateQueries({ queryKey: ["dearth-state"] });
-      qc.invalidateQueries({ queryKey: ["chat-lockdown"] });
-      qc.invalidateQueries({ queryKey: ["chats"] });
-      qc.invalidateQueries({ queryKey: ["chat"] });
-      // Channels + skills also ride the synced log (config hoist / §11): refresh
-      // them too, or a channel/skill a headless agent created while you were
-      // offline lands in the store but not in the sidebar until a reload.
-      qc.invalidateQueries({ queryKey: ["channels"] });
-      qc.invalidateQueries({ queryKey: ["skills"] });
-      qc.invalidateQueries({ queryKey: ["context-telemetry"] });
-      qc.invalidateQueries({ queryKey: ["proposals"] });
-      qc.invalidateQueries({ queryKey: ["members"] });
-      qc.invalidateQueries({ queryKey: ["agents"] });
-      qc.invalidateQueries({ queryKey: ["vaults"] });
-      // Queued work (unanswered mentions + host status) rides the log too, so a
-      // mention/host-heartbeat that synced while offline updates the queue live.
-      qc.invalidateQueries({ queryKey: ["queued-work"] });
-      // Mention highlights: a synced message may @-mention the local user, so
-      // refresh which channels/chats light up in the sidebar — and which
-      // background workspaces flag an unread mention in the switcher.
-      qc.invalidateQueries({ queryKey: ["mention-states"] });
-      qc.invalidateQueries({ queryKey: ["all-mention-states"] });
-      // Cross-device dispatch: if a teammate's message just synced into the open
-      // chat and we own the responder, answer it (no-op otherwise).
-      if (selectedId) {
-        void maybeRespond(selectedId).catch(() => {});
-        // Ping the local user if a synced message @-mentions them.
-        void notifyMentions(selectedId).catch(() => {});
-      }
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, [qc, selectedId]);
+  // Everything a background sync refreshes, and the open chat's
+  // cross-device follow-ups (answer a teammate, notify a mention).
+  useEventBridge(qc, selectedId);
 
   // A sync failed: refresh the health pill so it flips to "Sync error" the
-  // moment the relay/key/token goes bad (mirrors onWorkspaceSynced above).
+  // moment the relay/key/token goes bad (the bridge refreshes it on success).
   useEffect(() => {
     const unlisten = onSyncError(() => {
       qc.invalidateQueries({ queryKey: ["sync-status"] });
@@ -728,7 +675,7 @@ export function App() {
 
   useEffect(() => {
     const overflowCount = contextTelemetry.data?.overflowMessageCount ?? 0;
-    // Auto-open the Context pane at most ONCE per chat when overflow first appears,
+    // Auto-open Session (its Context meter) at most ONCE per chat when overflow first appears,
     // and never when the user has deliberately closed the tools rail (focus mode) —
     // yanking their pane open on every overflow tick feels like the app fighting
     // them. After the first surface, respect their layout choice.
@@ -738,7 +685,7 @@ export function App() {
       !autoOpenedContext.current &&
       showUtilityPane
     ) {
-      openUtilityPane("context");
+      openUtilityPane("session");
       autoOpenedContext.current = true;
     }
     previousOverflowCount.current = overflowCount;
@@ -761,7 +708,7 @@ export function App() {
     enabled: Boolean(selectedId),
     refetchInterval: 15000,
   });
-  const dearth = useQuery({ queryKey: ["dearth-state"], queryFn: getDearthState, refetchInterval: 30000 });
+  const dearth = useDearthState({ refetchInterval: 30000 });
   const dearthOn = Boolean(dearth.data?.enabled);
   const banner = blockingBanner({ lockdown: view === "workspace" && Boolean(lockdown.data?.active), dearth: dearthOn });
   // What waits on you: the Inbox lists it; the dock and tray count it.
@@ -929,7 +876,13 @@ export function App() {
     ]);
   }
 
-  function openUtilityPane(pane: UtilityPane) {
+  /// Opens a pane by id; an older build's id lands on the pane that holds
+  /// its sections now, and "activity" opens the Activity log instead.
+  function openUtilityPane(pane: UtilityPane | string) {
+    if (pane === "activity") {
+      setActivityOpen(true);
+      return;
+    }
     setUtilityPane(knownPane(pane));
     setShowUtilityPane(true);
     // Asking for a pane leaves focus mode, so the pane actually shows.
@@ -943,8 +896,8 @@ export function App() {
   const wideEnough = useMediaQuery("(min-width: 1180px)");
   // The open chat's channel, for the header's breadcrumb (same keys as the
   // sidebar's queries, so they're shared).
-  const crumbChats = useQuery({ queryKey: ["chats", activeWorkspaceId], queryFn: listChats });
-  const crumbChannels = useQuery({ queryKey: ["channels", activeWorkspaceId], queryFn: listChannels });
+  const crumbChats = useChats(activeWorkspaceId);
+  const crumbChannels = useChannels(activeWorkspaceId);
   const activeChannelName = useMemo(() => {
     const ch = (crumbChats.data ?? []).find((c) => c.id === selectedId)?.channelId;
     return ch ? (crumbChannels.data ?? []).find((x) => x.id === ch)?.name?.toLowerCase() : undefined;
@@ -1068,14 +1021,22 @@ export function App() {
 
   if (needsOnboarding) {
     return (
-      <Onboarding
-        onComplete={async () => {
-          // Throws into Onboarding, which shows the error on its last step.
-          await markOnboarded();
-          await qc.invalidateQueries({ queryKey: ["settings"] });
-          refreshWorkspaceShell();
-        }}
-      />
+      <>
+        {/* The first run's Security row runs a passkey ceremony: its sheet
+            (what's confirmed, Cancel, the browser instead) must be up here
+            too. Without it, a closed Windows Hello dialog left the ceremony
+            waiting for a choice nobody could make, and every button stayed
+            disabled until it timed out. */}
+        <PresenceSheet />
+        <Onboarding
+          onComplete={async () => {
+            // Throws into Onboarding, which shows the error on its last step.
+            await markOnboarded();
+            await qc.invalidateQueries({ queryKey: ["settings"] });
+            refreshWorkspaceShell();
+          }}
+        />
+      </>
     );
   }
 
@@ -1126,8 +1087,8 @@ export function App() {
     {
       anchor: "right-rail",
       placement: "left",
-      title: "Tools, workflows & context",
-      body: "The right rail carries the agent roster and their hosts, multi-stage workflows, live context usage, and logs.",
+      title: "The inspector",
+      body: "Four panes beside the chat: Session (what's running, the context budget, memory), Review (decisions and the queue), People & hosts, and Agents & tools. Activity, this device's log, opens from the status bar.",
       before: () => {
         setMode("chat");
         setShowUtilityPane(true);
@@ -1249,6 +1210,7 @@ export function App() {
           setup: (flow) => openSetup(flow),
           showShortcuts: () => setShortcutsOpen(true),
           showErrors: () => setErrorsOpen(true),
+          showActivity: () => setActivityOpen(true),
           archivedProposals: () => setArchivedOpen(true),
           openInbox: () => setView("inbox"),
           toggleFocusMode: () => setFocusMode((v) => !v),
@@ -1318,7 +1280,7 @@ export function App() {
         <PaneResizeHandle onPointerDown={startMenuResize} ariaLabel="Resize menu and chat panes" />
       )}
 
-      <main data-tour="canvas" className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <main data-tour="canvas" className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
         {banner === "dearth" && <DearthBanner onManage={() => openSettings("guards")} />}
         {view === "inbox" ? (
           <PaneErrorBoundary label="Inbox">
@@ -1435,7 +1397,7 @@ export function App() {
                 ) : undefined
               }
               contextPct={showContextCard ? null : contextPct}
-              onOpenContext={() => openUtilityPane("context")}
+              onOpenContext={() => openUtilityPane("session")}
               workspaceCrumb={showSidebar ? undefined : workspaceLabel}
               focus={focusMode ? { needsYou: needsYouCount(needsYou), onExit: () => setFocusMode(false), onOpenInbox: () => { setFocusMode(false); setView("inbox"); } } : undefined}
               mode={mode}
@@ -1477,6 +1439,7 @@ export function App() {
                     runtimes={runtimeItems}
                     currentRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                     onOpenTools={() => openUtilityPane("tools")}
+                    onOpenReview={() => openUtilityPane("review")}
                     pendingInsert={composerSeed}
                     onConsumePendingInsert={() => setComposerSeed(null)}
                   />
@@ -1518,7 +1481,7 @@ export function App() {
                     sessionId={selectedId}
                     contextPct={contextPct}
                     onOpenDiff={() => setMode("diff")}
-                    onOpenContext={() => openUtilityPane("context")}
+                    onOpenContext={() => openUtilityPane("session")}
                   />
                 </PaneErrorBoundary>
               )}
@@ -1533,15 +1496,15 @@ export function App() {
                   <PaneErrorBoundary label="This panel">
                     <RightRail
                       width={utilityPaneWidth}
+                      workspaceId={activeWorkspaceId}
                       sessionId={selectedId}
                       pane={utilityPane}
                       activeRuntimeId={activeChat.data?.runtimeId ?? currentRuntime?.id ?? ""}
                       onChangePane={setUtilityPane}
                       onClose={() => setShowUtilityPane(false)}
-                      // The sidebar keeps only Review and Agents & tools, so
-                      // the panel's own icon rail is how the other panes
-                      // (context, skills, vaults…) are reached.
-                      showPaneRail
+                      // Text tabs always; the icon rail only while the
+                      // sidebar (and its pane buttons) is collapsed.
+                      showPaneRail={!showSidebar}
                     />
                   </PaneErrorBoundary>
                 </>
@@ -1562,7 +1525,10 @@ export function App() {
           inboxCount={showSidebar ? 0 : needsYouCount(needsYou)}
           onOpenInbox={() => setView("inbox")}
           dearthAside={dearthOn && banner !== "dearth"}
+          activityOpen={activityOpen}
+          onToggleActivity={() => setActivityOpen((v) => !v)}
         />
+        {activityOpen && !focusMode && <ActivityLog onClose={() => setActivityOpen(false)} />}
       </main>
 
       {/* Settings presents OVER the workspace — the chat behind it stays mounted.
@@ -1796,7 +1762,7 @@ function ChatHeaderBar({
       <button
         onClick={onToggleTools}
         aria-pressed={utilityPaneVisible}
-        data-tip={utilityPaneVisible ? "Close the side panel" : "Open the side panel: agents, tools, review, context…"}
+        data-tip={utilityPaneVisible ? "Close the inspector" : "Open the inspector: session, review, people and hosts, agents and tools"}
         aria-label="Side panel"
         className="grid h-7 w-8 shrink-0 place-items-center rounded-md transition-colors hover:bg-[color:var(--ligus-hover)]"
         style={{
