@@ -68,6 +68,7 @@ pub mod revocation_status;
 pub mod role_refusal;
 pub mod human_presence;
 pub mod hook;
+pub mod host_runtime;
 pub mod hygiene;
 pub mod identity_links;
 pub mod identity_store;

@@ -2879,15 +2879,45 @@ fn archive_fields(dto: &mut ProposalDto, p: &ActionProposal, s: &ChatSession, hi
 }
 
 fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
+    session_dto_page(s, viewer, me, TranscriptPage::default()).expect("an unpaged transcript has no cursor to miss")
+}
+
+/// Which part of a transcript `get_chat` returns: with no `limit`, every
+/// row (what callers that predate paging get); with one, the latest
+/// `limit` rows before `before` (or before the end).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct TranscriptPage {
+    pub limit: Option<usize>,
+    pub before: Option<Uuid>,
+}
+
+impl TranscriptPage {
+    /// The most a page holds, so one call can't ask for an unbounded build.
+    const MAX: usize = 1000;
+
+    pub(crate) fn parse(limit: Option<u32>, before: Option<&str>) -> Result<Self, String> {
+        let before = before.map(str::trim).filter(|b| !b.is_empty()).map(Uuid::parse_str).transpose().map_err(map_err)?;
+        Ok(Self { limit: limit.map(|n| (n as usize).clamp(1, Self::MAX)), before })
+    }
+}
+
+/// [`session_dto`] for one page. Each row's shown time depends only on the
+/// rows above it, so a page's times match the full transcript's.
+fn session_dto_page(s: &ChatSession, viewer: Viewer, me: &str, page: TranscriptPage) -> Result<ChatSessionDto, String> {
+    // Drawn where each was posted: a reply where it finished, a reply
+    // still streaming as the live row at the end (8.1, D7).
+    let all = s.transcript();
+    let end = match page.before {
+        Some(id) => all.iter().position(|m| m.id == id).ok_or_else(|| "message not found".to_string())?,
+        None => all.len(),
+    };
     // A duplicate answer the dispatcher fenced (`superseded`) isn't shown,
     // except to the device that wrote it: there it was this device's own
     // turn, which another device's claim won, so it reads "Answered on
     // <device>" in its place instead of vanishing.
-    // Drawn where each was posted: a reply where it finished, a reply
-    // still streaming as the live row at the end (8.1, D7).
-    let rows: Vec<(&ChatMessage, Option<ChatMessage>)> = s
-        .transcript()
-        .into_iter()
+    let rows: Vec<(&ChatMessage, Option<ChatMessage>)> = all[..end]
+        .iter()
+        .copied()
         .filter_map(|m| match m.superseded {
             false => Some((m, None)),
             true => answered_on_note(s, m, viewer).map(|note| (m, Some(note))),
@@ -2896,20 +2926,24 @@ fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
     // Each shown no earlier than the row above it, so the times read in the
     // order the rows are drawn.
     let shown = s.shown_at(&rows.iter().map(|(m, _)| *m).collect::<Vec<_>>());
-    ChatSessionDto {
+    let start = page.limit.map_or(0, |n| rows.len().saturating_sub(n));
+    let older_cursor = (start > 0).then(|| rows[start].0.id.to_string());
+    Ok(ChatSessionDto {
         id: s.id.to_string(),
         title: s.title.clone(),
         runtime_id: s.runtime_id.clone(),
         messages: rows
             .into_iter()
             .zip(shown)
+            .skip(start)
             .map(|((m, note), at)| {
                 let mut dto = message_dto_in(s, note.as_ref().unwrap_or(m), viewer, me);
                 dto.created_at = rfc3339(at);
                 dto
             })
             .collect(),
-    }
+        older_cursor,
+    })
 }
 
 /// The note shown in place of `m`, this device's own reply that the
@@ -4337,17 +4371,30 @@ pub(crate) fn move_chat_sync(state: State<AppState>, chat_id: String, channel_id
 }
 
 #[tauri::command]
-async fn get_chat(ligus_app: tauri::AppHandle, session_id: String) -> Result<Option<ChatSessionDto>, String> {
-    crate::off_main(ligus_app, move |ligus_app| get_chat_sync(tauri::Manager::state::<AppState>(ligus_app), session_id)).await
+/// A chat's transcript. `limit` and `before` are optional: without `limit`
+/// every message comes back; with it, the latest `limit` before `before`
+/// (a message id, the previous page's `olderCursor`), and `olderCursor` is
+/// set while older messages remain.
+async fn get_chat(
+    ligus_app: tauri::AppHandle,
+    session_id: String,
+    limit: Option<u32>,
+    before: Option<String>,
+) -> Result<Option<ChatSessionDto>, String> {
+    crate::off_main(ligus_app, move |ligus_app| {
+        let page = TranscriptPage::parse(limit, before.as_deref())?;
+        get_chat_sync(tauri::Manager::state::<AppState>(ligus_app), session_id, page)
+    })
+    .await
 }
 
-pub(crate) fn get_chat_sync(state: State<AppState>, session_id: String) -> Result<Option<ChatSessionDto>, String> {
+pub(crate) fn get_chat_sync(state: State<AppState>, session_id: String, page: TranscriptPage) -> Result<Option<ChatSessionDto>, String> {
     let id = Uuid::parse_str(&session_id).map_err(map_err)?;
     let svc = state.service.lock().unwrap();
     let Some(mut session) = svc.load_resolving(id).map_err(map_err)? else { return Ok(None) };
     let links = device_links_of(&svc, session.workspace_id);
     attribute_linked_devices(&mut session, &links);
-    let mut dto = session_dto(&session, Viewer::of(&svc), &svc.author().id);
+    let mut dto = session_dto_page(&session, Viewer::of(&svc), &svc.author().id, page)?;
     // Where this person's waiting turns are, or why they can't run (5.4).
     crate::dispatch_outcome::add_routes(&state, &svc, &session, &mut dto);
     Ok(Some(dto))
@@ -11621,6 +11668,137 @@ mod regenerate_target_tests {
         let shown: Vec<(&str, &str)> = dto.messages.iter().map(|m| (m.body.as_str(), m.created_at.as_str())).collect();
         assert_eq!(shown[1].0, "meanwhile");
         assert_eq!(shown[2], ("hello", shown[1].1));
+    }
+}
+
+#[cfg(test)]
+mod transcript_page_tests {
+    use super::*;
+
+    fn chat(n: usize) -> ChatSession {
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        s.messages = (0..n)
+            .map(|i| {
+                let mut m = ChatMessage::new(MessageRole::User, "Alex", format!("m{i}"));
+                m.created_at = ligus_core::Timestamp::from_unix_seconds(1_800_000_000 + i as i64);
+                m.posted_seq = Some(i as u64 + 1);
+                m
+            })
+            .collect();
+        s
+    }
+
+    fn page(s: &ChatSession, limit: Option<u32>, before: Option<&str>) -> ChatSessionDto {
+        session_dto_page(s, Viewer::default(), "alex", TranscriptPage::parse(limit, before).unwrap()).unwrap()
+    }
+
+    fn bodies(d: &ChatSessionDto) -> Vec<&str> {
+        d.messages.iter().map(|m| m.body.as_str()).collect()
+    }
+
+    /// Without a limit every row comes back and there is no cursor, as
+    /// before paging existed (old callers pass neither).
+    #[test]
+    fn unpaged_is_the_whole_transcript() {
+        let s = chat(120);
+        let d = page(&s, None, None);
+        assert_eq!(d.messages.len(), 120);
+        assert_eq!(d.older_cursor, None);
+        assert_eq!(serde_json::to_value(&d).unwrap().get("olderCursor"), None, "the wire shape is unchanged");
+    }
+
+    /// Pages walk back from the latest to the first message, each one's
+    /// cursor naming the oldest row it holds, and the pages together are
+    /// the whole transcript with the same shown times.
+    #[test]
+    fn pages_walk_back_to_the_first_message() {
+        let s = chat(120);
+        let whole = page(&s, None, None);
+        let latest = page(&s, Some(50), None);
+        assert_eq!(bodies(&latest).first(), Some(&"m70"));
+        assert_eq!(bodies(&latest).last(), Some(&"m119"));
+        assert_eq!(latest.older_cursor.as_deref(), Some(latest.messages[0].id.as_str()));
+
+        let mut walked = latest.messages.clone();
+        let mut cursor = latest.older_cursor.clone();
+        let mut pages = 1;
+        while let Some(c) = cursor {
+            let p = page(&s, Some(50), Some(&c));
+            walked.splice(0..0, p.messages.clone());
+            cursor = p.older_cursor;
+            pages += 1;
+        }
+        assert_eq!(pages, 3);
+        let key = |m: &ChatMessageDto| (m.id.clone(), m.created_at.clone());
+        assert_eq!(walked.iter().map(key).collect::<Vec<_>>(), whole.messages.iter().map(key).collect::<Vec<_>>());
+    }
+
+    /// A fenced duplicate isn't shown and doesn't count toward the page, and
+    /// a cursor that has since been fenced still pages from where it was.
+    #[test]
+    fn superseded_rows_are_skipped_and_still_work_as_a_cursor() {
+        let mut s = chat(10);
+        s.messages[8].superseded = true;
+        let latest = page(&s, Some(3), None);
+        assert_eq!(bodies(&latest), vec!["m6", "m7", "m9"]);
+        let cursor = latest.older_cursor.clone().unwrap();
+        s.messages[6].superseded = true;
+        assert_eq!(bodies(&page(&s, Some(3), Some(&cursor))), vec!["m3", "m4", "m5"]);
+    }
+
+    #[test]
+    fn an_unknown_cursor_is_an_error() {
+        let s = chat(3);
+        let stranger = Uuid::new_v4().to_string();
+        let p = TranscriptPage::parse(Some(10), Some(&stranger)).unwrap();
+        assert!(session_dto_page(&s, Viewer::default(), "alex", p).is_err());
+        assert!(TranscriptPage::parse(Some(10), Some("not-an-id")).is_err());
+        assert_eq!(TranscriptPage::parse(Some(0), None).unwrap().limit, Some(1));
+    }
+
+    /// Open-chat cost for a 5,000-message chat, unpaged against a 50-row
+    /// page: `cargo test -p ligus-desktop --release open_chat_latency -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn open_chat_latency_5000_messages() {
+        use ligus_core::crypto::SigningKeypair;
+        use std::time::Instant;
+        let author = ligus_core::ActorIdentity::new("alex", "Alex", ligus_core::ActorKind::Human);
+        let store = ligus_runtime::EventStore::open_in_memory().unwrap();
+        let mut svc = ChatService::new(store, SigningKeypair::generate().unwrap(), SigningKeypair::generate().unwrap(), author);
+        let ws = Uuid::new_v4();
+        let chat = svc.create_chat("long", ws, "claude-code").unwrap();
+        for i in 0..2500 {
+            let ask = svc.post_user_message(chat.id, ws, &format!("question {i} @ligus about the build")).unwrap();
+            let r = svc.begin_assistant_message(chat.id, ws, "Ligus", "claude-code", None, Some(ask.id)).unwrap();
+            svc.complete_assistant_message(chat.id, ws, r, &format!("answer {i}: some reply text that runs a little longer")).unwrap();
+        }
+        let open = |page: TranscriptPage| {
+            let t = Instant::now();
+            let mut s = svc.load_resolving(chat.id).unwrap().unwrap();
+            let loaded = t.elapsed();
+            let links = device_links_of(&svc, s.workspace_id);
+            attribute_linked_devices(&mut s, &links);
+            let d = session_dto_page(&s, Viewer::of(&svc), &svc.author().id, page).unwrap();
+            let json = serde_json::to_vec(&d).unwrap();
+            (t.elapsed(), loaded, d.messages.len(), json.len())
+        };
+        let runs = 5;
+        for (name, p) in [("unpaged", TranscriptPage::default()), ("limit=50", TranscriptPage { limit: Some(50), before: None })] {
+            let _ = open(p);
+            let mut times = Vec::new();
+            let mut last = (0, 0, std::time::Duration::ZERO);
+            for _ in 0..runs {
+                let (total, loaded, n, bytes) = open(p);
+                times.push(total);
+                last = (n, bytes, loaded);
+            }
+            times.sort();
+            eprintln!(
+                "{name}: median {:?} (min {:?}, max {:?}); load {:?}; {} rows, {} bytes JSON",
+                times[runs / 2], times[0], times[runs - 1], last.2, last.0, last.1
+            );
+        }
     }
 }
 

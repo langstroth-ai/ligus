@@ -99,7 +99,7 @@ pub use e2ee::{
     seal_symmetric, seal_symmetric_kid, KeyAgreementKeypair, SealedBlob, SealedEnvelope, WorkspaceKeyRotation,
 };
 pub use events::{
-    fold_copy_decisions, fold_decisions, project, project_authorized, project_config, CopyVerdicts, Verdict, project_with_founder, project_with_options, WorkspaceAuthz, EventScope, MemberRoleChange, SessionEvent,
+    fold_copy_decisions, fold_decisions, project, project_authorized, project_config, ChatFold, CopyVerdicts, Verdict, project_with_founder, project_with_options, WorkspaceAuthz, EventScope, MemberRoleChange, SessionEvent,
     SessionEventEnvelope,
 };
 pub use git_context::{GitContextReader, GitFileChange, GitFileDiff, GitSnapshot};

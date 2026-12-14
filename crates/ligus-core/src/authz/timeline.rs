@@ -1137,17 +1137,28 @@ impl ConfigTimeline {
         self.states[0].fingerprint().hash(&mut h);
         self.cuts.hash(&mut h);
         self.local_end.hash(&mut h);
-        // In a fixed order: the same events delivered in any order give the
-        // same fingerprint.
-        let mut signed: Vec<_> = self.signer_events.iter().map(|e| (e.event_id, crate::copies::copy_key(e))).collect();
-        signed.sort_unstable();
-        signed.hash(&mut h);
+        // Sorted: the same events give the same fingerprint whatever order
+        // the log was read in.
+        let mut signers: Vec<_> = self.signer_events.iter().map(|e| (e.event_id, crate::copies::copy_key(e))).collect();
+        signers.sort_unstable();
+        signers.hash(&mut h);
+        // Every config event held, folded or not: a chat fold reads them
+        // ([`Self::at`] waits for, or leaves out, a frontier by what is held),
+        // so an event that changes no roster still changes the fingerprint.
+        let mut held: Vec<(Uuid, Vec<u64>)> = self.held.iter().map(|(id, l)| (*id, l.clone())).collect();
+        for (_, l) in &mut held {
+            l.sort_unstable();
+        }
+        held.sort_unstable();
+        held.hash(&mut h);
         self.fingerprint = h.finish().max(1);
         self
     }
 
-    /// A stable fingerprint of the roster history (changes only when some
-    /// position's roster changes), for keying cached chat projections.
+    /// A stable fingerprint of what a chat fold reads of the timeline (the
+    /// roster history, cuts, signers and every config event held: any
+    /// event appended to the config log changes it), for keying cached
+    /// chat projections.
     pub fn fingerprint(&self) -> u64 {
         self.fingerprint
     }
@@ -1202,5 +1213,28 @@ impl ConfigTimeline {
         let n = self.keys.partition_point(|k| *k <= frontier.key());
         let idx = if n == 0 { 0 } else { self.at[n - 1] as usize };
         Ok(&self.states[idx])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::events::{project_config, SessionEvent};
+    use crate::identity::WorkspaceRole;
+    use crate::testkit::SignedWorld;
+
+    #[test]
+    fn any_config_event_appended_changes_the_fingerprint() {
+        let mut w = SignedWorld::genesis(&["owner", "ana"], None);
+        w.admit("owner", "ana", WorkspaceRole::Admin);
+        let before = w.timeline();
+        w.push_bare("owner", SessionEvent::SessionTitleChanged { title: "x".into() });
+        let after = w.timeline();
+        assert_eq!(after.current(), before.current(), "the roster is the same");
+        assert_ne!(after.fingerprint(), before.fingerprint());
+        // Whatever order the log is read in, the same events give the same
+        // fingerprint.
+        let mut reversed = w.cfg.clone();
+        reversed.reverse();
+        assert_eq!(project_config(&reversed, None, None).1.fingerprint(), after.fingerprint());
     }
 }

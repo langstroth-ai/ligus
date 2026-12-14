@@ -349,16 +349,6 @@ async fn event_loop(
             }
         }
     });
-    let t = tx.clone();
-    tasks.spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
-        loop {
-            tick.tick().await;
-            if t.send(Msg::Tick(now_ms())).is_err() {
-                break;
-            }
-        }
-    });
 
     let spawn = |tasks: &mut tokio::task::JoinSet<()>, fx: Effect| {
         let (b, t) = (backend.clone(), tx.clone());
@@ -371,8 +361,18 @@ async fn event_loop(
         update(state, Msg::Resize(size.width, size.height));
     }
 
-    terminal.draw(|f| crate::ui::draw(f, state, &theme))?;
-    while let Some(msg) = rx.recv().await {
+    let mut wake = draw(terminal, state, &theme)?;
+    loop {
+        // Sleep until a message, or until the clock changes something:
+        // with nothing on screen that moves, only a message wakes the loop.
+        let msg = match wake {
+            Some(at) => tokio::select! {
+                m = rx.recv() => m,
+                () = tokio::time::sleep(until(at)) => Some(Msg::Tick(now_ms())),
+            },
+            None => rx.recv().await,
+        };
+        let Some(msg) = msg else { break };
         let mut edit = None;
         let mut page = None;
         let run = |tasks: &mut tokio::task::JoinSet<()>, fx: Effect, edit: &mut Option<String>, page: &mut Option<String>| match fx {
@@ -401,14 +401,15 @@ async fn event_loop(
             }
             fx => spawn(tasks, fx),
         };
-        for fx in update(state, msg) {
-            run(&mut tasks, fx, &mut edit, &mut page);
-        }
-        // Drain whatever else is queued before drawing once.
-        while let Ok(msg) = rx.try_recv() {
-            for fx in update(state, msg) {
-                run(&mut tasks, fx, &mut edit, &mut page);
-            }
+        // Drain whatever else is queued before drawing once. A tick that
+        // came due meanwhile runs at the end, so a steady stream of
+        // messages can't hold back the reducer's clock work.
+        let due = crate::app::update::next_wake(state);
+        let mut next = Some(msg);
+        let batch = std::iter::from_fn(|| next.take().or_else(|| rx.try_recv().ok()));
+        let redraw = crate::app::update::apply_batch(state, batch, due, now_ms, |fx| run(&mut tasks, fx, &mut edit, &mut page));
+        if !redraw {
+            continue;
         }
         if state.quit {
             break;
@@ -461,11 +462,32 @@ async fn event_loop(
             let _ = out.write_all(&osc9(&text, std::env::var_os("TMUX").is_some()));
             let _ = out.flush();
         }
-        terminal.draw(|f| crate::ui::draw(f, state, &theme))?;
+        wake = draw(terminal, state, &theme)?;
     }
     tasks.abort_all();
     Ok(())
 }
+
+/// Draw the screen, and say when it next changes on its own: the earliest
+/// of what drawing noted ([`crate::app::wake`]) and what the reducer waits
+/// for ([`crate::app::update::next_wake`]).
+fn draw(terminal: &mut ratatui::DefaultTerminal, state: &State, theme: &Theme) -> std::io::Result<Option<Millis>> {
+    crate::app::wake::take();
+    terminal.draw(|f| crate::ui::draw(f, state, theme))?;
+    let drawn = crate::app::wake::take();
+    Ok(match (drawn, crate::app::update::next_wake(state)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    })
+}
+
+/// How long to sleep for a wake at `at`: never less than a few
+/// milliseconds, so a moment already past can't spin the loop.
+fn until(at: Millis) -> Duration {
+    Duration::from_millis((at - now_ms()).max(MIN_SLEEP) as u64)
+}
+
+const MIN_SLEEP: Millis = 10;
 
 /// Open a docs page in the browser (`open` on macOS, `xdg-open`
 /// elsewhere). With no browser (SSH, a headless box) the address is on the

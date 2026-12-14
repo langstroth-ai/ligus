@@ -62,6 +62,8 @@ mod gateway_cmd;
 mod handoff;
 #[cfg(test)]
 mod handoff_tests;
+#[cfg(test)]
+mod worker_runtime_tests;
 mod hardening;
 mod help;
 mod hook_cmd;
@@ -2082,19 +2084,39 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
         .unwrap_or_else(|| "worker".into());
     let admission = admit::admission_from_file(env_opt(admit::ADMISSION_FILE_ENV))?;
     let mut cfg = cfg.clone();
-    let (mut svc, my_host) = worker_start(&mut cfg, &host_label, admission).await?;
-    let cfg = &cfg;
-    let ws = uuid_of_room(&cfg.room);
+    let (svc, my_host) = worker_start(&mut cfg, &host_label, admission).await?;
     sandbox_cmd::configure_switch(&cfg.data_dir, svc.device_id(), "worker");
+    let svc = std::sync::Arc::new(std::sync::Mutex::new(svc));
+    run_worker(&cfg, svc, my_host, host_label, ready, Default::default(), shutdown_signal).await
+}
+
+/// The worker once started: finish the replies the last run cut off, then
+/// run the host runtime (sync, post-sync hooks, dispatch, claim, turns)
+/// until `shutdown()` resolves, on `timing`. A shutdown mid-turn lets the
+/// turn finish for a grace period, then stops it.
+async fn run_worker<S, F>(
+    cfg: &Config,
+    svc: std::sync::Arc<std::sync::Mutex<ChatService>>,
+    my_host: String,
+    host_label: String,
+    ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    timing: ligus_runtime::host_runtime::HostTiming,
+    shutdown: S,
+) -> Result<()>
+where
+    S: Fn() -> F,
+    F: std::future::Future<Output = ()>,
+{
+    let ws = uuid_of_room(&cfg.room);
     println!("worker {my_host} online — draining queued mentions for its agents. Ctrl-C to stop.");
     // Finish replies a previous run was streaming when it stopped (see
     // `worker::recover_interrupted_turns`).
-    match worker::recover_interrupted_turns(&mut svc) {
+    let recovered = worker::recover_interrupted_turns(&mut svc.lock().unwrap_or_else(|e| e.into_inner()));
+    match recovered {
         Ok(done) if !done.is_empty() => println!("worker: finished {} reply(s) interrupted by the last stop", done.len()),
         Ok(_) => {}
         Err(e) => eprintln!("worker: interrupted-turn recovery failed: {e}"),
     }
-    let svc = std::sync::Arc::new(std::sync::Mutex::new(svc));
     // Each turn's own stop signal: a shutdown mid-turn stops it once the
     // grace runs out.
     let stops = ligus_runtime::turn_engine::TurnStops::new();
@@ -2106,111 +2128,12 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
         settings: reply::ToolSettings::from_env(),
         ligus: Some(worker::ligus_server(svc.clone())),
         presence: None,
-        stops: Some(stops.clone()),
+        stops: Some(stops),
     };
     // Registered, store open, interrupted turns recovered: ready for work.
     ready.store(true, std::sync::atomic::Ordering::Relaxed);
-    // Mentions whose reply hard-failed (not retried every tick) and the
-    // dispatcher's wait clock.
-    let mut drain = worker::DrainState::default();
-    // Exponential backoff on repeated relay-sync failures, so a relay outage
-    // isn't hammered every 3s. Resets to the base cadence on the first success.
-    let mut sync_fails: u32 = 0;
-    // Liveness beat on the relay's presence channel (not the event log).
-    let mut last_beat: Option<std::time::Instant> = None;
-    let beat_every = Duration::from_secs(ligus_runtime::host_presence::HOST_BEAT_EVERY_SECS as u64);
-    loop {
-        if last_beat.is_none_or(|t| t.elapsed() >= beat_every) {
-            // Readiness and offers (workspace model v3, 5.1), off the loop.
-            let (sv, id) = (svc.clone(), my_host.clone());
-            drop(tokio::task::spawn_blocking(move || refresh_own_host(&sv, ws, &id)));
-            let beat = svc.lock().unwrap_or_else(|e| e.into_inner()).signed_beat(ws, Vec::new());
-            publish_beat(cfg, &beat).await;
-            last_beat = Some(std::time::Instant::now());
-        }
-        if cfg.relay_url.is_some() {
-            match sync_once(cfg).await {
-                Ok(_) => sync_fails = 0,
-                Err(e) => {
-                    sync_fails = sync_fails.saturating_add(1);
-                    let secs = sync_backoff_secs(sync_fails);
-                    eprintln!("sync: {e} — retrying in {secs}s");
-                    tokio::time::sleep(Duration::from_secs(secs)).await;
-                    continue;
-                }
-            }
-        }
-        // Replies whose completion couldn't be written when their turn
-        // ended (a storage error): completed now.
-        let finished = svc.lock().unwrap_or_else(|e| e.into_inner()).finish_deferred_completions();
-        if finished > 0 {
-            println!("worker: completed {finished} reply(s) whose completion failed earlier");
-        }
-        // A transient store/DB error inside a tick must NOT kill the daemon —
-        // log it and retry on the next tick (bare `?` here used to abort the loop).
-        worker::apply_tick(&ctx, &svc);
-        // A shutdown signal mid-turn: give the turn WORKER_STOP_GRACE to
-        // finish, then stop it (it completes its reply and drops its
-        // worktree) and exit.
-        let tick = worker::drain_tick(&ctx, &svc, &mut drain, &worker::NoSink);
-        tokio::pin!(tick);
-        let shutdown = shutdown_signal();
-        tokio::pin!(shutdown);
-        // While a turn runs, keep syncing so a Stop pressed on a desktop
-        // (a signed stop request) reaches it.
-        // The sync is polled as its own branch, never awaited in a handler:
-        // the turn keeps running while a slow relay answers.
-        let mut in_turn_sync = tokio::time::interval_at(tokio::time::Instant::now() + WORKER_TURN_SYNC, WORKER_TURN_SYNC);
-        in_turn_sync.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut syncing = None;
-        let ticked = loop {
-            tokio::select! {
-                r = &mut tick => break r,
-                _ = &mut shutdown => {
-                    println!("worker: shutdown signal received — letting the turn in flight finish.");
-                    if tokio::time::timeout(WORKER_STOP_GRACE, &mut tick).await.is_err() {
-                        stops.close();
-                        println!("worker: stopping the turn in flight.");
-                        let _ = tokio::time::timeout(Duration::from_secs(3), &mut tick).await;
-                    }
-                    return Ok(());
-                }
-                _ = in_turn_sync.tick(), if cfg.relay_url.is_some() && syncing.is_none() => {
-                    syncing = Some(Box::pin(sync_once(cfg)));
-                }
-                synced = async { syncing.as_mut().expect("guarded by is_some").await }, if syncing.is_some() => {
-                    syncing = None;
-                    if synced.is_ok() {
-                        let stopped = svc.lock().unwrap_or_else(|e| e.into_inner()).honour_stop_requests(&stops);
-                        if stopped > 0 {
-                            println!("worker: stopped {stopped} turn(s) on a stop request");
-                        }
-                        // A turn here that another device's claim won: its reply is fenced.
-                        let fenced = svc.lock().unwrap_or_else(|e| e.into_inner()).stop_superseded_turns(&stops);
-                        if !fenced.is_empty() {
-                            println!("worker: stopped {} turn(s) another device answers", fenced.len());
-                        }
-                    }
-                }
-            }
-        };
-        if let Err(e) = ticked {
-            eprintln!("worker: tick failed (retrying): {e}");
-        }
-        if cfg.relay_url.is_some() {
-            let _ = sync_once(cfg).await;
-        }
-        // Sleep until the next tick, but wake immediately on a shutdown signal so
-        // a redeploy/stop (SIGTERM) or Ctrl-C exits cleanly between ticks rather
-        // than being SIGKILLed mid-poll.
-        tokio::select! {
-            _ = tokio::time::sleep(Duration::from_secs(3)) => {}
-            _ = shutdown_signal() => {
-                println!("worker: shutdown signal received — stopping.");
-                return Ok(());
-            }
-        }
-    }
+    let profile = worker::BoxProfile { ctx: &ctx, svc: &svc, sink: &worker::NoSink, beat: Some(svc.clone()) };
+    ligus_runtime::host_runtime::HostRuntime::new(profile).with_timing(timing).run(shutdown).await
 }
 
 /// A worker's start-up (Phase B): **sync first**, refuse without a copy of
@@ -2241,21 +2164,12 @@ async fn worker_start(cfg: &mut Config, label: &str, admission: Option<String>) 
     Ok((svc, id))
 }
 
-/// Backoff after `fails` consecutive relay-sync failures: 6,12,24,48,96,120… s.
-fn sync_backoff_secs(fails: u32) -> u64 {
-    (3u64 << fails.min(5)).min(120)
-}
+/// Backoff after consecutive relay-sync failures (serve's loops; the
+/// worker's is in its host runtime).
+use ligus_runtime::host_runtime::sync_backoff_secs;
 
 /// Resolves when the process receives SIGTERM (orchestrator stop/redeploy) or
 /// SIGINT (Ctrl-C), so the worker loop can exit gracefully.
-/// How long `ligus worker` lets a turn in flight finish on SIGTERM / Ctrl-C
-/// before it stops it (under a systemd unit's default 90 s stop timeout).
-const WORKER_STOP_GRACE: Duration = Duration::from_secs(12);
-
-/// How often `ligus worker` syncs while a turn runs, so a Stop pressed on a
-/// desktop reaches the turn.
-const WORKER_TURN_SYNC: Duration = Duration::from_secs(5);
-
 async fn shutdown_signal() {
     #[cfg(unix)]
     {

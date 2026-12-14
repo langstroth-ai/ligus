@@ -203,7 +203,9 @@ pub(crate) fn add_routes(state: &AppState, svc: &ChatService, s: &ChatSession, d
     let view = facts.view(&online, &status);
     let here = |a: Option<&WorkspaceAgent>| here_for(state, svc, s, &links, a);
     let label = |h: &str| if h == local_host { "this device".to_string() } else { facts.label(h) };
-    for m in s.messages.iter().filter(|m| written_by_me(svc, &links, m)) {
+    // Only the rows this page holds (all of them when unpaged).
+    let shown: std::collections::HashSet<String> = dto.messages.iter().map(|d| d.id.clone()).collect();
+    for m in s.messages.iter().filter(|m| shown.contains(&m.id.to_string()) && written_by_me(svc, &links, m)) {
         let Some(p) = tr::pending_route(s, m, &links, false, &here, &view, now) else {
             // "Run here this time" that couldn't confirm the host hadn't
             // claimed it first: the row asks "Run anyway".

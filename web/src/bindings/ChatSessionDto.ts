@@ -4,4 +4,9 @@ import type { ChatMessageDto } from "./ChatMessageDto";
 /**
  * A chat opened in the transcript pane.
  */
-export type ChatSessionDto = { id: string, title: string, runtimeId: string, messages: Array<ChatMessageDto>, };
+export type ChatSessionDto = { id: string, title: string, runtimeId: string, messages: Array<ChatMessageDto>, 
+/**
+ * Set when `get_chat` was asked for a page (`limit`) and older messages
+ * exist: pass it back as `before` for the page above this one.
+ */
+olderCursor?: string, };

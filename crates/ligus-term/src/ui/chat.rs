@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{pane, trunc, wrap};
 use crate::app::state::{Focus, State, ago};
-use crate::backend::model::{Allowed, Ask, AskKind, AskStatus, Author, Message, SessionState};
+use crate::backend::model::{Allowed, Ask, AskKind, AskStatus, Author, Message, MessageId, SessionState};
 use crate::keymap::{Action, Context};
 use crate::theme::Theme;
 
@@ -352,6 +352,85 @@ fn draw_main(f: &mut Frame, area: Rect, s: &State, t: &Theme) {
 }
 
 fn transcript_lines(s: &State, width: usize, t: &Theme) -> Vec<Line<'static>> {
+    BODIES.with_borrow_mut(|cache| {
+        cache.start(t);
+        let out = transcript_lines_with(s, width, t, cache);
+        cache.finish();
+        out
+    })
+}
+
+/// Message bodies as drawn, kept from one frame to the next so a
+/// transcript isn't wrapped again on every frame: keyed by the message,
+/// its text's revision (a hash of the text and whether it is still
+/// streaming) and the width. A theme change empties it; a body not drawn
+/// in a frame is dropped after it.
+#[derive(Default)]
+struct BodyCache {
+    theme: Option<Theme>,
+    frame: u64,
+    bodies: std::collections::HashMap<(MessageId, usize), Body>,
+    #[cfg(test)]
+    wrapped: usize,
+}
+
+struct Body {
+    rev: u64,
+    frame: u64,
+    lines: std::rc::Rc<[Line<'static>]>,
+}
+
+thread_local! {
+    static BODIES: std::cell::RefCell<BodyCache> = std::cell::RefCell::new(BodyCache::default());
+}
+
+impl BodyCache {
+    fn start(&mut self, t: &Theme) {
+        if self.theme.as_ref() != Some(t) {
+            self.bodies.clear();
+            self.theme = Some(*t);
+        }
+        self.frame += 1;
+    }
+
+    fn finish(&mut self) {
+        let frame = self.frame;
+        self.bodies.retain(|_, b| b.frame == frame);
+    }
+
+    /// Message `id`'s `text` as Markdown lines `width` wide, ending in the
+    /// streaming cursor when `cursor`.
+    fn body(&mut self, id: &MessageId, text: &str, cursor: bool, width: usize, t: &Theme) -> std::rc::Rc<[Line<'static>]> {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::hash::DefaultHasher::new();
+        text.hash(&mut h);
+        cursor.hash(&mut h);
+        let rev = h.finish();
+        let frame = self.frame;
+        let key = (id.clone(), width);
+        if let Some(b) = self.bodies.get_mut(&key)
+            && b.rev == rev
+        {
+            b.frame = frame;
+            return b.lines.clone();
+        }
+        #[cfg(test)]
+        {
+            self.wrapped += 1;
+        }
+        let lines: std::rc::Rc<[Line<'static>]> = if cursor {
+            markdown_lines(&format!("{text}▍"), width, t).into()
+        } else if text.is_empty() {
+            std::rc::Rc::from([])
+        } else {
+            markdown_lines(text, width, t).into()
+        };
+        self.bodies.insert(key, Body { rev, frame, lines: lines.clone() });
+        lines
+    }
+}
+
+fn transcript_lines_with(s: &State, width: usize, t: &Theme, cache: &mut BodyCache) -> Vec<Line<'static>> {
     let mut out = vec![];
     let body_w = width.saturating_sub(2).max(10);
     // Proposals from this chat, oldest first: each gets a link line after
@@ -381,18 +460,12 @@ fn transcript_lines(s: &State, width: usize, t: &Theme) -> Vec<Line<'static>> {
         for call in &m.tools {
             out.extend(tool_lines(call, s.tools_expanded, body_w, t));
         }
-        let mut text = m.text.clone();
-        if m.streaming {
-            text.push('▍');
-        }
-        if !text.is_empty() {
-            out.extend(markdown_lines(&text, body_w, t));
-        }
+        out.extend(cache.body(&m.id, &m.text, m.streaming, body_w, t).iter().cloned());
         if let Some(n) = &m.note {
             out.extend(note_lines(s, n, body_w, t));
         }
         if !m.workers.is_empty() {
-            out.extend(worker_lines(s, m, body_w, t));
+            out.extend(worker_lines(s, m, body_w, t, cache));
         }
         for a in s.asks.iter().filter(|a| a.turn.as_ref() == Some(&m.id)) {
             out.push(Line::raw(""));
@@ -418,7 +491,7 @@ fn transcript_lines(s: &State, width: usize, t: &Theme) -> Vec<Line<'static>> {
 /// The workers a coordinator's message started, as its thread under it: a
 /// summary line, then each worker with its task and where it stands, and
 /// the reply of each one that has answered, indented beneath it.
-fn worker_lines(s: &State, m: &crate::backend::model::Message, width: usize, t: &Theme) -> Vec<Line<'static>> {
+fn worker_lines(s: &State, m: &crate::backend::model::Message, width: usize, t: &Theme, cache: &mut BodyCache) -> Vec<Line<'static>> {
     use crate::backend::model::WorkerStatus;
     let rail = || Span::styled("  │ ", t.dim());
     let total = m.workers.len();
@@ -447,9 +520,9 @@ fn worker_lines(s: &State, m: &crate::backend::model::Message, width: usize, t: 
         ]));
         let reply = w.reply.as_ref().and_then(|r| s.transcript.iter().find(|x| &x.id == r));
         if let Some(r) = reply.filter(|r| !r.text.trim().is_empty()) {
-            for l in markdown_lines(&r.text, inner_w, t) {
+            for l in cache.body(&r.id, &r.text, false, inner_w, t).iter() {
                 let mut spans = vec![rail()];
-                spans.extend(l.spans);
+                spans.extend(l.spans.iter().cloned());
                 out.push(Line::from(spans));
             }
         }
@@ -855,6 +928,7 @@ fn header(s: &State, m: &Message, t: &Theme) -> Line<'static> {
     if m.streaming {
         // One spinner cell and the time it has been working.
         let secs = ((s.now - m.at) / 1000).max(0);
+        crate::app::wake::at(crate::app::wake::elapsed_changes(s.now, m.at, 1000));
         let glyph = super::state_glyph(s, SessionState::Working, t);
         spans.push(Span::styled(format!("  {glyph} {:02}:{:02}", secs / 60, secs % 60), t.state(SessionState::Working)));
     }
@@ -949,4 +1023,76 @@ fn draw_mentions(f: &mut Frame, composer: Rect, s: &State, t: &Theme) {
     let list = List::new(items).block(pane("Mention", true, t)).highlight_style(t.selected());
     let mut st = ListState::default().with_selected(Some(s.mention_sel.min(c.len() - 1)));
     f.render_stateful_widget(list, r, &mut st);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::Backend;
+    use crate::backend::fake::{DEMO_NOW, FakeBackend, FakeConfig};
+    use crate::backend::model::ChatId;
+
+    fn message(id: &str, text: &str, streaming: bool) -> Message {
+        Message {
+            id: MessageId::new(id),
+            chat: ChatId::new("c"),
+            author: Author::System,
+            text: text.into(),
+            at: DEMO_NOW,
+            streaming,
+            tools: vec![],
+            note: None,
+            thread_of: None,
+            workers: vec![],
+        }
+    }
+
+    fn wrapped() -> usize {
+        BODIES.with_borrow(|c| c.wrapped)
+    }
+
+    /// A body is wrapped once and drawn from the cache after that, until
+    /// its text, the width or the theme changes; what is drawn is the
+    /// same either way.
+    #[test]
+    fn bodies_are_wrapped_once_per_text_and_width() {
+        let device = FakeBackend::new(FakeConfig::default()).device();
+        let mut s = State::new(device, crate::keymap::Keymap::default(), DEMO_NOW);
+        let long = "A reply long enough to wrap over a few lines, with **bold** and `code` in it. ".repeat(4);
+        s.transcript = vec![message("m1", &long, false), message("m2", "Short", false), message("m3", "Stream", true)];
+        let t = Theme::DARK;
+        let text = |lines: &[Line]| lines.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+
+        let first = transcript_lines(&s, 60, &t);
+        let after_first = wrapped();
+        let again = transcript_lines(&s, 60, &t);
+        assert_eq!(wrapped(), after_first, "nothing changed, nothing rewrapped");
+        assert_eq!(first, again);
+
+        // A delta rewraps only the streaming message, and shows its text.
+        s.transcript[2].text.push_str("ing on");
+        let streamed = transcript_lines(&s, 60, &t);
+        assert_eq!(wrapped(), after_first + 1);
+        assert!(text(&streamed).iter().any(|l| l.contains("Streaming on▍")), "{:?}", text(&streamed));
+
+        // Done: the cursor goes, from a fresh wrap.
+        s.transcript[2].streaming = false;
+        let done = transcript_lines(&s, 60, &t);
+        assert_eq!(wrapped(), after_first + 2);
+        assert!(!text(&done).iter().any(|l| l.contains('▍')));
+
+        // Another width or theme wraps everything again, as drawn without
+        // the cache.
+        let narrow = transcript_lines(&s, 40, &t);
+        assert_eq!(wrapped(), after_first + 5);
+        let fresh: Vec<Line> = s.transcript.iter().flat_map(|m| markdown_lines(&m.text, 38, &t)).collect();
+        assert!(fresh.iter().all(|l| narrow.contains(l)));
+        transcript_lines(&s, 40, &Theme::LIGHT);
+        assert_eq!(wrapped(), after_first + 8);
+
+        // Only what the last frame drew is kept.
+        s.transcript.truncate(1);
+        transcript_lines(&s, 40, &Theme::LIGHT);
+        assert_eq!(BODIES.with_borrow(|c| c.bodies.len()), 1);
+    }
 }

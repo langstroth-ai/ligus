@@ -285,6 +285,93 @@ impl SignedWorld {
     }
 }
 
+/// Drafts a long chat log without rescanning it: [`SignedWorld::draft`]
+/// reads the whole log for each event's head and chain link, which makes a
+/// log of thousands of events quadratic to build. This tracks the log's
+/// newest event and each signer's previous one as it goes.
+#[derive(Debug, Clone)]
+pub struct ChatWriter {
+    pub chat: Uuid,
+    /// The newest event drafted (or held when this writer was made).
+    pub head: Option<CfgFrontier>,
+    /// Each signer device's previous event on the log.
+    prev: BTreeMap<Uuid, Uuid>,
+    /// The config position every event is stamped at.
+    frontier: Option<CfgFrontier>,
+    seq: i64,
+}
+
+impl ChatWriter {
+    /// A writer for `chat` as `w` holds it now.
+    pub fn new(w: &SignedWorld, chat: Uuid) -> Self {
+        let log = w.chats.get(&chat).map(Vec::as_slice).unwrap_or(&[]);
+        let mut prev = BTreeMap::new();
+        for e in log {
+            if let Some(d) = e.signer_device_id {
+                prev.insert(d, e.event_id);
+            }
+        }
+        Self { chat, head: crate::lamport::head(log), prev, frontier: w.head(), seq: log.len() as i64 }
+    }
+
+    /// Stamp the next events at `w`'s config head (the writer has folded
+    /// the config log's newest events).
+    pub fn follow(&mut self, w: &SignedWorld) {
+        self.frontier = w.head();
+    }
+
+    /// The next event on the log by `by`, naming the newest event drafted.
+    pub fn draft(&mut self, w: &SignedWorld, by: &str, payload: SessionEvent) -> SessionEventEnvelope {
+        let head = self.head;
+        self.draft_after(w, by, payload, head)
+    }
+
+    /// An event by `by` naming `log_head` (an older head is a writer that
+    /// hadn't seen the newest events yet: a concurrent event). The writer's
+    /// head moves to it only if it sorts after the head.
+    pub fn draft_after(&mut self, w: &SignedWorld, by: &str, payload: SessionEvent, log_head: Option<CfgFrontier>) -> SessionEventEnvelope {
+        self.draft_edited(w, by, payload, log_head, |_| {})
+    }
+
+    /// [`ChatWriter::draft_after`], with `edit` applied to the stamped
+    /// envelope before it is signed: a forged id, chain link, head or
+    /// lamport, signed for real by `by`.
+    pub fn draft_edited(
+        &mut self,
+        w: &SignedWorld,
+        by: &str,
+        payload: SessionEvent,
+        log_head: Option<CfgFrontier>,
+        edit: impl FnOnce(&mut SessionEventEnvelope),
+    ) -> SessionEventEnvelope {
+        self.seq += 1;
+        let p = &w.people[by];
+        let mut env = SessionEventEnvelope::new(self.chat, w.wid, self.seq, payload);
+        let mut actor = p.actor();
+        actor.kind = w.kinds.get(by).copied().unwrap_or(ActorKind::Human);
+        actor.device_id = Some(p.device_id);
+        env.actor_stamp = Some(ActorStamp {
+            actor,
+            recorded_at: Timestamp::epoch(),
+            cfg_frontier: self.frontier,
+            presence: None,
+            runtime_effect: false,
+            prev: self.prev.get(&p.device_id).copied(),
+            sig_alg: Default::default(),
+            log_head: None,
+        });
+        crate::lamport::stamp_next(&mut env, log_head);
+        edit(&mut env);
+        sign_envelope(&mut env, p.device_id, &p.device);
+        self.prev.insert(p.device_id, env.event_id);
+        let key = CfgFrontier { lamport: env.lamport, event_id: env.event_id };
+        if self.head.is_none_or(|h| key > h) {
+            self.head = Some(key);
+        }
+        env
+    }
+}
+
 /// The recovery key a test account confirms with: derived from the account,
 /// so every test device and world of one person holds the same one.
 pub fn test_recovery_key(account: Uuid) -> RecoveryKey {

@@ -91,8 +91,14 @@ fn draw_main(f: &mut Frame, area: Rect, s: &State, t: &Theme) {
     draw_top_bar(f, top, s, t);
     draw_body(f, body, s, t);
     draw_status(f, status, s, t);
-    if s.overlay.is_none() && s.which_key.is_some_and(|at| s.now - at >= crate::app::state::WHICH_KEY_DELAY) {
-        draw_which_key(f, body, s, t);
+    if s.overlay.is_none()
+        && let Some(at) = s.which_key
+    {
+        if s.now - at >= crate::app::state::WHICH_KEY_DELAY {
+            draw_which_key(f, body, s, t);
+        } else {
+            crate::app::wake::at(at + crate::app::state::WHICH_KEY_DELAY);
+        }
     }
 }
 
@@ -612,7 +618,8 @@ pub(crate) fn spinner(s: &State, t: &Theme) -> &'static str {
     if s.reduce_motion {
         return if t.ascii { "*" } else { "⧗" };
     }
-    let frame = (s.now / 250).rem_euclid(10) as usize;
+    crate::app::wake::at(crate::app::wake::next_frame(s.now));
+    let frame = (s.now / crate::app::wake::FRAME).rem_euclid(10) as usize;
     if t.ascii { SPIN_ASCII[frame % 4] } else { SPIN[frame] }
 }
 

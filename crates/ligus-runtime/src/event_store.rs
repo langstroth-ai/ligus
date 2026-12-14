@@ -19,7 +19,7 @@ use std::sync::Mutex;
 use std::sync::Arc;
 
 use ligus_core::authz::ConfigTimeline;
-use ligus_core::{project_authorized, project_config, ChatSession, SessionEvent, SessionEventEnvelope, WorkspaceAuthz};
+use ligus_core::{project_config, ChatFold, ChatSession, SessionEvent, SessionEventEnvelope, WorkspaceAuthz};
 use rusqlite::{Connection, OptionalExtension};
 use thiserror::Error;
 use uuid::Uuid;
@@ -154,8 +154,13 @@ pub struct EventStore {
 }
 
 /// A cached chat projection: its rows, the config events held when it was
-/// folded, and the session.
-type ProjectionEntry = (RowsSig, usize, Option<ChatSession>);
+/// folded, and the fold (extended in place as rows are appended).
+type ProjectionEntry = (LogRows, usize, ChatFold);
+
+/// The rows a log's fold reads, by table: (events, equivocated copies,
+/// lamport witnesses, max event row id). Telling the tables apart shows
+/// when the only change is events appended.
+type LogRows = (i64, i64, i64, i64);
 /// (config session, trusted founder, trusted workspace).
 type ConfigKey = (Uuid, Option<String>, Option<Uuid>);
 type ConfigEntry = (RowsSig, Option<ChatSession>, Arc<ConfigTimeline>);
@@ -1013,6 +1018,17 @@ impl EventStore {
              FROM events WHERE session_id = ?1 AND workspace_id = ?2",
             [session_id.to_string(), workspace_id.to_string()],
             |r| Ok((r.get(0)?, r.get(1)?)),
+        )?)
+    }
+
+    /// [`Self::rows_sig`] by table (see [`LogRows`]).
+    fn log_rows(&self, workspace_id: Uuid, session_id: Uuid) -> Result<LogRows> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*), (SELECT COUNT(*) FROM equivocations WHERE session_id = ?1 AND workspace_id = ?2), \
+             (SELECT COUNT(*) FROM lamport_witnesses WHERE session_id = ?1 AND workspace_id = ?2), COALESCE(MAX(row_id), 0) \
+             FROM events WHERE session_id = ?1 AND workspace_id = ?2",
+            [session_id.to_string(), workspace_id.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?)
     }
 
@@ -2432,30 +2448,97 @@ impl EventStore {
         trusted_workspace: Option<Uuid>,
         ws: WorkspaceAuthz<'_>,
     ) -> Result<Option<ChatSession>> {
+        Ok(self.load_session_shared(workspace_id, session_id, trusted_founder, trusted_workspace, ws)?.map(Arc::unwrap_or_clone))
+    }
+
+    /// [`Self::load_session_authorized`], shared: the cached fold itself,
+    /// for a reader that only reads it.
+    ///
+    /// Rows appended since the cached fold, all sorting after everything it
+    /// folded, are folded on top of it ([`ChatFold::extend`]); anything else
+    /// (rows removed, another copy or a lamport witness stored, a row that
+    /// sorts earlier, a different config timeline) folds the whole log.
+    pub fn load_session_shared(
+        &self,
+        workspace_id: Uuid,
+        session_id: Uuid,
+        trusted_founder: Option<&str>,
+        trusted_workspace: Option<Uuid>,
+        ws: WorkspaceAuthz<'_>,
+    ) -> Result<Option<Arc<ChatSession>>> {
         // Project the full stream: the fold orders canonically and picks its
         // base deterministically, so the result is independent of this
         // device's ingestion order.
-        let sig: RowsSig = self.rows_sig(workspace_id, session_id)?;
+        let rows = self.log_rows(workspace_id, session_id)?;
         let (fingerprint, config_events) = match ws {
             WorkspaceAuthz::Unchecked => (0, 0),
             WorkspaceAuthz::NoConfigLog => (1, 0),
             WorkspaceAuthz::Timeline(t) => (t.fingerprint(), t.events_held()),
         };
         let key: ProjectionKey = (workspace_id, session_id, trusted_founder.map(str::to_string), trusted_workspace, fingerprint);
-        if let Some((cached, cfg_seen, session)) = self.projections.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-            let still_held = session.as_ref().is_some_and(|s| !s.authz.held.is_empty());
-            if *cached == sig && (!still_held || *cfg_seen == config_events) {
-                return Ok(session.clone());
+        let cached = {
+            let mut cache = self.projections.lock().unwrap_or_else(|e| e.into_inner());
+            match cache.get(&key) {
+                Some((cached, cfg_seen, fold)) => {
+                    let session = fold.session();
+                    // No chat yet can also be the config log's doing (its
+                    // seed's frontier not held here yet): like a held
+                    // event, judged again once the config log has grown.
+                    let still_held = session.as_ref().is_none_or(|s| !s.authz.held.is_empty());
+                    if *cached == rows && (!still_held || *cfg_seen == config_events) {
+                        return Ok(session);
+                    }
+                    let appended = *cfg_seen == config_events
+                        && fold.is_resumable()
+                        && (cached.1, cached.2) == (rows.1, rows.2)
+                        && rows.0 > cached.0
+                        && rows.3 > cached.3;
+                    if appended {
+                        cache.remove(&key)
+                    } else {
+                        None
+                    }
+                }
+                None => None,
             }
-        }
-        let envelopes = self.log_with_witnesses(workspace_id, session_id)?;
-        let session = project_authorized(&envelopes, trusted_founder, trusted_workspace, ws);
+        };
+        let fold = match cached.and_then(|(cached, _, mut fold)| {
+            let extended = self.events_between(workspace_id, session_id, cached.3, rows.3).ok().filter(|new| {
+                // Every appended row, and nothing else (a row that didn't
+                // decode is in the whole fold's reading too: fold it all).
+                new.len() as i64 == rows.0 - cached.0 && fold.extend(new, ws)
+            });
+            extended.map(|_| fold)
+        }) {
+            Some(fold) => fold,
+            None => {
+                let envelopes = self.log_with_witnesses(workspace_id, session_id)?;
+                ChatFold::new(&envelopes, trusted_founder, trusted_workspace, ws)
+            }
+        };
+        let session = fold.session();
         let mut cache = self.projections.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= PROJECTION_CACHE_MAX && !cache.contains_key(&key) {
             cache.clear();
         }
-        cache.insert(key, (sig, config_events, session.clone()));
+        cache.insert(key, (rows, config_events, fold));
         Ok(session)
+    }
+
+    /// A log's events stored at row ids in (`after`, `upto`], each with the
+    /// key epoch it arrived sealed under (in no particular order: the fold
+    /// orders them).
+    fn events_between(&self, workspace_id: Uuid, session_id: Uuid, after: i64, upto: i64) -> Result<Vec<SessionEventEnvelope>> {
+        self.query_envelopes_sealed(
+            "SELECT envelope_json, sealed_epoch FROM events WHERE session_id = ?1 AND workspace_id = ?2 AND row_id > ?3 AND row_id <= ?4",
+            rusqlite::params![session_id.to_string(), workspace_id.to_string(), after, upto],
+        )
+    }
+
+    /// Drop every cached chat projection: the next load of each folds its
+    /// log from the start. For measuring a cold load.
+    pub fn forget_projections(&self) {
+        self.projections.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
     /// A workspace's config log folded, with its roster at every position

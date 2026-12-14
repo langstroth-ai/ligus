@@ -82,6 +82,9 @@ pub struct Bounds {
     newest: Option<CfgFrontier>,
     /// The newest plausible envelope that isn't a witness ([`Bounds::head`]).
     newest_held: Option<CfgFrontier>,
+    /// Whether some envelope's head was missing (it is held, or left out
+    /// past [`HEAD_SLACK`]): its arrival can change verdicts.
+    missing: bool,
 }
 
 impl Bounds {
@@ -113,11 +116,15 @@ impl Bounds {
             .filter(|(_, h)| h.lamport > newest.saturating_add(HEAD_SLACK))
             .map(|(e, _)| (e.event_id, e.lamport))
             .collect();
-        if forced.is_empty() {
-            first.0
-        } else {
-            Self::run(&order, &claimed, &forced).0
-        }
+        let missing = !first.1.is_empty();
+        let mut out = if forced.is_empty() { first.0 } else { Self::run(&order, &claimed, &forced).0 };
+        out.missing = missing;
+        out
+    }
+
+    /// Whether some envelope waits on a head this log doesn't hold.
+    pub fn waits_on_a_head(&self) -> bool {
+        self.missing
     }
 
     /// One pass in canonical order (a head is always one lamport below its
@@ -193,6 +200,76 @@ impl Bounds {
                 Plausibility::Unresolved
             }
         }
+    }
+
+    /// Judge `new` as [`Bounds::of`] over the whole log would, without
+    /// judging the log again: `new` sorted canonically, every one sorting
+    /// after every envelope judged so far, under an id no envelope judged so
+    /// far holds or names (as its `log_head` or `prev`; the caller checks
+    /// that). Then nothing judged so far changes (each verdict reads only
+    /// the ids its own envelope names), so these bounds plus `new` are the
+    /// bounds of the longer log.
+    ///
+    /// Only while no envelope judged so far waits on a missing head (its
+    /// arrival, or a newer event bringing it within [`HEAD_SLACK`], would
+    /// change a verdict), and only when every one of `new` is plausible;
+    /// otherwise `false`, and nothing changed.
+    pub fn extend_plausible(&mut self, new: &[&SessionEventEnvelope]) -> bool {
+        if self.missing {
+            return false;
+        }
+        let mut claimed_new: HashMap<Uuid, Vec<u64>> = HashMap::new();
+        for e in new {
+            claimed_new.entry(e.event_id).or_default().push(e.lamport);
+        }
+        // Each of `new` judged against what sorts before it: everything
+        // judged so far, and the plausible ones of `new` before it.
+        let mut judged: HashMap<Uuid, u64> = HashMap::new();
+        for e in new {
+            let stamp = e.actor_stamp.as_ref();
+            if let Some(p) = stamp.and_then(|s| s.prev) {
+                let lamports = self.by_id.get(&p).into_iter().flatten().map(|c| c.lamport).chain(claimed_new.get(&p).into_iter().flatten().copied());
+                let mut any = false;
+                let mut all_later = true;
+                for l in lamports {
+                    any = true;
+                    all_later &= l >= e.lamport;
+                }
+                if any && all_later {
+                    return false;
+                }
+            }
+            let plausible = match stamp.and_then(|s| s.log_head) {
+                None => e.lamport == 1,
+                Some(h) => {
+                    h.lamport.checked_add(1) == Some(e.lamport)
+                        && h.event_id != e.event_id
+                        && (self.by_id.get(&h.event_id).is_some_and(|cs| cs.iter().any(|c| c.lamport == h.lamport && c.verdict == Plausibility::Plausible))
+                            || judged.get(&h.event_id) == Some(&h.lamport))
+                }
+            };
+            if !plausible {
+                return false;
+            }
+            judged.insert(e.event_id, e.lamport);
+        }
+        for e in new {
+            let k = CfgFrontier { lamport: e.lamport, event_id: e.event_id };
+            if self.newest.is_none_or(|n| k > n) {
+                self.newest = Some(k);
+            }
+            if !is_witness(e) && self.newest_held.is_none_or(|n| k > n) {
+                self.newest_held = Some(k);
+            }
+            let s = e.actor_stamp.as_ref();
+            self.by_id.entry(e.event_id).or_default().push(IdCopy {
+                lamport: e.lamport,
+                log_head: s.and_then(|s| s.log_head),
+                prev: s.and_then(|s| s.prev),
+                verdict: Plausibility::Plausible,
+            });
+        }
+        true
     }
 
     /// The verdict on `event_id` (`None` when the log doesn't hold it).
