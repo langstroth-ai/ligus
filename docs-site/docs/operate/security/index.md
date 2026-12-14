@@ -309,6 +309,17 @@ workspaces on **rules v3**, see [Rules v3](#rules-v3)): creating one asks
 for your passkey and a recovery key, and the events that change who can do
 what need a **passkey** assertion over the event:
 
+!!! note "Security off (local only)"
+    A person alone in a workspace on one computer can skip the passkey and
+    the recovery key. While that holds, the changes local mode allows
+    (agents and runtimes, repositories, workflows, sandbox grants, Guarded
+    mode, clearing a lockdown, deciding proposals) are confirmed with a
+    click in the app or a typed code in the founder's own terminal instead,
+    never by an agent, and inviting someone,
+    adding a computer or a phone, and admitting a box wait until security is
+    on. Turning it on is one way. See
+    [Using Ligus without a passkey](../../ligus/concepts/local-mode.md).
+
 | Category | Events |
 |---|---|
 | Membership and roles | adding someone else, removing, changing a role, join approvals |

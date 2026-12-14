@@ -22,8 +22,8 @@ That's it. The agent isn't a "persona" with hardcoded prompts. It's
 a pointer: "when someone in this chat says `@coder`, run Codex with
 this model on Mike's MacBook."
 
-Add one with **Add an agent** (⌘K, `/setup agent`, the right-rail
-**Tools** pane, or `ligus setup agent`): a name, what answers, its model
+Add one with **Add an agent** (⌘K, `/setup agent`, the inspector's
+**Agents & tools** pane, or `ligus setup agent`): a name, what answers, its model
 and where it runs, in one step. Change the model or the place later from
 the agent's **⋯** menu (**Change model…**, **Runs on…**) or with `ligus
 agents set`. See [Add an agent](../getting-started/set-up.md#add-an-agent).
@@ -97,7 +97,7 @@ Different runtimes expose different capabilities:
 | ligus-daemon         | Text only (no tool calls in either direction yet). |
 
 MCP servers are inert until you enable them, so an API runtime starts with no
-tools until you turn some on in the Tools pane.
+tools until you turn some on in the Agents & tools pane.
 
 ## Agent dispatch model
 
@@ -174,7 +174,7 @@ turn enforces it.
 | Shared (no owner) | **Everyone** who can post | an Admin; restricted, it is usable by workspace Admins and Owners |
 
 The owner sets **Who can use this agent** to **Everyone in the workspace**
-in the agent's card (right-rail **Tools** → **Agents**; see [Who can use your agents](../features/agent-access.md)). The setting is part of the agent's signed
+in the agent's card (inspector, **Agents & tools** → **Agents**; see [Who can use your agents](../features/agent-access.md)). The setting is part of the agent's signed
 record (`access`: `"owner"` or `"everyone"`), so every device sees the same
 value, and every device's fold refuses a change to it, or to the agent's
 budgets, by anyone but the owner (an Admin on a shared agent): an Admin's

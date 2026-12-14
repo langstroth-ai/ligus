@@ -476,7 +476,8 @@ developer to copy and run on the agent's box. Detached agents run on
 - **Keyboard shortcuts** — **⌘/** (or "Keyboard shortcuts" in the
   palette) opens a sheet of every shortcut, grouped General, Chat, Panes,
   View and Code. It's built from the same list the keys use, so it is
-  always current. **⌘⌥1** to **⌘⌥9** open the nine panes, and **Esc** stops
+  always current. **⌘⌥1** to **⌘⌥4** open the inspector's four panes,
+  **⌘⌥5** shows or hides Activity, and **Esc** stops
   a running turn unless you're typing in a field with text in it (your
   draft is never touched). On Windows and Linux, ⌘ is Ctrl and ⌥ is Alt.
 - **Tooltips** — buttons and controls show a short themed tooltip on
@@ -484,8 +485,8 @@ developer to copy and run on the agent's box. Detached agents run on
   chip where there is one. Menus (such as the **⋯** more-actions menus)
   work from the keyboard: arrow keys to move, Enter to pick, Esc to close.
 - **Focus mode** — **⌘.** (or "Focus mode" in the ⌘K palette) hides
-  everything but the chat and the message box: the sidebar, the right
-  rail, the context card and the status bar. A lockdown or Guarded mode
+  everything but the chat and the message box: the sidebar, the
+  inspector, the context card and the status bar. A lockdown or Guarded mode
   banner still shows. The chat header keeps one quiet "N need you" badge
   that opens the [Inbox](inbox.md), and **Leave focus**. Press **⌘.** again
   to bring everything back as it was; **⌘B**, **⌘J** or opening a pane also

@@ -12,7 +12,8 @@ for live systems, use an MCP server.
 
 ## Adding a vault
 
-Open the right rail → **Vaults** pane (book icon) and add a source:
+In the inspector's [Agents & tools](../features/right-rail.md#agents-and-tools)
+pane, choose **⋯ → Add a vault…** and add a source:
 
 | Kind | Reference | Fetched from |
 |------|-----------|--------------|

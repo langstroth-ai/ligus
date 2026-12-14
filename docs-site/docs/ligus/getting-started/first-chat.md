@@ -77,7 +77,8 @@ at **Settings → Permissions**:
 ## Proposals — Review and Implement
 
 When an agent proposes a change that needs sign-off, it lands as a
-**proposal** in the **Review** pane on the right rail. Each proposal
+**proposal** in the **Review** pane of the inspector (the panel on the
+right, **⌘J**). Each proposal
 shows its approvals (`n/m`), and you can approve or reject it. An
 approved proposal only takes effect once quorum is met and a human hits
 **Implement** — nothing is applied to the workspace behind your back.

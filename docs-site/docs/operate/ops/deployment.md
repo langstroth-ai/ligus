@@ -90,7 +90,7 @@ Each teammate installs the app and pastes **their own** relay token in
   contains the workspace key); they use **＋ → Add workspace → Join**.
 
 See [Invites & joining](../../ligus/features/invites.md). Then set roles in the
-**People** pane: Owner, Admin, Contributor or Viewer. Roles limit what a
+**People & hosts** pane: Owner, Admin, Contributor or Viewer. Roles limit what a
 member can change, not what they can read. Keep Admins few.
 
 Each teammate configures their own runtime; see
@@ -110,7 +110,7 @@ ligus register-worker --label team-worker      # prints the host id
 
 Workspace runtimes carry credentials, so defining one needs **Admin**: every
 device drops a runtime defined by a lower role. Either give the worker's
-member Admin in the **People** pane for the setup and lower it afterwards, or
+member Admin in the **People & hosts** pane for the setup and lower it afterwards, or
 define the runtime and agent from an Admin's device. On the worker:
 
 ```sh

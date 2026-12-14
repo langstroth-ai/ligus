@@ -17,7 +17,16 @@ sheet has **Use the browser instead** (for a security key or another device
 the dialog doesn't offer). If you close the system dialog, the sheet stays
 and offers the browser, your recovery key (to confirm an action) or Cancel.
 
+If you choose **Cancel** there, or the request times out, nothing changes
+and the app says so calmly ("Passkey not confirmed. Nothing
+changed; you can try again."); on the first run, the Security row says the
+passkey wasn't created and that you can try again or skip it.
+
 Set `LIGUS_NATIVE_PASSKEYS=0` to always use the browser.
+
+In a workspace with security off (one person on one computer, no passkey),
+these confirmations are a click in the app's **Confirm** sheet instead; see
+[Using Ligus without a passkey](../../ligus/concepts/local-mode.md).
 
 One confirmation runs at a time: a second one (another action that needs
 your passkey, or adding a passkey while one is pending) waits until the

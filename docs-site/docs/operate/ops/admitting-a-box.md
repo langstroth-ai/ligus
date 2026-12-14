@@ -4,6 +4,8 @@ A `ligus serve` box or a `ligus worker` box joins a workspace as **its own
 service member**. It is never a person's device and never signs as one.
 An Admin admits it once, with a passkey, from the desktop, the phone or a
 headless Admin. The box then joins by itself, with no person at the box.
+A workspace with security off (local only) admits no box until security is
+turned on; see [Using Ligus without a passkey](../../ligus/concepts/local-mode.md).
 
 ## What a box is allowed to do
 
@@ -396,8 +398,8 @@ one others can read, a directory or a FIFO.
 
 ## Revoking or replacing a box
 
-A box is removed like any member below Admin: in a chat's **People** panel
-(the right rail), remove the box's member, and confirm with your passkey. Its
+A box is removed like any member below Admin: in the inspector's
+**People & hosts** pane (the box's row under **Hosts**, its **⋯** menu), remove the box's member, and confirm with your passkey. Its
 device can also be revoked on its own (`DeviceRevoked`, an Admin's act, the
 same rule as any device). Either way every device then refuses what it signs
 from that point, and the next workspace key rotation leaves it out, so it

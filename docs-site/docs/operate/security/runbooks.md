@@ -118,7 +118,7 @@ can act as that device and read everything it could.
 1. **Cut its writes.**
     - Your own device enrolled to your account: [revoke it](#revoke-device).
     - A box (a serve or worker box, always its own service member): an
-      Admin removes that member in the **People** pane, then rotates the
+      Admin removes that member in the **People & hosts** pane, then rotates the
       workspace key. If it still had an unredeemed admission Secret, delete
       it.
     - A teammate's device: they revoke it in their **My devices**; if they
@@ -258,7 +258,7 @@ enrollment on your desktop (also with your passkey).
    register new passkeys.
 4. Lost everything: another Owner (or, for an Admin or below, an Admin)
    removes your passkeys (with their own passkey), then **re-grants** you in
-   the **People** pane (**Allow new passkey**, confirmed with their passkey),
+   the **People & hosts** pane (**Allow new passkey**, confirmed with their passkey),
    and you register a new first passkey. Your device alone can't register
    one without that grant (so a stolen device can't either), and a grant is
    good for one registration. **A sole Owner without a recovery key can't

@@ -126,7 +126,7 @@ agents; an Admin also sees everyone else's. **Change model…** in an agent's
 
 ## Changing an agent's model or where it runs {#change}
 
-Each agent's **⋯** menu (Tools pane) has **Change model…** and **Runs on…**,
+Each agent's **⋯** menu (Agents & tools pane) has **Change model…** and **Runs on…**,
 the same form as **Add an agent** with only that one field:
 
 - **Change model…** lists what the agent's source offers where it runs: a
@@ -156,7 +156,7 @@ command line it is `ligus agents set <agent> --model M` or
 
 A runtime made before rules 4 may keep a model server's address (an Ollama or
 OpenAI-compatible URL) on the workspace, where every member can read it. The
-agent that uses it shows one quiet line in the Tools pane: "Its model server's
+agent that uses it shows one quiet line in the Agents & tools pane: "Its model server's
 address is visible to every member." On rules 4, on the computer that runs the
 agent, **Move it to this computer** puts the address in this computer's
 `host.toml` (it never leaves it), offers that server by name, and points your

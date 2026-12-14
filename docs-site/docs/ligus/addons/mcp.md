@@ -50,8 +50,9 @@ enabled = false
 
 ## Install from the internet
 
-You don't have to hand-edit TOML. In the right-rail **Tools** pane,
-**Install from the internet** fetches a server's JSON manifest and adds it to a
+You don't have to hand-edit TOML. In the inspector's
+[Agents & tools](../features/right-rail.md#agents-and-tools) pane,
+**⋯ → Install an MCP server…** fetches a server's JSON manifest and adds it to a
 per-workspace catalog (`.ligus/mcp-servers.json`). Accepted references:
 
 ```text
