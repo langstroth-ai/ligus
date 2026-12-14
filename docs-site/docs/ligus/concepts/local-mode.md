@@ -44,10 +44,10 @@ Everything else works as usual: chats, agents, proposals, worktrees,
 memory, and syncing or backing up to a relay. Your messages stay
 end-to-end encrypted whether security is on or off.
 
-### Agents can't confirm for you
+### Agents and confirmations
 
-Only a person can confirm, by clicking in the app or typing at their own
-terminal:
+The confirmation is meant for a person, clicking in the app or typing at
+their own terminal:
 
 - An agent's own writes never count as yours, with or without security.
 - A `ligus` command started by an agent (Ligus sets `LIGUS_AGENT_TURN` in
@@ -56,6 +56,18 @@ terminal:
   this needs your confirmation in the Ligus app or in your own terminal*.
   Nothing is written. `--yes`, `--json` and environment variables never
   confirm.
+
+Those checks keep honest automation from confirming by accident. They
+aren't a wall: with security off, what stands in for your passkey is this
+computer's own Ligus key, so **any program that runs as you and can read
+Ligus's data folder can confirm in your place** (it can open a terminal of
+its own, or sign with that key directly). What keeps agents away from that
+folder is the agent sandbox: agents can't confirm for you **while they run
+sandboxed, or unsandboxed with the data-folder guard** (see
+[Running your own agents without the sandbox](security.md#unsandboxed)).
+An agent that runs with no sandbox and no guard at all (for example on a
+Linux host without Landlock, with the sandbox switched off) can. If that
+matters to you, turn security on: then only your passkey approves.
 
 ## What needs security on first
 
@@ -83,18 +95,24 @@ your device PIN or a security key. A confirmation in local mode asks only
 that someone is at this computer, signed in as you.
 
 - **What you give up:** anyone (or any program) that can use your
-  computer as you, with the Ligus app or a terminal open, can confirm these
-  changes. With a passkey they'd also need you.
+  computer as you can confirm these changes. With a passkey they'd also
+  need you.
 - **What stays the same:** your workspace key never leaves your devices;
-  what syncs to a relay is end-to-end encrypted; agents still run in their
-  sandbox; and agents still can't approve anything on your behalf.
+  what syncs to a relay is end-to-end encrypted; and agents run in their
+  sandbox where this computer has one, which also keeps them from
+  confirming for you (see [Agents and confirmations](#agents-and-confirmations)).
 - **When to turn it on:** before anyone else joins, before you add another
   device, or whenever you'd like your fingerprint or face to stand behind
   the changes that decide what agents may do.
 
 Security off doesn't turn off the agent sandbox. That is a separate,
 per-device switch (see [Running your own agents without the
-sandbox](security.md#unsandboxed)).
+sandbox](security.md#unsandboxed)). Where Touch ID doesn't confirm that
+switch (off macOS), it normally takes a passkey; with security off, and
+nobody else in any workspace on this computer, the same **Confirm** sheet
+confirms it instead. That matters on **Windows**, and on Linux without
+`bwrap` or Landlock: there is no agent sandbox there, so CLI agents
+(Claude Code, Codex and the like) run only once the switch is on.
 
 ## Turning security on {#turn-on}
 
@@ -102,7 +120,10 @@ sandbox](security.md#unsandboxed)).
   (local only)**, **Turn on**. It makes a passkey, then your recovery key
   (24 words). An older workspace also moves to the current
   [workspace rules](../features/workspace-rules.md) in the same sheet.
-  If no passkey is made, nothing changes and security stays off.
+  If no passkey is made, nothing changes and security stays off. Once it
+  is made, security is on: the sheet's **Finish later** leaves it on
+  without a recovery key, and until you save one, a lost passkey can't
+  be replaced and the changes that need it stay locked.
 - **CLI:** `ligus recovery-key create --out PATH` registers a recovery key
   (24 words, written to `PATH`) as your first credential. For an older
   workspace, then run `ligus workspace rules upgrade --recovery-words-file

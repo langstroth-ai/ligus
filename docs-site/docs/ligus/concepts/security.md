@@ -947,7 +947,9 @@ already in the data dir is ignored (every turn runs sandboxed).
 
 **Who.** The device's own person, confirming it's them on that device: Touch
 ID or the login password on a Mac (macOS LocalAuthentication), a passkey of
-theirs on Linux and Windows, their recovery key on a box
+theirs on Linux and Windows (or, in a workspace with
+[security off](local-mode.md) and nobody else in any workspace on the
+device, a click on the confirmation sheet), their recovery key on a box
 (`ligus sandbox off --recovery-words-file`, which also needs a terminal).
 On a person's own device no workspace role is involved: the device is
 theirs. A box is its own (service) member and has no person, so there the
@@ -1348,12 +1350,15 @@ it. So the changes that decide who can do what in a workspace also need a
 Passkeys are optional while a workspace is yours alone on one computer.
 With security off (local only), each change that would ask for a passkey
 asks for a click in the app, or a typed code in your own terminal, instead.
-Agents can't give that confirmation: their own writes never count as
-yours, and a `ligus` an agent starts refuses to confirm. Inviting people,
-adding a computer, a phone or a box needs security on first, and turning
-it on is one way. The trade-off: anyone who can use your computer as you
-can confirm those changes, where a passkey would also need your
-fingerprint, face or security key. See
+An agent's own writes never count as yours, and a `ligus` an agent starts
+refuses to confirm. What stands in for the passkey is this computer's own
+Ligus key, so what keeps an agent from confirming is the
+[agent sandbox](#unsandboxed) (or, unsandboxed, the data-dir guard), which
+keeps it out of Ligus's data. Inviting people, adding a computer, a phone
+or a box needs security on first, and turning it on is one way. The
+trade-off: anyone (or any program) that can use your computer as you can
+confirm those changes, where a passkey would also need your fingerprint,
+face or security key. See
 [Using Ligus without a passkey](local-mode.md).
 
 ### The recovery key {#recovery-key}
