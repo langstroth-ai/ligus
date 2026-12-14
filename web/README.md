@@ -59,8 +59,9 @@ gallery page in mock mode at `/dev/gallery/` (`?theme=harbor&mode=dark`,
 ### Design QA
 
 `bun run design-qa` (with `bun run dev:mock` running) renders the mock app in
-headless Chrome across seven themes and eight views (including the Inbox with
-a code-match approval row and the approval sheet open) and checks each capture:
+headless Chrome across seven themes and thirteen views (including the
+inspector's four panes, Activity, the Inbox with a code-match approval row
+and the approval sheet open) and checks each capture:
 text contrast (WCAG AA), no text below 11px, at most one banner (elements
 marked `data-calm="banner"`), at most three count badges and at most four
 accent-filled regions. What already breaks a rule is recorded in
