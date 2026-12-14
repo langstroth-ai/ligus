@@ -130,6 +130,10 @@ fn http_error_text(e: &reqwest::Error) -> String {
 /// then stalls would otherwise hang the sync loop until a restart.
 pub const ENVELOPE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// How long `GET /v1/capabilities` may take before the relay is read as
+/// serving nothing optional.
+const CAPABILITIES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Decode a JSON response, mapping non-2xx to a typed error *before* attempting
 /// to parse the body — so a plain-text 401/error page never surfaces as a
 /// confusing "error decoding response body".
@@ -819,8 +823,16 @@ impl RelayClient {
         workspace: &str,
         idle: std::time::Duration,
     ) -> Result<crate::sse::SseStream, crate::sse::SseConnectError> {
-        use crate::sse::{SseConnectError, SseDecoder, SseStream};
-        let url = format!("{}/v1/workspaces/{}/events", self.base, workspace);
+        use crate::sse::{SseConnectError, SseDecoder, SseFrame, SseStream};
+        // Each connect asks again what the relay serves (it may have been
+        // upgraded or replaced since); an old relay answers 404 and gets the
+        // stream it always got.
+        let presence = self.refresh_capabilities().await.presence_events();
+        let url = if presence {
+            format!("{}/v1/workspaces/{}/events?types=env,presence", self.base, workspace)
+        } else {
+            format!("{}/v1/workspaces/{}/events", self.base, workspace)
+        };
         let resp = self
             .authed(self.http.get(url))
             .header(reqwest::header::ACCEPT, "text/event-stream")
@@ -845,6 +857,9 @@ impl RelayClient {
         // nudge triggers a full pull), so a slow consumer just drops back to one
         // pull-per-drain rather than growing unboundedly.
         let (tx, rx) = tokio::sync::mpsc::channel::<u64>(64);
+        // Presence frames update the room's shared presence copy for as long
+        // as this stream is open (`relay_push`); dropped with the task.
+        let mut feed = presence.then(|| crate::relay_push::PresenceFeed::stream(&self.base, workspace));
         tokio::spawn(async move {
             use futures_util::StreamExt;
             let mut decoder = SseDecoder::new();
@@ -852,7 +867,13 @@ impl RelayClient {
             loop {
                 // Every frame, keep-alive comments included, proves the
                 // connection alive; silence past `idle` ends the stream.
-                let chunk = match tokio::time::timeout(idle, body.next()).await {
+                let next = tokio::select! {
+                    // Nobody reads the nudges any more: close the connection
+                    // now rather than at the next frame.
+                    _ = tx.closed() => break,
+                    n = tokio::time::timeout(idle, body.next()) => n,
+                };
+                let chunk = match next {
                     Ok(Some(Ok(c))) => c,
                     // The body ended, or a read error: the caller reconnects.
                     Ok(None) | Ok(Some(Err(_))) => break,
@@ -861,8 +882,26 @@ impl RelayClient {
                         break;
                     }
                 };
-                for data in decoder.feed(&chunk) {
-                    // Any `data:` frame is a "pull now" nudge; a missing/garbled
+                for frame in decoder.feed_frames(&chunk) {
+                    let data = match frame {
+                        SseFrame::Comment(c) => {
+                            if c == "connected" {
+                                if let Some(f) = feed.as_mut() {
+                                    f.connected();
+                                }
+                            }
+                            continue;
+                        }
+                        // Asked for: the room's presence changed.
+                        SseFrame::Event { event: Some(e), data } if e == "presence" && feed.is_some() => {
+                            if let (Some(f), Some(p)) = (feed.as_ref(), crate::relay_push::PresenceFrame::parse(&data)) {
+                                f.frame(p);
+                            }
+                            continue;
+                        }
+                        SseFrame::Event { data, .. } => data,
+                    };
+                    // Any other `data:` frame is a "pull now" nudge; a missing/garbled
                     // seq still wakes the loop (seq 0 is a valid nudge marker).
                     let seq = crate::sse::parse_seq(&data).unwrap_or(0);
                     if tx.send(seq).await.is_err() {
@@ -886,8 +925,19 @@ impl RelayClient {
     ) -> Result<(), RelayError> {
         let url = format!("{}/v1/workspaces/{}/presence", self.base, workspace);
         let body = serde_json::json!({ "device_id": device_id, "data": data });
-        self.authed(self.http.post(url)).json(&body).send().await?;
-        Ok(())
+        crate::relay_push::PresenceFeed::publishing(&self.base, workspace, device_id, data);
+        match self.authed(self.http.post(url)).json(&body).send().await {
+            Ok(r) => {
+                if !r.status().is_success() {
+                    crate::relay_push::PresenceFeed::publish_failed(&self.base, workspace, device_id);
+                }
+                Ok(())
+            }
+            Err(e) => {
+                crate::relay_push::PresenceFeed::publish_failed(&self.base, workspace, device_id);
+                Err(e.into())
+            }
+        }
     }
 
     /// Store an opaque payload (a peer friend code or workspace invite) behind a
@@ -1141,13 +1191,78 @@ impl RelayClient {
     }
 
     /// Read everyone's presence blobs for a workspace (`device_id` → data).
+    ///
+    /// While a push stream with presence events is open for this relay and
+    /// room (any client in this process), the answer comes from the copy the
+    /// stream keeps, read from the relay at most every 30 s
+    /// ([`crate::relay_push`]); otherwise every call asks the relay.
     pub async fn list_presence(
         &self,
         workspace: &str,
     ) -> Result<std::collections::HashMap<String, serde_json::Value>, RelayError> {
+        use crate::relay_push::{PresenceFeed, Read};
+        let mark = match PresenceFeed::begin_read(&self.base, workspace) {
+            Read::Cached(map) => return Ok(map),
+            Read::Fetch(mark) => mark,
+        };
         let url = format!("{}/v1/workspaces/{}/presence", self.base, workspace);
-        let map = self.authed(self.http.get(url)).send().await?.json().await?;
-        Ok(map)
+        let read = async { Ok::<_, RelayError>(self.authed(self.http.get(url)).send().await?.json().await?) };
+        match read.await {
+            Ok(map) => Ok(PresenceFeed::finish_read(&self.base, workspace, mark, map)),
+            Err(e) => {
+                PresenceFeed::read_failed(&self.base, workspace);
+                Err(e)
+            }
+        }
+    }
+
+    /// What this relay serves beyond the base `/v1` routes, as last asked
+    /// (asked now if never). See [`crate::relay_push`].
+    pub async fn capabilities(&self) -> crate::relay_push::Capabilities {
+        match crate::relay_push::cached_capabilities(&self.base) {
+            Some(c) => c,
+            None => self.refresh_capabilities().await,
+        }
+    }
+
+    /// Ask the relay what it serves now (`GET /v1/capabilities`) and keep the
+    /// answer for this base URL. A relay without the route (`404`), or one
+    /// that can't be reached, serves nothing optional.
+    pub async fn refresh_capabilities(&self) -> crate::relay_push::Capabilities {
+        let url = format!("{}/v1/capabilities", self.base);
+        let caps = match self.authed(self.http.get(url).timeout(CAPABILITIES_TIMEOUT)).send().await {
+            Ok(r) if r.status().is_success() => r.json::<crate::relay_push::Capabilities>().await.unwrap_or_default(),
+            _ => crate::relay_push::Capabilities::default(),
+        };
+        crate::relay_push::store_capabilities(&self.base, caps.clone());
+        caps
+    }
+
+    /// Push several opaque bodies in one request
+    /// (`POST /envelopes:batch`), each with its idempotency key, in order.
+    /// Returns each one's seq. The relay stores every new one or none.
+    /// Only for a relay whose [`capabilities`](Self::capabilities) say
+    /// `batchPush`, with at most its `batchMaxEnvelopes`.
+    pub async fn push_batch(&self, workspace: &str, items: &[(&serde_json::Value, &str)]) -> Result<Vec<u64>, RelayError> {
+        let url = format!("{}/v1/workspaces/{}/envelopes:batch", self.base, workspace);
+        let body = serde_json::json!({
+            "envelopes": items.iter().map(|(b, k)| serde_json::json!({ "body": b, "idempotencyKey": k })).collect::<Vec<_>>(),
+        });
+        let resp = self.send_retrying(|| self.http.post(&url).json(&body).timeout(self.request_timeout)).await?;
+        if resp.status().as_u16() == 404 {
+            // Replaced by a relay without the route: ask again next time.
+            crate::relay_push::forget_capabilities(&self.base);
+        }
+        let value: serde_json::Value = json_ok(resp).await?;
+        let seqs: Vec<u64> = value
+            .get("results")
+            .and_then(serde_json::Value::as_array)
+            .map(|r| r.iter().map(|x| x.get("seq").and_then(serde_json::Value::as_u64).unwrap_or(0)).collect())
+            .unwrap_or_default();
+        if seqs.len() != items.len() {
+            return Err(RelayError::Message(format!("the relay answered {} results for {} envelopes", seqs.len(), items.len())));
+        }
+        Ok(seqs)
     }
 }
 
@@ -1167,9 +1282,17 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 4096];
-            let _read = sock.read(&mut buf).await;
+            // A relay older than capabilities: that route is a 404.
+            let mut sock = loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if String::from_utf8_lossy(&buf[..n]).contains("/v1/capabilities") {
+                    let _ = sock.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").await;
+                    continue;
+                }
+                break sock;
+            };
             sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n: connected\n\n")
                 .await
                 .unwrap();
@@ -1190,6 +1313,133 @@ mod tests {
         assert!(started.elapsed() >= Duration::from_millis(500));
         let ended = tokio::time::timeout(Duration::from_secs(5), s.recv()).await.expect("the silent stream ended");
         assert_eq!(ended, None);
+    }
+
+    /// A scripted relay over raw sockets: `GET /v1/capabilities` answers
+    /// `caps` (`None`: 404, a relay older than the route), `GET /presence`
+    /// answers `{"a":1}` and is counted, and the event stream opens with
+    /// `: connected` and then writes whatever the test sends. The path each
+    /// stream was opened with is sent back.
+    struct ScriptedRelay {
+        base: String,
+        presence_gets: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        frames: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+        opened: tokio::sync::mpsc::UnboundedReceiver<String>,
+    }
+
+    async fn scripted_relay(caps: Option<&'static str>) -> ScriptedRelay {
+        use std::sync::atomic::Ordering;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let presence_gets = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (frames, frames_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let frames_rx = std::sync::Arc::new(tokio::sync::Mutex::new(frames_rx));
+        let (opened_tx, opened) = tokio::sync::mpsc::unbounded_channel();
+        let gets = presence_gets.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let (gets, frames_rx, opened_tx) = (gets.clone(), frames_rx.clone(), opened_tx.clone());
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                    let reply = |status: &str, body: &str| {
+                        format!("HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+                    };
+                    if path == "/v1/capabilities" {
+                        let r = match caps {
+                            Some(c) => reply("200 OK", c),
+                            None => reply("404 Not Found", ""),
+                        };
+                        let _ = sock.write_all(r.as_bytes()).await;
+                    } else if path.ends_with("/presence") {
+                        gets.fetch_add(1, Ordering::SeqCst);
+                        let _ = sock.write_all(reply("200 OK", r#"{"a":1}"#).as_bytes()).await;
+                    } else if path.contains("/events") {
+                        let _ = opened_tx.send(path);
+                        let _ = sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n: connected\n\n").await;
+                        let mut rx = frames_rx.lock().await;
+                        while let Some(f) = rx.recv().await {
+                            if sock.write_all(&f).await.is_err() {
+                                break;
+                            }
+                        }
+                    } else {
+                        let _ = sock.write_all(reply("404 Not Found", "").as_bytes()).await;
+                    }
+                });
+            }
+        });
+        ScriptedRelay { base, presence_gets, frames, opened }
+    }
+
+    /// Wait until `f` holds (presence frames are applied by the stream's task).
+    async fn eventually(mut f: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            if f() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("condition never held");
+    }
+
+    /// A relay that serves presence events: the stream asks for them, the
+    /// presence copy is read once, and from then on reads come from the
+    /// copy, kept current by the frames, while nudges still wake the caller.
+    /// Closing the stream puts reads back on the relay.
+    #[tokio::test]
+    async fn presence_events_replace_presence_polls() {
+        use std::sync::atomic::Ordering;
+        let mut r = scripted_relay(Some(r#"{"apiVersion":"v1","sseTypes":["env","presence"],"batchPush":true,"notify":"inprocess"}"#)).await;
+        let c = RelayClient::new(&r.base);
+        let mut s = c.open_event_stream("room-p").await.expect("opens");
+        assert_eq!(r.opened.recv().await.unwrap(), "/v1/workspaces/room-p/events?types=env,presence");
+        eventually(|| crate::relay_push::PresenceFeed::live(&r.base, "room-p")).await;
+
+        assert_eq!(c.list_presence("room-p").await.unwrap()["a"], serde_json::json!(1));
+        assert_eq!(r.presence_gets.load(Ordering::SeqCst), 1, "seeded once");
+        r.frames.send(b"event: presence\ndata: {\"deviceId\":\"b\",\"state\":\"updated\",\"data\":{\"v\":2}}\n\ndata: {\"seq\":9}\n\n".to_vec()).unwrap();
+        assert_eq!(s.recv().await, Some(9), "the nudge still arrives; the presence frame is not one");
+        for _ in 0..5 {
+            let m = RelayClient::new(&r.base).list_presence("room-p").await.unwrap();
+            assert_eq!(m.get("b"), Some(&serde_json::json!({"v": 2})));
+        }
+        assert_eq!(r.presence_gets.load(Ordering::SeqCst), 1, "no polls while the stream is open");
+
+        // A resync frame: the next read asks the relay.
+        r.frames.send(b"event: presence\ndata: {\"state\":\"resync\"}\n\n".to_vec()).unwrap();
+        eventually(|| !matches!(crate::relay_push::PresenceFeed::begin_read(&r.base, "room-p"), crate::relay_push::Read::Cached(_))).await;
+        c.list_presence("room-p").await.unwrap();
+        assert_eq!(r.presence_gets.load(Ordering::SeqCst), 2);
+
+        drop(s);
+        eventually(|| !crate::relay_push::PresenceFeed::live(&r.base, "room-p")).await;
+        c.list_presence("room-p").await.unwrap();
+        c.list_presence("room-p").await.unwrap();
+        assert_eq!(r.presence_gets.load(Ordering::SeqCst), 4, "without a stream every read asks");
+    }
+
+    /// A relay without capabilities gets the stream it always got (no
+    /// `?types=`), and every presence read asks it.
+    #[tokio::test]
+    async fn an_old_relay_keeps_the_plain_stream_and_presence_polls() {
+        use std::sync::atomic::Ordering;
+        let mut r = scripted_relay(None).await;
+        let c = RelayClient::new(&r.base);
+        let mut s = c.open_event_stream("room-o").await.expect("opens");
+        assert_eq!(r.opened.recv().await.unwrap(), "/v1/workspaces/room-o/events");
+        // Nudges arrive as before.
+        r.frames.send(b"data: {\"seq\":4}\n\n".to_vec()).unwrap();
+        assert_eq!(s.recv().await, Some(4));
+        for _ in 0..3 {
+            c.list_presence("room-o").await.unwrap();
+        }
+        assert_eq!(r.presence_gets.load(Ordering::SeqCst), 3);
+        assert!(!crate::relay_push::PresenceFeed::live(&r.base, "room-o"));
     }
 
     #[test]

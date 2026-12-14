@@ -31,6 +31,17 @@ use crate::relay_refusal::{human_duration, RefusalClass, RelayRefusal};
 /// default): a sealed envelope past it is never accepted.
 pub const MAX_PUSH_BODY_BYTES: usize = 4 * 1024 * 1024;
 
+/// What one batch item adds to the request besides its body and key (the
+/// JSON around them), counted generously against the relay's body cap.
+const BATCH_ITEM_OVERHEAD: usize = 64;
+
+/// A batch push the relay can't take as a batch: no route (`404`, an older
+/// relay behind the same URL), a batch it won't parse or size (`400`), or
+/// one past its body cap (`413`). Each envelope then goes alone.
+fn batch_unusable(e: &RelayError) -> bool {
+    matches!(e, RelayError::Status(400 | 404 | 413)) || e.refusal().is_some_and(|r| r.status == 413)
+}
+
 pub const PULL_PAGES_PER_ROUND: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
@@ -854,18 +865,28 @@ impl SyncEngine {
     /// push fails mid-batch we **roll back** `seen` for the failed envelope and
     /// every one after it, so the next round re-pushes them instead of silently
     /// dropping the tail.
+    ///
+    /// A relay that serves batch push (`GET /v1/capabilities`) takes them in
+    /// as few requests as its batch size and body cap allow, each with the
+    /// same idempotency key a single push would carry; any other relay gets
+    /// one request per envelope, as before.
     pub async fn push_envelopes(&mut self, envelopes: &[SessionEventEnvelope]) -> Result<(), SyncError> {
-        for (i, env) in envelopes.iter().enumerate() {
+        let mut batch = if envelopes.len() > 1 {
+            let caps = self.relay.capabilities().await;
+            caps.batch_max().map(|n| (n, caps.max_body_bytes()))
+        } else {
+            None
+        };
+        let mut i = 0;
+        while i < envelopes.len() {
+            let env = &envelopes[i];
             // `encode` refuses when there's no key (E2EE mandatory); roll back
             // the optimistic `seen` marks just like a network failure so the
             // envelopes are re-attempted once a key is configured.
-            let body = match self.encode(env) {
-                Ok(body) => body,
+            let (body, size) = match self.encode_sized(env) {
+                Ok(b) => b,
                 Err(e) => {
-                    for unsent in &envelopes[i..] {
-                        self.seen.remove(&unsent.event_id);
-                    }
-                    self.scanned_row = 0;
+                    self.unsee_from(envelopes, i);
                     return Err(e);
                 }
             };
@@ -873,48 +894,105 @@ impl SyncEngine {
             // device refuses to write one, but an older build or a peer may
             // have) is set aside instead of holding the outbox: every event
             // after it would wait for good.
-            let size = serde_json::to_vec(&body).map(|b| b.len()).unwrap_or(usize::MAX);
             if size > MAX_PUSH_BODY_BYTES {
                 self.set_aside(env, &format!("{size} bytes sealed, past the relay's {MAX_PUSH_BODY_BYTES}-byte cap"));
+                i += 1;
                 continue;
             }
             // The key makes a re-push (after a refusal or a lost answer) the
             // same write to the relay, not a second copy.
             let key = self.push_key(env.event_id);
+            if let Some((max_n, max_bytes)) = batch {
+                // Gather the envelopes that follow into one batch, up to the
+                // relay's count and body cap. One that can't be sealed or is
+                // too large ends the batch; the next pass handles it alone.
+                let item_bytes = |size: usize, key: &str| size + key.len() + BATCH_ITEM_OVERHEAD;
+                let mut bytes = BATCH_ITEM_OVERHEAD + item_bytes(size, &key);
+                let mut group = vec![(body.clone(), key.clone())];
+                let mut j = i + 1;
+                while j < envelopes.len() && group.len() < max_n {
+                    let Ok((b, n)) = self.encode_sized(&envelopes[j]) else { break };
+                    let k = self.push_key(envelopes[j].event_id);
+                    if n > MAX_PUSH_BODY_BYTES || bytes + item_bytes(n, &k) > max_bytes {
+                        break;
+                    }
+                    bytes += item_bytes(n, &k);
+                    group.push((b, k));
+                    j += 1;
+                }
+                if group.len() > 1 {
+                    let items: Vec<(&Value, &str)> = group.iter().map(|(b, k)| (b, k.as_str())).collect();
+                    match self.relay.push_batch(&self.room, &items).await {
+                        Ok(_) => {
+                            // Delivered (every one, or none would be).
+                            self.pending.extend(envelopes[i..j].iter().map(|e| e.event_id));
+                            self.write_pause = None;
+                            i = j;
+                            continue;
+                        }
+                        // The relay no longer takes batches (replaced by an
+                        // older one), or not this one: push one at a time.
+                        Err(e) if batch_unusable(&e) => {
+                            tracing::debug!(target: "sync", room = %self.room, "batch push refused ({e}); pushing one at a time");
+                            batch = None;
+                        }
+                        Err(e) => return self.push_failed(envelopes, i, e),
+                    }
+                }
+            }
             if let Err(e) = self.relay.push_value_keyed(&self.room, &body, Some(&key)).await {
                 // `413`: this relay's cap is lower than this envelope; it never
                 // will take it. Set aside, as above, and go on.
                 if matches!(&e, RelayError::Status(413)) || e.refusal().is_some_and(|r| r.status == 413) {
                     self.set_aside(env, "the relay refused it as too large (413)");
+                    i += 1;
                     continue;
                 }
-                for unsent in &envelopes[i..] {
-                    self.seen.remove(&unsent.event_id);
-                }
-                self.scanned_row = 0;
-                // A refusal of writes pauses this room's writes (the events
-                // stay in the outbox) instead of failing the round, so pulls
-                // go on and nothing loops against a full room.
-                if let RelayError::Refused(r) = &e {
-                    if r.class().pauses_writes() {
-                        // Every pause ends (a client quota rechecks after an
-                        // hour at least), so one refusal can't stop this
-                        // room's writes until a restart.
-                        let until = Some(std::time::Instant::now() + r.class().write_pause(r.retry_after));
-                        tracing::warn!(target: "sync", room = %self.room, code = %r.code, "relay refused writes: {}", r.user_message());
-                        self.write_pause = Some((r.clone(), until));
-                        return Ok(());
-                    }
-                }
-                return Err(e.into());
+                return self.push_failed(envelopes, i, e);
             }
             // Delivered: queue it for the durable `pushed` table so a restart
             // won't re-push it. Only reached AFTER a successful relay write, so a
             // failed push (handled above) never marks its events pushed.
             self.pending.push(env.event_id);
             self.write_pause = None;
+            i += 1;
         }
         Ok(())
+    }
+
+    /// `env` sealed for the relay, with its size in bytes.
+    fn encode_sized(&self, env: &SessionEventEnvelope) -> Result<(Value, usize), SyncError> {
+        let body = self.encode(env)?;
+        let size = serde_json::to_vec(&body).map(|b| b.len()).unwrap_or(usize::MAX);
+        Ok((body, size))
+    }
+
+    /// `envelopes[from..]` weren't pushed: the next round takes them again.
+    fn unsee_from(&mut self, envelopes: &[SessionEventEnvelope], from: usize) {
+        for unsent in &envelopes[from..] {
+            self.seen.remove(&unsent.event_id);
+        }
+        self.scanned_row = 0;
+    }
+
+    /// The push of `envelopes[from]` (and so every one after it) failed.
+    fn push_failed(&mut self, envelopes: &[SessionEventEnvelope], from: usize, e: RelayError) -> Result<(), SyncError> {
+        self.unsee_from(envelopes, from);
+        // A refusal of writes pauses this room's writes (the events
+        // stay in the outbox) instead of failing the round, so pulls
+        // go on and nothing loops against a full room.
+        if let RelayError::Refused(r) = &e {
+            if r.class().pauses_writes() {
+                // Every pause ends (a client quota rechecks after an
+                // hour at least), so one refusal can't stop this
+                // room's writes until a restart.
+                let until = Some(std::time::Instant::now() + r.class().write_pause(r.retry_after));
+                tracing::warn!(target: "sync", room = %self.room, code = %r.code, "relay refused writes: {}", r.user_message());
+                self.write_pause = Some((r.clone(), until));
+                return Ok(());
+            }
+        }
+        Err(e.into())
     }
 
     /// Never push `env` (the relay can't take it): it is recorded as done,
@@ -1603,6 +1681,70 @@ mod tests {
             assert_eq!(env.workspace_id, room_ws);
             assert!(!serde_json::to_string(&env).unwrap().contains("PRIVATE"));
         }
+    }
+
+    /// A relay that serves batch push takes a round's outbox in batches of
+    /// its size (5 envelopes with a batch of 2: three requests), and the
+    /// envelopes land in order, sealed as single pushes would be. Another
+    /// device pulls them all.
+    #[tokio::test]
+    async fn a_batch_relay_takes_the_outbox_in_batches() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (router, calls) = crate::test_relay::router_with_batch(2);
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let room = "room-batch";
+        let ws = ligus_core::room_workspace_id(room);
+        let key = ligus_core::derive_workspace_key("batch secret");
+        let mut store = EventStore::open_in_memory().unwrap();
+        let sid = seed_chat_in(&mut store, ws, "one");
+        for (i, body) in ["two", "three", "four"].iter().enumerate() {
+            store
+                .ingest_next(&SessionEventEnvelope::new(
+                    sid,
+                    ws,
+                    3 + i as i64,
+                    SessionEvent::MessageAppended { message: ChatMessage::new(MessageRole::User, "Alex", *body) },
+                ))
+                .unwrap();
+        }
+        let mut eng = SyncEngine::new(RelayClient::new(&base), room).with_key(key);
+        assert_eq!(eng.push_new(&store).await.unwrap(), 5);
+        assert_eq!(calls.counts(), (1, 2), "two batches of two, and the last one alone");
+        assert_eq!(eng.push_new(&store).await.unwrap(), 0, "nothing pushed twice");
+
+        let mut other = EventStore::open_in_memory().unwrap();
+        let mut pull = SyncEngine::new(RelayClient::new(&base), room).with_key(key);
+        pull.pull_round(&mut other).await.unwrap();
+        let bodies: Vec<String> = other
+            .list_in(ws, sid)
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e.payload {
+                SessionEvent::MessageAppended { message } => Some(message.body),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bodies, ["one", "two", "three", "four"]);
+    }
+
+    /// A relay older than capabilities (404) gets one request per envelope,
+    /// as before batch push.
+    #[tokio::test]
+    async fn an_old_relay_gets_single_pushes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (router, _gets) = crate::test_relay::router_with_stats(crate::test_relay::DEFAULT_PAGE_CAP);
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let room = "room-old";
+        let ws = ligus_core::room_workspace_id(room);
+        let key = ligus_core::derive_workspace_key("old secret");
+        let mut store = EventStore::open_in_memory().unwrap();
+        seed_chat_in(&mut store, ws, "one");
+        let mut eng = SyncEngine::new(RelayClient::new(&base), room).with_key(key);
+        assert_eq!(eng.push_new(&store).await.unwrap(), 2);
+        assert_eq!(RelayClient::new(&base).fetch_values(room, 0).await.unwrap().len(), 2);
+        assert!(!RelayClient::new(&base).capabilities().await.batch_push);
     }
 
     /// M1d (identity model v2, section 11): two connections name one room

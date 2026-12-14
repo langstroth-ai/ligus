@@ -95,6 +95,7 @@ pub mod repos;
 pub mod proposal_preflight;
 pub mod provider;
 pub mod relay_client;
+pub mod relay_push;
 pub mod relay_refusal;
 pub mod remote_manifest;
 pub mod retrieval;
