@@ -779,6 +779,12 @@ turn runs (`@coder  via claude-code · on build-box`), adds a line for each
 proposal the chat produced (`◆` when it waits on your vote), and gives a
 reply that is still streaming one spinner cell and its elapsed time.
 
+A chat opens on its latest 100 messages. When older ones exist, one quiet
+line above the first says so ("↑ Older messages"); scrolling up to it (the
+arrows, `pgup`, `g` or the wheel) loads the 100 before, above what you were
+reading, which stays where it is on screen. New messages keep arriving at the
+bottom meanwhile. `D` still shows the whole chat.
+
 Each chat in the list shows where it stands with one glyph before its
 title, the same states as the desktop's chat rows: `⠹` working (an agent
 is replying), `◆` needs you (an agent asked a question, or a proposal waits

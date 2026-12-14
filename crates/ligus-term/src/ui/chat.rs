@@ -322,7 +322,9 @@ fn draw_main(f: &mut Frame, area: Rect, s: &State, t: &Theme) {
     } else {
         let lines = transcript_lines(s, inner.width as usize, t);
         let h = inner.height as usize;
-        let scroll = s.transcript_scroll.min(lines.len().saturating_sub(h));
+        let top = lines.len().saturating_sub(h);
+        s.transcript_top.set(top);
+        let scroll = s.transcript_scroll.min(top);
         let end = lines.len() - scroll;
         let start = end.saturating_sub(h);
         f.render_widget(Paragraph::new(lines[start..end].to_vec()), inner);
@@ -447,7 +449,19 @@ fn transcript_lines_with(s: &State, width: usize, t: &Theme, cache: &mut BodyCac
         .flat_map(|m| m.workers.iter().filter_map(|w| w.reply.as_ref()))
         .filter(|r| s.transcript.iter().any(|m| &m.id == *r && m.thread_of.is_some()))
         .collect();
-    let mut drawn = 0;
+    // Older messages not loaded yet: one quiet line above the first.
+    let paged = s.transcript_older.is_some();
+    if paged {
+        let what = if s.loading_older { "Loading older messages…" } else { "↑ Older messages" };
+        out.push(Line::styled(what, t.dim()));
+        // A proposal filed before the first loaded message is drawn once
+        // its page is.
+        let first = s.transcript.first().map_or(i64::MAX, |m| m.at);
+        while props.get(next_prop).is_some_and(|p| p.created_at < first) {
+            next_prop += 1;
+        }
+    }
+    let mut drawn = usize::from(paged);
     for (i, m) in s.transcript.iter().enumerate() {
         if threaded.contains(&m.id) {
             continue;
@@ -480,8 +494,11 @@ fn transcript_lines_with(s: &State, width: usize, t: &Theme, cache: &mut BodyCac
             next_prop += 1;
         }
     }
-    // Cards whose asking turn isn't in the transcript go last.
-    for a in s.asks.iter().filter(|a| !a.turn.as_ref().is_some_and(|t| s.transcript.iter().any(|m| &m.id == t))) {
+    // Cards whose asking turn isn't in the transcript go last; while older
+    // pages aren't loaded, only the open ones (a settled card waits for its
+    // turn's page).
+    let orphan = |a: &&Ask| !a.turn.as_ref().is_some_and(|t| s.transcript.iter().any(|m| &m.id == t));
+    for a in s.asks.iter().filter(orphan).filter(|a| !paged || matches!(a.status, AskStatus::Open)) {
         out.push(Line::raw(""));
         out.extend(ask_lines(s, a, body_w, t));
     }

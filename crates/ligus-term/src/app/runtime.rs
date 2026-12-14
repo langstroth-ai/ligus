@@ -12,7 +12,7 @@ use tokio::sync::mpsc;
 
 use crate::app::{Effect, Msg, State, update};
 use crate::backend::Backend;
-use crate::backend::model::Millis;
+use crate::backend::model::{Millis, TranscriptPage};
 use crate::theme::Theme;
 
 pub fn now_ms() -> Millis {
@@ -27,7 +27,12 @@ pub async fn run_effect(b: Arc<dyn Backend>, fx: Effect) -> Msg {
         Startup => Msg::Startup(b.startup().await),
         LoadWorkspaces => Msg::Workspaces(b.workspaces().await),
         LoadChats(w) => Msg::Chats(w.clone(), b.chats(&w).await),
-        LoadTranscript(w, c) => Msg::Transcript(w.clone(), c.clone(), b.transcript(&w, &c).await),
+        LoadTranscript(w, c) => Msg::Transcript(w.clone(), c.clone(), b.transcript_page(&w, &c, None, TranscriptPage::SIZE).await),
+        LoadOlder(w, c, before) => {
+            let page = b.transcript_page(&w, &c, Some(&before), TranscriptPage::SIZE).await;
+            Msg::Older(w, c, before, page)
+        }
+        DumpTranscript(w, c) => Msg::FullTranscript(w.clone(), c.clone(), b.transcript(&w, &c).await),
         LoadAsks(w, c) => Msg::Asks(w.clone(), c.clone(), b.asks(&w, &c).await),
         AnswerAsk(w, c, a, reply) => done("Answer sent", b.answer_ask(&w, &c, &a, reply).await),
         LoadMentionables(w) => Msg::Mentionables(w.clone(), b.mentionables(&w).await),

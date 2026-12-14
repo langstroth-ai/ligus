@@ -258,6 +258,35 @@ pub struct Message {
     pub workers: Vec<Worker>,
 }
 
+/// One page of a chat's transcript, oldest first: the latest messages, or
+/// the ones before a cursor.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TranscriptPage {
+    pub messages: Vec<Message>,
+    /// Set while older messages exist: the first message of this page,
+    /// passed back as `before` for the page above it.
+    pub older: Option<MessageId>,
+}
+
+impl TranscriptPage {
+    /// How many messages a chat opens with, and each older page adds.
+    pub const SIZE: usize = 100;
+
+    /// The latest `limit` of `all` (a whole transcript, oldest first) before
+    /// `before`, or before the end. An unknown cursor is an error.
+    pub fn of(mut all: Vec<Message>, before: Option<&MessageId>, limit: usize) -> std::result::Result<Self, String> {
+        let end = match before {
+            Some(id) => all.iter().position(|m| &m.id == id).ok_or_else(|| "that message isn't in this chat".to_string())?,
+            None => all.len(),
+        };
+        all.truncate(end);
+        let start = end.saturating_sub(limit.max(1));
+        let older = (start > 0).then(|| all[start].id.clone());
+        all.drain(..start);
+        Ok(Self { messages: all, older })
+    }
+}
+
 /// One agent a coordinator gave a part of the work to (`ligus_fan_out`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Worker {

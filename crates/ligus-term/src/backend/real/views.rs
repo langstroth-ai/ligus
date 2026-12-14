@@ -146,6 +146,22 @@ pub fn transcript(s: &ChatSession) -> Vec<Message> {
     s.transcript().into_iter().filter(|m| !m.superseded).map(|m| message(s, m)).collect()
 }
 
+/// One page of [`transcript`]: the latest `limit` rows before `before` (a
+/// message id), or before the end. Only the page's rows are built. A
+/// cursor that has since been fenced as a duplicate still pages from where
+/// it was, and a fenced row doesn't count toward the page.
+pub fn transcript_page(s: &ChatSession, before: Option<Uuid>, limit: usize) -> Result<TranscriptPage, String> {
+    let all = s.transcript();
+    let end = match before {
+        Some(id) => all.iter().position(|m| m.id == id).ok_or_else(|| "that message isn't in this chat".to_string())?,
+        None => all.len(),
+    };
+    let rows: Vec<&ChatMessage> = all[..end].iter().copied().filter(|m| !m.superseded).collect();
+    let start = rows.len().saturating_sub(limit.max(1));
+    let older = (start > 0).then(|| MessageId::new(rows[start].id.to_string()));
+    Ok(TranscriptPage { messages: rows[start..].iter().map(|m| message(s, m)).collect(), older })
+}
+
 /// A proposal for `me`. `can_vote` is the backend's: an open proposal you
 /// haven't voted on, at or above its role floor.
 /// `hidden` is this device's "Hide for me" set for the workspace.
@@ -548,6 +564,41 @@ mod tests {
         let shown: Vec<String> = transcript(&s).into_iter().map(|m| m.text).collect();
         assert!(shown.contains(&"the answer".to_string()), "{shown:?}");
         assert!(!shown.contains(&"a second answer".to_string()), "{shown:?}");
+    }
+
+    /// Pages walk back to the first message and join up into the whole
+    /// transcript; a fenced row doesn't count toward a page, and a cursor
+    /// fenced since still pages from where it was.
+    #[test]
+    fn transcript_pages_walk_back_to_the_first_message() {
+        use ligus_core::{ChatMessage, MessageRole};
+        let mut s = ChatSession::new("c", Uuid::nil(), "rt");
+        s.messages = (0..25)
+            .map(|i| {
+                let mut m = ChatMessage::new(MessageRole::User, "Ana", format!("m{i}"));
+                m.created_at = Timestamp::from_unix_seconds(1_800_000_000 + i as i64);
+                m.posted_seq = Some(i as u64 + 1);
+                m
+            })
+            .collect();
+        s.messages[20].superseded = true;
+        let text = |p: &TranscriptPage| p.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
+        let latest = transcript_page(&s, None, 10).unwrap();
+        assert_eq!(text(&latest).first().map(String::as_str), Some("m14"));
+        assert_eq!(latest.older.as_ref(), Some(&latest.messages[0].id));
+        let mut walked = latest.messages.clone();
+        let mut cursor = latest.older.clone();
+        while let Some(c) = cursor {
+            let p = transcript_page(&s, Some(Uuid::parse_str(c.as_str()).unwrap()), 10).unwrap();
+            walked.splice(0..0, p.messages);
+            cursor = p.older;
+        }
+        assert_eq!(walked, transcript(&s));
+
+        let cursor = Uuid::parse_str(latest.older.unwrap().as_str()).unwrap();
+        s.messages[14].superseded = true;
+        assert_eq!(text(&transcript_page(&s, Some(cursor), 3).unwrap()), vec!["m11", "m12", "m13"]);
+        assert!(transcript_page(&s, Some(Uuid::new_v4()), 3).is_err());
     }
 
     #[test]

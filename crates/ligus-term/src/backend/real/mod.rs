@@ -1216,6 +1216,24 @@ impl Backend for RealBackend {
         .await
     }
 
+    async fn transcript_page(
+        &self,
+        workspace: &WorkspaceId,
+        chat: &ChatId,
+        before: Option<&MessageId>,
+        limit: usize,
+    ) -> Result<TranscriptPage> {
+        let (ws, sid) = (ws_uuid(workspace)?, uuid_of(chat.as_str(), "chat")?);
+        let before = before.map(|b| uuid_of(b.as_str(), "message")).transpose()?;
+        self.call(move |i| {
+            let s = i.read(ws, |svc| svc.load_in(ws, sid))?.ok_or_else(|| BackendError("no such chat".into()))?;
+            let mut page = views::transcript_page(&s, before, limit).map_err(BackendError)?;
+            turns::route_notes(i, ws, &s, &mut page.messages)?;
+            Ok(page)
+        })
+        .await
+    }
+
     async fn send_message(&self, workspace: &WorkspaceId, chat: &ChatId, text: &str) -> Result<Message> {
         let (ws, sid) = (ws_uuid(workspace)?, uuid_of(chat.as_str(), "chat")?);
         let text = text.trim_end().to_string();

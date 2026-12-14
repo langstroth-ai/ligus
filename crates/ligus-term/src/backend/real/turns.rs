@@ -688,7 +688,9 @@ pub(crate) fn route_notes(i: &Inner, ws: Uuid, s: &ChatSession, messages: &mut [
     let here = |a: Option<&WorkspaceAgent>| here_for(i, ws, s, &links, &author.id, &device, a);
     let label = |h: &str| if h == device { "this device".to_string() } else { facts.label(h) };
     let me = links.person(&author.id).to_string();
-    for m in s.messages.iter().filter(|m| written_by(&author, &links, m)) {
+    // Only the rows `messages` holds (one page of a long chat).
+    let shown: std::collections::HashSet<String> = messages.iter().map(|m| m.id.0.clone()).collect();
+    for m in s.messages.iter().filter(|m| shown.contains(&m.id.to_string()) && written_by(&author, &links, m)) {
         let Some(p) = tr::pending_route(s, m, &links, false, &here, &view, now) else { continue };
         let agent = p.agent.as_ref();
         let name = agent.map(|a| a.name.clone()).unwrap_or_else(|| "Ligus".into());
