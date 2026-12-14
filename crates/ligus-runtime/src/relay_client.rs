@@ -1216,6 +1216,39 @@ impl RelayClient {
         }
     }
 
+    /// Read everyone's presence blobs from the relay itself, never from the
+    /// push stream's copy, which can lag (a frame not yet applied, or lost on
+    /// a relay with several replicas) by up to
+    /// [`PRESENCE_SAFETY_READ`](crate::relay_push::PRESENCE_SAFETY_READ). For
+    /// checks that must fail closed on what the relay holds now, such as the
+    /// last look for a second phone before certifying one. The answer also
+    /// refreshes the copy.
+    pub async fn list_presence_fresh(
+        &self,
+        workspace: &str,
+    ) -> Result<std::collections::HashMap<String, serde_json::Value>, RelayError> {
+        use crate::relay_push::PresenceFeed;
+        let mark = PresenceFeed::begin_fresh_read(&self.base, workspace);
+        let url = format!("{}/v1/workspaces/{}/presence", self.base, workspace);
+        let read = async {
+            Ok::<std::collections::HashMap<String, serde_json::Value>, RelayError>(
+                self.authed(self.http.get(url)).send().await?.json().await?,
+            )
+        };
+        match read.await {
+            Ok(map) => {
+                if mark.is_some() {
+                    PresenceFeed::finish_read(&self.base, workspace, mark, map.clone());
+                }
+                Ok(map)
+            }
+            Err(e) => {
+                PresenceFeed::read_failed(&self.base, workspace);
+                Err(e)
+            }
+        }
+    }
+
     /// What this relay serves beyond the base `/v1` routes, as last asked
     /// (asked now if never). See [`crate::relay_push`].
     pub async fn capabilities(&self) -> crate::relay_push::Capabilities {
@@ -1421,6 +1454,33 @@ mod tests {
         c.list_presence("room-p").await.unwrap();
         c.list_presence("room-p").await.unwrap();
         assert_eq!(r.presence_gets.load(Ordering::SeqCst), 4, "without a stream every read asks");
+    }
+
+    /// A fresh read asks the relay every time, even while the stream's copy
+    /// would answer, and sees a slot whose frame never arrived (a relay
+    /// whose replicas don't share frames). It also brings the copy up to date.
+    #[tokio::test]
+    async fn a_fresh_presence_read_always_asks_the_relay() {
+        use std::sync::atomic::Ordering;
+        let mut r = scripted_relay(Some(r#"{"apiVersion":"v1","sseTypes":["env","presence"],"batchPush":true,"notify":"inprocess"}"#)).await;
+        let c = RelayClient::new(&r.base);
+        let _s = c.open_event_stream("room-f").await.expect("opens");
+        r.opened.recv().await.unwrap();
+        eventually(|| crate::relay_push::PresenceFeed::live(&r.base, "room-f")).await;
+        // The copy is seeded by one read, then holds a slot the relay doesn't
+        // (its frame came; the relay's answer is the scripted `{"a":1}`).
+        c.list_presence("room-f").await.unwrap();
+        r.frames.send(b"event: presence\ndata: {\"deviceId\":\"stale\",\"state\":\"updated\",\"data\":{}}\n\n".to_vec()).unwrap();
+        eventually(|| matches!(crate::relay_push::PresenceFeed::begin_read(&r.base, "room-f"), crate::relay_push::Read::Cached(m) if m.contains_key("stale"))).await;
+        let gets = r.presence_gets.load(Ordering::SeqCst);
+        for i in 1..=3 {
+            let m = c.list_presence_fresh("room-f").await.unwrap();
+            assert_eq!(m, std::collections::HashMap::from([("a".to_string(), serde_json::json!(1))]), "exactly what the relay holds");
+            assert_eq!(r.presence_gets.load(Ordering::SeqCst), gets + i, "every fresh read asks");
+        }
+        // The copy took the relay's answer and is trusted again.
+        assert!(!c.list_presence("room-f").await.unwrap().contains_key("stale"));
+        assert_eq!(r.presence_gets.load(Ordering::SeqCst), gets + 3);
     }
 
     /// A relay without capabilities gets the stream it always got (no

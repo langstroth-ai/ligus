@@ -200,6 +200,10 @@ fn rooms() -> std::sync::MutexGuard<'static, HashMap<(String, String), RoomPrese
     ROOMS.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A copy held by [`PresenceFeed::hold_copy_for_test`], live until dropped.
+#[cfg(any(test, feature = "test-relay"))]
+pub struct HeldCopy(#[allow(dead_code)] StreamGuard);
+
 /// What a caller of [`PresenceFeed::begin_read`] does.
 pub(crate) enum Read {
     /// The copy is fresh: no request needed.
@@ -295,6 +299,16 @@ impl PresenceFeed {
         }
     }
 
+    /// A read that must ask the relay whatever the copy holds
+    /// ([`crate::RelayClient::list_presence_fresh`]): the mark to hand its
+    /// answer to [`finish_read`](Self::finish_read), so the copy gains it too.
+    pub(crate) fn begin_fresh_read(base: &str, room: &str) -> Option<u64> {
+        let mut rooms = rooms();
+        let r = rooms.get_mut(&(base.to_string(), room.to_string())).filter(|r| r.streams > 0)?;
+        r.read_at = Some(Instant::now());
+        Some(r.frames)
+    }
+
     /// A read sent at `mark` answered `blobs`: it becomes the copy, with every
     /// frame that arrived since replayed over it. Returns what the caller
     /// sees: the copy when a stream holds one, else the answer as is.
@@ -315,6 +329,18 @@ impl PresenceFeed {
         }
         r.seeded = true;
         r.blobs.clone()
+    }
+
+    /// Test hook: hold a live, freshly read copy of `room`'s presence on
+    /// `base` holding `blobs`, as an open presence stream would, until the
+    /// guard drops. Lets other crates' tests see which reads the copy answers.
+    #[cfg(any(test, feature = "test-relay"))]
+    pub fn hold_copy_for_test(base: &str, room: &str, blobs: HashMap<String, Value>) -> HeldCopy {
+        let mut g = Self::stream(base, room);
+        g.connected();
+        let Read::Fetch(mark) = Self::begin_read(base, room) else { unreachable!("a new stream reads first") };
+        Self::finish_read(base, room, mark, blobs);
+        HeldCopy(g)
     }
 
     /// A read failed: the next one asks again.
