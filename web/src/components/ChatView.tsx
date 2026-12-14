@@ -83,6 +83,7 @@ import { safeColorHex } from "@/lib/avatar";
 import { ChatRepoChip, PinnedHostWarning } from "@/components/ChatRepoChip";
 import { OldAgentCopyNotice } from "@/components/OldAgentCopyNotice";
 import { TurnRouteRow, ReplyOutcomeLine } from "@/components/TurnRouteRow";
+import { TurnStatusLine, hostName, revealAsk, turnStatus } from "@/components/TurnStatusLine";
 import {
   ModelStep,
   effectiveModel,
@@ -151,6 +152,7 @@ export function ChatView({
   runtimes,
   currentRuntimeId,
   onOpenTools,
+  onOpenReview,
   embedded = false,
   hideRepoChip = false,
   pendingInsert,
@@ -160,6 +162,8 @@ export function ChatView({
   runtimes: RuntimeSummaryDto[];
   currentRuntimeId: string;
   onOpenTools?: () => void;
+  /// Opens Review (the status line's Answer, when no question card is in view).
+  onOpenReview?: () => void;
   embedded?: boolean;
   /// The chat's repository chip is shown elsewhere (the context card).
   hideRepoChip?: boolean;
@@ -1736,6 +1740,24 @@ export function ChatView({
                 <IconX size={11} />
               </button>
             </div>
+          )}
+          {!embedded && (
+            <TurnStatusLine
+              status={turnStatus({
+                busy,
+                waitingOnPerson,
+                handle: streamHandle,
+                host: streamHandle === PRIMARY_HANDLE ? null : hostName(agentWhere(agentByName.get(streamHandle)?.hostId ?? "")),
+                interrupted: streamError ? "the reply stopped" : messages.at(-1)?.interrupted ? "nothing more came" : null,
+              })}
+              onStop={() => void handleStop()}
+              onAnswer={() => revealAsk(scrollRef.current) || onOpenReview?.()}
+              onRetry={() => {
+                setStreamError(null);
+                liveTurns.clearFailure(sessionId);
+                void handleRegenerate();
+              }}
+            />
           )}
           <div className={`cmp${composerFocused ? " is-focused" : ""}${sending ? " is-sending" : ""}`}>
             <div

@@ -129,8 +129,8 @@ describe("the People pane follows the rank rules", () => {
 
   it("lists a service member as a box, with its role in the menu and no passkey re-grant", async () => {
     rail("people");
-    const boxes = await screen.findByTestId("member-group-boxes");
-    expect(within(boxes).getByText("build-box")).toBeInTheDocument();
+    const boxes = await screen.findByRole("list", { name: "Hosts" });
+    expect(await within(boxes).findByText("build-box")).toBeInTheDocument();
     expect(within(boxes).queryByText("service")).toBeNull();
     const menu = await openMenu("build-box");
     expect(menu.getByRole("menuitem", { name: "Member · Contributor" })).toHaveAttribute("aria-disabled", "true");
@@ -192,7 +192,7 @@ describe("Apply on a host", () => {
     ];
     rail("review");
     // Settled work starts collapsed.
-    fireEvent.click(await screen.findByText(/1 settled proposal/));
+    fireEvent.click(await screen.findByText(/^1 settled$/));
     expect(await screen.findByText(/Applied on sff \(0123456789ab\)/)).toBeInTheDocument();
   });
 });

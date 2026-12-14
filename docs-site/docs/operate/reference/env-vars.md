@@ -20,7 +20,7 @@ column says which. The relay's own variables are on
 | `LIGUS_RELAY_ACCESS_TOKEN` | from the secret store | CLI; desktop on first launch only | relay access token (`hrt1.…` or opaque). A `name:token` form is accepted and the `name:` dropped |
 | `LIGUS_WORKSPACE` | `default` | CLI; desktop on first launch only | relay room |
 | `LIGUS_WORKSPACE_KEY` | from the secret store | CLI; desktop on first launch only | E2EE workspace passphrase. Sync refuses to run without one |
-| `LIGUS_RELAY_ISSUER_KEY` | unset | desktop, first launch only | relay issuer seed for minting agent tokens from the People pane (local only, never synced) |
+| `LIGUS_RELAY_ISSUER_KEY` | unset | desktop, first launch only | relay issuer seed for minting agent tokens from the People & hosts pane (local only, never synced) |
 | `LIGUS_IDENTITY_MODE` | ignored | desktop and CLI | ignored: every device verifies and folds by the same rules (a set value logs one warning). The founder's account key is pinned from the invite instead |
 | `LIGUS_DISABLE_P2P` | unset | desktop | any value turns off direct peer-to-peer sync (iroh) |
 | `LIGUS_NATIVE_PASSKEYS` | on | desktop | `0`: passkey prompts always use the browser hand-off instead of the macOS or Windows passkey dialog ([native passkeys](../security/native-passkeys.md)) |

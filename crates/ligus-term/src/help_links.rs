@@ -149,9 +149,11 @@ pub const PANE_FLOW: &str = "https://docs.langstroth.ai/ligus/features/approvals
 /// `pane.memory`
 pub const PANE_MEMORY: &str = "https://docs.langstroth.ai/ligus/features/memory/";
 /// `pane.people`
-pub const PANE_PEOPLE: &str = "https://docs.langstroth.ai/ligus/features/right-rail/#people";
+pub const PANE_PEOPLE: &str = "https://docs.langstroth.ai/ligus/features/right-rail/#people-and-hosts";
 /// `pane.review`
 pub const PANE_REVIEW: &str = "https://docs.langstroth.ai/ligus/features/right-rail/#review";
+/// `pane.session`
+pub const PANE_SESSION: &str = "https://docs.langstroth.ai/ligus/features/right-rail/#session";
 /// `pane.skills`
 pub const PANE_SKILLS: &str = "https://docs.langstroth.ai/ligus/addons/skills/";
 /// `pane.tools`
@@ -160,6 +162,8 @@ pub const PANE_TOOLS: &str = "https://docs.langstroth.ai/ligus/features/right-ra
 pub const PANE_VAULTS: &str = "https://docs.langstroth.ai/ligus/concepts/vaults/";
 /// `pane.workflows`
 pub const PANE_WORKFLOWS: &str = "https://docs.langstroth.ai/ligus/features/workflows/";
+/// `people.hosts`
+pub const PEOPLE_HOSTS: &str = "https://docs.langstroth.ai/ligus/features/right-rail/#hosts";
 /// `people.relay-only`
 pub const PEOPLE_RELAY_ONLY: &str = "https://docs.langstroth.ai/operate/ops/server-side-membership/#relay-only";
 /// `people.remote-agents`
@@ -327,10 +331,12 @@ pub const ALL: &[(&str, &str)] = &[
     ("pane.memory", PANE_MEMORY),
     ("pane.people", PANE_PEOPLE),
     ("pane.review", PANE_REVIEW),
+    ("pane.session", PANE_SESSION),
     ("pane.skills", PANE_SKILLS),
     ("pane.tools", PANE_TOOLS),
     ("pane.vaults", PANE_VAULTS),
     ("pane.workflows", PANE_WORKFLOWS),
+    ("people.hosts", PEOPLE_HOSTS),
     ("people.relay-only", PEOPLE_RELAY_ONLY),
     ("people.remote-agents", PEOPLE_REMOTE_AGENTS),
     ("permissions.claude-mode", PERMISSIONS_CLAUDE_MODE),

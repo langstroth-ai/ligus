@@ -1,19 +1,17 @@
-# Right Rail
+# The inspector
 
-The right side of the window is a single utility pane with a
-vertical icon strip you click to switch contents. Nine panes:
+The panel on the right of a chat is the inspector: four panes behind text
+tabs along its top.
 
-| Pane      | What's in it                                                    |
-|-----------|-----------------------------------------------------------------|
-| Agents & tools | Runtimes, workspace agent CRUD, MCP servers                |
-| Context   | Context-budget telemetry + summarize/compact controls           |
-| Review    | Pending proposals (quorum votes + agreement-gated implement) **and** queued work: unanswered agent mentions + host status. Above them, only when there is some, the [backed-up review line and unassigned work](approvals.md); below, the [workspace notes](working-notes.md) |
-| People    | Members, presence, roles, invites                               |
-| Vaults    | Reference-material sources mounted into the session             |
-| Skills    | Instruction bundles injected into participants' prompts         |
-| Workflows | Agent-written pipelines: read-only definitions (run, pause, delete, ask an agent to change), live runs, gates. See [Agentic workflows](workflows.md) |
-| Memory    | The workspace memory: shared notes agents read and propose changes to, and the proposals waiting for a person. See [Workspace memory and task state](memory.md) |
-| Activity  | Streaming runtime activity for the workspace                    |
+| Pane | What's in it |
+|---|---|
+| [Session](#session) | This chat: what is running now (the agent's turn, queued mentions, workflow runs), the [context budget](#context), and the [workspace memory](memory.md) |
+| [Review](#review) | Decisions waiting on people: agents' questions, proposal sets, pending proposals, the queue (mentions waiting for a host, runs at a gate, unassigned work), settled proposals, and notes on files |
+| [People & hosts](#people-and-hosts) | Who is in the workspace and their roles, then [Hosts](#hosts): this device, your other computers and each box, with what runs there |
+| [Agents & tools](#agents-and-tools) | This chat's runtime, workspace agents, MCP tools, skills, vaults and this chat's [workflows](workflows.md) |
+
+[Activity](#activity), this device's runtime log, isn't a pane: it opens
+from the status bar.
 
 <div class="grid" markdown>
 
@@ -26,142 +24,192 @@ vertical icon strip you click to switch contents. Nine panes:
 </div>
 
 Open it with the panel icon at the right of the chat header, or **⌘J**.
-**Review** and **Agents & tools** also open from their icons in the row at
-the bottom of the sidebar; the other panes are on the rail's own icon
-strip, which is always shown. Switching panes preserves the visible width.
-Click the `×` in the pane header (or the panel icon again) to close the
-rail entirely. Each pane's header has a small `?`
-beside its title: hover it for what the pane is for, with **Learn more →**
-to its section in these docs, or click it to open that section.
+**⌘⌥1** to **⌘⌥4** open the panes in tab order, and ⌘K lists them too.
+**Review** and **Agents & tools** also open from their buttons at the bottom
+of the sidebar; while the sidebar is collapsed, a narrow icon strip at the
+inspector's edge repeats the tabs. On the tabs, the arrow keys, Home and End
+move between panes. The Review tab carries a count: this chat's open
+proposals plus the questions its agents have open. Close the inspector with
+its `×`, the panel icon again, or Esc. Each section's `?` says what it is
+for and links to its part of these docs.
 
-## When to use each
+A pane id from an older build (a saved choice, a link) opens the pane that
+holds that part now: Context and Memory open Session, Workflows, Skills and
+Vaults open Agents & tools.
 
-- <span id="agents-and-tools"></span>**Agents & tools**: workspace agents (add/edit/remove), the active runtime,
-  and MCP servers — open it when a run is in flight (it shows each
-  agent's planning → working → awaiting-review state) or when an MCP
-  server is misbehaving and you want to disable a tool. An agent's **⋯** menu
-  has **Change model…** and **Runs on…** (see
-  [Changing an agent's model or where it runs](workspace-rules.md#change)).
-  An agent whose runtime keeps a model server's address on the workspace
-  shows one quiet line under it, with **Move it to this computer** on the
-  computer that runs it (see
-  [Model server addresses](workspace-rules.md#model-server-addresses)).
-  To remove an agent, open
-  its **⋯** menu and pick **Remove from workspace…**; the confirmation says
-  what follows: the agent leaves every chat in the workspace for everyone,
-  mentions of it go unanswered, workflow stages that use it stop with an
-  error, and its avatar and access settings are deleted.
-- <span id="context"></span>**Context**: when a chat's reasoning depends on specific facts.
-  Shows the context-budget telemetry and the summarize/compact
-  controls; pinning a context item bumps it to the top of the
-  conversation prompt.
-- <span id="review"></span>**Review**: when an agent has proposed a write. An agent raises a
-  proposal by ending a reply with a `[[propose: …]]` directive; it's saved
-  here for review, never auto-run. Lists pending proposals, lets you claim /
-  approve / disposition — approval counts at the voter's real role and an
-  author can't approve their own — then **Implement** once quorum is met.
-  See [agent-authored proposals](multi-agent.md#agent-authored-proposals).
-  A proposal's description renders as Markdown. Once you've voted, the
-  card says **You approved** (or **You rejected**) with a link to change
-  your vote. **Implement** shows only when it can run: a proposal rejected
-  at or above the approval floor, or replaced by a newer revision, says so
-  instead, even when it has its quorum of approvals.
-  Each card shows what the proposal is and where it came from, as badges:
-  its **kind** (file change, command, decision, workflow), its **author**
-  (a person, or an agent with "agent-signed" when its own key signed it, or
-  "host-signed (legacy)" when its host signed for it; an author who isn't a
-  member, such as the chat's primary runtime, always shows as an agent),
-  **Config impact** when it touches configuration, CI, hooks, protected dirs
-  or MCP config (paths match ignoring case, and a command that runs inline
-  interpreter code such as `sh -c` is always flagged),
-  **Human gate**, **Presence required**, and **No exact command** for a
-  command filed without an argv. **Implement…** first shows exactly what
-  will run: the argv of a command (run as-is in the chat's worktree,
-  sandboxed and offline, with no model involved), or the instruction text
-  an agent receives, and which agent (by default the one that produced the
-  proposal), on which runtime and driver, in which sandbox, with which
-  network. The preview and the run come from the same function.
-  **Apply on ‹host›** asks one host (a `ligus serve` box, a worker, or a
-  desktop) to apply an approved proposal instead; that host applies it
-  once, in the chat's worktree of its checkout, and the card shows the
-  request as *open*, *applied* (with the commit), *failed* (with the
-  host's reason) or *withdrawn*. While a request is open, nobody else
-  applies the proposal (Implement says so) and no second request is taken;
-  its requester or an Admin can **Withdraw** it. Approving applies
-  nothing on its own, with one exception: when your vote on the desktop is
-  the one that approves a workflow proposal, it adds the workflow to the
-  **Workflows** pane then and there (it doesn't run it). See
-  [Apply on a host](../../operate/ops/serve-box.md#apply-on-a-host).
-  **Questions from agents** (decision cards, and ACP permission requests
-  that need a person) appear at the top of the pane while they are open;
-  the asking turn waits for your answer. See
-  [Questions from agents](agent-questions.md).
-  **Proposal sets** (competing alternatives with scout scores, the quorum
-  dial, and pre-flight then apply) sit at the top of the pane; see
-  [Exploring options](proposal-sets.md).
-  Settled proposals (applied, rejected, or replaced by a newer revision)
-  fold into **Settled**, and old ones leave the pane; see
-  [Archiving proposals](#archiving-proposals) below.
-  It also shows
-  **Queued work** — every unanswered `@agent` mention with its host's
-  live status (online / offline / owner-device). If an agent's host is
-  offline, a **Run on worker** button reassigns it to an online worker
-  so the backlog drains without waiting for that laptop to wake. See
-  [Headless agents](../../operate/concepts/headless-agents.md).
-- <span id="people"></span>**People**: one **Members** list grouped by owner, invites,
-  cross-network rendezvous status, nearby-on-LAN peers. **You** is your
-  name and role as your profile shows it ("Mike · Owner"), with your
-  devices nested under it as small rows (the desktop, `lt` on a computer,
-  your phone): each has a status dot and, when agents run there, a short
-  "runs @ligus" hint (two names at most, then "+N"). **Boxes** lists each
-  `ligus serve` or worker box once ("home-server · online · offers rdna");
-  a box is also its own service member, and its role and member actions
-  are in its **⋯** menu. **Other people** has the same shape as You: each
-  person and role, with their devices nested under them. Rows carry no
-  "device" or "worker" tags; details are on hover and actions are in each
-  row's **⋯** menu (right-click or Shift+F10 also opens it). A member's role picker,
-  **Remove**, **Remove & revoke** and **Allow new passkey** are disabled
-  where the workspace would refuse them, with the reason on hover: an
-  Admin can't remove or demote another Admin, only the founder cuts an
-  Owner, nobody cuts the founder, a service member (a box) is never raised
-  above Contributor and holds no passkey. The pane asks the same rule
-  function every device's fold uses. In a team (other people are
-  members) on a relay that doesn't check membership, a **?** next to the
-  **Members** title says so and what Ligus checks regardless; a person on
-  their own sees nothing about it. The one action that can work from this
-  device is in the pane's **⋯** menu: **Claim this workspace on the
-  relay…** only when this device's relay token names an account, **Add a
-  relay token…** on a self-hosted relay when it doesn't, and nothing on
-  the community relay or a relay with membership off. When the relay
-  refuses this device (the workspace is claimed there and your token names
-  no member), one line under Members says so. See
-  [Claiming a workspace](../../operate/ops/server-side-membership.md#claiming-a-workspace).
-  On a membership-enforcing relay it also
-  manages the server-side roster + issues join codes, and — for an admin with a
-  relay issuer key (Settings → Team sync) — a **Remote agents** section that
-  enrolls a headless agent and generates the one copy-paste command to run on its
-  box. See [Headless agents](../../operate/concepts/headless-agents.md).
+## Session {#session}
+
+What this chat is doing, at a glance.
+
+- **Task**: the reply being written now (who is writing it and on which
+  host), the `@agent` mentions queued for this chat, and its workflow runs
+  with their stages and gates. Past runs fold under a line of their own.
+  "Nothing running in this chat" when that's so.
+- <span id="context"></span>**Context**: the context budget as a meter (how much of the
+  model's window the chat uses), with a breakdown of what fills it and a
+  note when the history was compacted. Past 70% it suggests trimming skills
+  and vaults in Agents & tools. Pinning a context item bumps it to the top
+  of the conversation prompt. See [Voice, slash commands and context](voice-and-slash.md#the-context-pane).
+- **Memory** (tagged *workspace*: it isn't only this chat's): the five
+  most recent notes agents read and propose changes to, the rest behind a
+  line, and **New note**. See [Workspace memory and task state](memory.md).
+
+### The status line
+
+Above the composer, one line says what the chat's turn is doing, with the
+one next action: "@ligus is working on home-server · 0:42" with **Stop**,
+"@ligus is waiting for your answer" with **Answer** (it scrolls to the
+question in the transcript), or "Interrupted" with **Retry**. Nothing shows
+while the chat is idle. Banners across the top are kept for states that
+block work (a chat's lockdown, Guarded mode), and only one shows at a time.
+
+## Review {#review}
+
+Open it when an agent has proposed a write. An agent raises a
+proposal by ending a reply with a `[[propose: …]]` directive; it's saved
+here for review, never auto-run. Lists pending proposals, lets you claim /
+approve / disposition — approval counts at the voter's real role and an
+author can't approve their own — then **Implement** once quorum is met.
+See [agent-authored proposals](multi-agent.md#agent-authored-proposals).
+A proposal's description renders as Markdown. Once you've voted, the
+card says **You approved** (or **You rejected**) with a link to change
+your vote. **Implement** shows only when it can run: a proposal rejected
+at or above the approval floor, or replaced by a newer revision, says so
+instead, even when it has its quorum of approvals.
+Each card shows what the proposal is and where it came from, as badges:
+its **kind** (file change, command, decision, workflow), its **author**
+(a person, or an agent with "agent-signed" when its own key signed it, or
+"host-signed (legacy)" when its host signed for it; an author who isn't a
+member, such as the chat's primary runtime, always shows as an agent),
+**Config impact** when it touches configuration, CI, hooks, protected dirs
+or MCP config (paths match ignoring case, and a command that runs inline
+interpreter code such as `sh -c` is always flagged),
+**Human gate**, **Presence required**, and **No exact command** for a
+command filed without an argv. **Implement…** first shows exactly what
+will run: the argv of a command (run as-is in the chat's worktree,
+sandboxed and offline, with no model involved), or the instruction text
+an agent receives, and which agent (by default the one that produced the
+proposal), on which runtime and driver, in which sandbox, with which
+network. The preview and the run come from the same function.
+**Apply on ‹host›** asks one host (a `ligus serve` box, a worker, or a
+desktop) to apply an approved proposal instead; that host applies it
+once, in the chat's worktree of its checkout, and the card shows the
+request as *open*, *applied* (with the commit), *failed* (with the
+host's reason) or *withdrawn*. While a request is open, nobody else
+applies the proposal (Implement says so) and no second request is taken;
+its requester or an Admin can **Withdraw** it. Approving applies
+nothing on its own, with one exception: when your vote on the desktop is
+the one that approves a workflow proposal, it adds the workflow to the
+**Workflows** pane then and there (it doesn't run it). See
+[Apply on a host](../../operate/ops/serve-box.md#apply-on-a-host).
+**Needs your answer** lists the questions agents asked in this chat
+(decision cards, and ACP permission requests that need a person) while they
+are open. Each one also shows in the transcript where it was asked, and the
+chat's status line says the agent is waiting; the asking turn waits for your
+answer. See
+[Questions from agents](agent-questions.md).
+**Proposal sets** (competing alternatives with scout scores, the quorum
+dial, and pre-flight then apply) sit at the top of the pane; see
+[Exploring options](proposal-sets.md).
+Settled proposals (applied, rejected, or replaced by a newer revision)
+fold into a quiet **N settled** line (open it for them and **Archive
+settled**), and old ones leave the pane; see
+[Archiving proposals](#archiving-proposals) below.
+**Queue** gathers what is waiting to start: every unanswered `@agent`
+mention with its host's live status (online / offline / owner-device),
+workflow runs stopped at a gate (**Open** takes you to the run in
+Session), and **Unassigned work** (failing tests and Please review notes to
+hand to an agent). If an agent's host is offline, a **Run on worker**
+button reassigns it to an online worker so the backlog drains without
+waiting for that laptop to wake. See
+[Headless agents](../../operate/concepts/headless-agents.md).
+When work is piling up, the line at the top says how many changes wait and
+offers **Ask reviewers**; see [Review: what waits for you](approvals.md).
+At the bottom, **Notes on files** (folded) holds the
+[workspace notes](working-notes.md). The pane's **⋯** menu has
+**Archived proposals** and **Leave a note…**.
+
+## People & hosts {#people-and-hosts}
+
+<span id="people"></span>**People** first: you, by your name and role as your profile shows it
+("Mike · Owner"), with your devices that host no agents (a phone, say)
+nested under you, then each other person and role, with their devices
+nested under them. Then invites, cross-network rendezvous status and
+nearby-on-LAN peers. Rows carry no
+"device" or "worker" tags; details are on hover and actions are in each
+row's **⋯** menu (right-click or Shift+F10 also opens it). A member's role picker,
+**Remove**, **Remove & revoke** and **Allow new passkey** are disabled
+where the workspace would refuse them, with the reason on hover: an
+Admin can't remove or demote another Admin, only the founder cuts an
+Owner, nobody cuts the founder, a service member (a box) is never raised
+above Contributor and holds no passkey. The pane asks the same rule
+function every device's fold uses. In a team (other people are
+members) on a relay that doesn't check membership, a **?** next to the
+**People** title says so and what Ligus checks regardless; a person on
+their own sees nothing about it. The one action that can work from this
+device is in the pane's **⋯** menu: **Claim this workspace on the
+relay…** only when this device's relay token names an account, **Add a
+relay token…** on a self-hosted relay when it doesn't, and nothing on
+the community relay or a relay with membership off. When the relay
+refuses this device (the workspace is claimed there and your token names
+no member), one line under People says so. See
+[Claiming a workspace](../../operate/ops/server-side-membership.md#claiming-a-workspace).
+On a membership-enforcing relay it also
+manages the server-side roster + issues join codes, and — for an admin with a
+relay issuer key (Settings → Team sync) — a **Remote agents** section that
+enrolls a headless agent and generates the one copy-paste command to run on its
+box. See [Headless agents](../../operate/concepts/headless-agents.md).
+
+### Hosts {#hosts}
+
+The machines agents run on, each once: **this device** first, then your
+other computers that run agents (`lt` on a laptop, say), then each
+`ligus serve` or worker box ("home-server · online · offers rdna"). Each
+row has a status dot and, when agents run there, a short "runs @ligus" hint
+(two names at most, then "+N"). A device's **⋯** menu opens **My devices…**
+(rename or revoke) and copies its id. A box is also its own service member:
+its role and member actions are in its **⋯** menu, where they were. Rows
+carry no "device" or "worker" tags; details are on hover.
+
+On a membership-enforcing relay, **Relay only** (folded) lists roster
+entries the relay knows that aren't members here.
+
+## Agents & tools {#agents-and-tools}
+
+It lists this chat's runtime, then the workspace agents (add, edit,
+remove) and **Tools** (MCP servers), both tagged *workspace*, then
+[Skills](../addons/skills.md), [Vaults](../concepts/vaults.md) and this
+chat's [Workflows](workflows.md) (run, pause, delete, ask an agent to
+change one). **Add an agent** is the pane's main action; its **⋯** menu has
+**Install an MCP server…**, **Install a skill…** and **Add a vault…**. Open
+it when a run is in flight (it shows each
+agent's planning → working → awaiting-review state) or when an MCP
+server is misbehaving and you want to disable a tool. An agent's **⋯** menu
+has **Change model…** and **Runs on…** (see
+[Changing an agent's model or where it runs](workspace-rules.md#change)).
+An agent whose runtime keeps a model server's address on the workspace
+shows one quiet line under it, with **Move it to this computer** on the
+computer that runs it (see
+[Model server addresses](workspace-rules.md#model-server-addresses)).
+To remove an agent, open
+its **⋯** menu and pick **Remove from workspace…**; the confirmation says
+what follows: the agent leaves every chat in the workspace for everyone,
+mentions of it go unanswered, workflow stages that use it stop with an
+error, and its avatar and access settings are deleted.
+
+## Activity {#activity}
 
 <a id="flow"></a>
 
-- **Review**, also when work is piling up or nobody picked something up:
-  the line at the top says how many changes wait and offers **Ask
-  reviewers**, and **Unassigned work** lists failing tests and Please review
-  notes to hand to an agent. See [Review: what waits for you](approvals.md).
-- <span id="activity"></span>**Activity**: recent runtime activity in the
-  workspace (agents, sync and errors) and the live chat stream, for when
-  something happened and you want to see what and when.
-
-## Why a single rail
-
-The icon strip + tinted card is the only chrome that needs to
-exist for these signals. A window-level toolbar duplicating the
-same affordances would just steal screen space; the rail is the
-canonical place to switch panes and close them.
+**Activity** in the status bar (always there, even when the rest of the bar
+is quiet), **⌘⌥5**, or ⌘K **Show activity** opens this device's runtime log
+above the status bar: agents, sync and errors, and the live chat stream, for
+when something happened and you want to see what and when. Esc or its `×`
+closes it.
 
 ## Archiving proposals {#archiving-proposals}
 
-Old proposals stop taking up room in the Review pane. Nothing is deleted:
+Old proposals stop taking up room in Review. Nothing is deleted:
 every proposal stays in the chat's log and can be brought back.
 
 - **Archive** (a settled proposal's row menu) takes it out of the inbox for

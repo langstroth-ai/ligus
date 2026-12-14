@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/ipc", () => ({}));
 
-import { MemberRow, type RosterMember } from "./RightRail";
+import { MemberRow, type RosterMember } from "./inspector/peopleRows";
 import { LIKELY_ME_HINT } from "@/lib/likelyMe";
 
 const zaz: RosterMember = {

@@ -43,15 +43,13 @@ export const THEMES = [
   ["obsidian", "dark"],
 ];
 
-// A pane is an icon in the sidebar's bottom row ("Review, 1 waiting"), or
-// on the side panel's own pane icons.
+// A pane is a tab of the inspector ("Review 2 waiting"): open the
+// inspector from the chat header, then pick the tab.
+const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const pane = (name) => async (p) => {
-  const direct = p.getByRole("button", { name: new RegExp(`^${name}(, \\d+ waiting| \\d+)?$`) }).first();
-  if (await direct.count()) return direct.click();
-  // Otherwise from the side panel's own pane icons.
   const side = p.getByRole("button", { name: "Side panel" });
   if ((await side.getAttribute("aria-pressed")) !== "true") await side.click();
-  await p.getByRole("button", { name: `${name} pane`, exact: true }).first().click();
+  await p.getByRole("tab", { name: new RegExp(`^${esc(name)}( \\d+ waiting)?$`) }).first().click();
 };
 const settings = (tab) => async (p) => {
   await p.keyboard.press("Meta+,");
@@ -73,9 +71,13 @@ export const VIEWS = [
   // The first run's one screen.
   ["onboarding", "scenario=onboarding", null],
   ["chat-guards", "dearth=1&lockdown=1", null],
+  // The inspector's four panes.
+  ["session", "", pane("Session")],
   ["review", "", pane("Review")],
-  ["workflows", "", pane("Workflows")],
-  ["people", "", pane("People")],
+  ["people", "", pane("People & hosts")],
+  ["tools", "", pane("Agents & tools")],
+  // Activity, this device's log, above the status bar.
+  ["activity", "", async (p) => p.getByRole("button", { name: "Activity", exact: true }).click()],
   ["settings", "", settings("Appearance")],
   // Agents' decision cards in the transcript, and their Inbox rows.
   ["asks", "asks=all", null],
