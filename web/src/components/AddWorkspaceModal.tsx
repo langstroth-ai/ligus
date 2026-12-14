@@ -18,6 +18,7 @@ import {
 import { RelayPicker } from "@/components/RelayPicker";
 import { relayUrlFor, type RelayChoice } from "@/lib/communityRelay";
 import { toast, errMsg } from "@/components/Toast";
+import { PASSKEY_NOT_ADDED, toastPasskeyError } from "@/lib/passkeyNote";
 import { confirmThen } from "@/lib/confirm";
 import { Modal } from "@/components/ui";
 import { InviteLinkHint } from "@/components/InviteLinkHint";
@@ -108,7 +109,7 @@ export function AddWorkspaceModal({ open, onClose }: { open: boolean; onClose: (
       await passkeyRegister("Passkey");
       setHasPasskey(true);
     } catch (e) {
-      toast.error(errMsg(e));
+      toastPasskeyError(e, PASSKEY_NOT_ADDED);
     } finally {
       setBusy(false);
     }
@@ -120,7 +121,7 @@ export function AddWorkspaceModal({ open, onClose }: { open: boolean; onClose: (
     try {
       setWords(await recoveryKeyCreate());
     } catch (e) {
-      toast.error(errMsg(e));
+      toastPasskeyError(e);
     } finally {
       setBusy(false);
     }

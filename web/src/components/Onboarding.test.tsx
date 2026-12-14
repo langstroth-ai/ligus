@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { Onboarding } from "./Onboarding";
 import * as ipc from "@/lib/ipc";
+import { PASSKEY_NOT_CREATED as NOTE, RECOVERY_KEY_NOT_CREATED } from "@/lib/passkeyNote";
 
 // Mock the IPC boundary — this is what makes a full UI flow testable headlessly.
 vi.mock("@/lib/ipc", () => ({
@@ -204,15 +205,79 @@ describe("Onboarding: one screen", () => {
   });
 
   it("a failed recovery key keeps the passkey, and the retry makes only what's missing", async () => {
-    (ipc.recoveryKeyCreate as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("dismissed"));
+    (ipc.recoveryKeyCreate as ReturnType<typeof vi.fn>).mockRejectedValueOnce("cancelled");
     render(<Onboarding onComplete={vi.fn()} />);
     await ready();
     await clickByName("Set up");
-    await screen.findByText(/dismissed/);
+    // The passkey was made: the note says only the recovery key wasn't.
+    expect(await screen.findByTestId("first-run-passkey-note")).toHaveTextContent(RECOVERY_KEY_NOT_CREATED);
+    expect(screen.queryByText(NOTE)).not.toBeInTheDocument();
     await clickByName("Create a recovery key");
     await screen.findByTestId("first-run-recovery-words");
     expect(ipc.passkeyRegister).toHaveBeenCalledOnce();
     expect(ipc.recoveryKeyCreate).toHaveBeenCalledTimes(2);
+  });
+
+  // A Windows Hello prompt closed (or Cancel on the passkey sheet, a
+  // timeout, an error): the ceremony rejects, and the screen must come back
+  // whole, never stuck with every button disabled.
+  for (const [why, err] of [
+    ["the system dialog closed (NotAllowedError)", Object.assign(new Error("The operation either timed out or was not allowed."), { name: "NotAllowedError" })],
+    ["Cancel on the passkey sheet", "cancelled"],
+    ["a timeout", "timed out waiting for the passkey"],
+    ["the Windows code for a cancelled Hello prompt", "Windows passkey error 0x800704C7"],
+  ] as const) {
+    it(`a passkey that isn't made (${why}) re-enables every button with one calm line`, async () => {
+      (ipc.passkeyRegister as ReturnType<typeof vi.fn>).mockRejectedValueOnce(err);
+      const onComplete = vi.fn();
+      render(<Onboarding onComplete={onComplete} />);
+      await ready();
+      await clickByName("Set up");
+      expect(await screen.findByTestId("first-run-passkey-note")).toHaveTextContent(NOTE);
+      // No raw error, and nothing left disabled.
+      expect(screen.queryByText(/NotAllowedError|0x800704C7|different challenge|timed out/)).not.toBeInTheDocument();
+      for (const b of screen.getAllByRole("button")) expect(b).toBeEnabled();
+      expect(ipc.recoveryKeyCreate).not.toHaveBeenCalled();
+      // Set up again runs the ceremony again, and goes through this time.
+      await clickByName("Set up");
+      expect(await screen.findByTestId("first-run-recovery-words")).toBeInTheDocument();
+      expect(ipc.passkeyRegister).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId("first-run-passkey-note")).not.toBeInTheDocument();
+    });
+  }
+
+  // A real fault is not an optional skip: it shows as the error, and the
+  // screen still comes back whole.
+  for (const [step, err] of [
+    ["passkey", "this device already has one of your Ligus passkeys"],
+    ["passkey", "the passkey returned a credential for a different challenge"],
+    ["recovery key", "couldn't write the keychain item"],
+  ] as const) {
+    it(`a ${step} that fails with "${err}" shows the error, not the calm note`, async () => {
+      const fn = step === "passkey" ? ipc.passkeyRegister : ipc.recoveryKeyCreate;
+      (fn as ReturnType<typeof vi.fn>).mockRejectedValueOnce(err);
+      render(<Onboarding onComplete={vi.fn()} />);
+      await ready();
+      await clickByName("Set up");
+      expect(await screen.findByText(err)).toBeInTheDocument();
+      expect(screen.queryByTestId("first-run-passkey-note")).not.toBeInTheDocument();
+      for (const b of screen.getAllByRole("button")) expect(b).toBeEnabled();
+      await clickByName(step === "passkey" ? "Set up" : "Create a recovery key");
+      expect(await screen.findByTestId("first-run-recovery-words")).toBeInTheDocument();
+      expect(ipc.passkeyRegister).toHaveBeenCalledTimes(step === "passkey" ? 2 : 1);
+    });
+  }
+
+  it("after a cancelled passkey, Start goes on without one", async () => {
+    (ipc.passkeyRegister as ReturnType<typeof vi.fn>).mockRejectedValueOnce(Object.assign(new Error("not allowed"), { name: "NotAllowedError" }));
+    const onComplete = vi.fn();
+    render(<Onboarding onComplete={onComplete} />);
+    await ready();
+    await clickByName("Set up");
+    await screen.findByTestId("first-run-passkey-note");
+    expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();
+    await clickByName("Start");
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
   });
 
   it("a first run started again finds Security already done", async () => {
