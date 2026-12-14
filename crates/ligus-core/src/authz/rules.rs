@@ -178,6 +178,9 @@ pub fn requires_presence(event: &SessionEvent, author: &str, roster: &RosterStat
         | SessionEvent::DeviceKeyAgreementPublished { .. }
         | SessionEvent::DeviceHybridKeyPublished { .. }
         | SessionEvent::Unknown => false,
+        // The founder's own word, from the computer that made the workspace
+        // (`authz::local_mode`): it ends a mode that has no passkey.
+        SessionEvent::LocalModeEnded { .. } => false,
     }
 }
 

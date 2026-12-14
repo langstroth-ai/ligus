@@ -660,6 +660,14 @@ pub enum SessionEvent {
     /// stops offering it; the sharer's or the Admin's device also deletes the
     /// blob from the relay.
     AttachmentDeleted { attachment_id: Uuid },
+    /// Local mode ends (config log): the founder, from the computer that made the
+    /// workspace, before its first passkey or anyone else joins. `watermark` names
+    /// that computer's newest events on every log where it wrote something local
+    /// mode confirmed; later events of that computer that the watermark doesn't
+    /// reach never count through local mode, whatever position they claim
+    /// ([`crate::authz::local_mode`]). Additive: an older build decodes it as
+    /// `Unknown`.
+    LocalModeEnded { watermark: Vec<crate::watermark::Watermark> },
     /// Forward-compat catch-all: an event `kind` this build does not recognize
     /// (produced by a newer client). Serde deserializes an unknown tag here
     /// instead of failing the whole stream; it projects as a no-op. The raw
@@ -767,6 +775,7 @@ impl SessionEvent {
             SessionEvent::AttachmentHashUnblocked { .. } => "attachmentHashUnblocked",
             SessionEvent::AttachmentShared { .. } => "attachmentShared",
             SessionEvent::AttachmentDeleted { .. } => "attachmentDeleted",
+            SessionEvent::LocalModeEnded { .. } => "localModeEnded",
             SessionEvent::Unknown => "unknown",
         }
     }
@@ -820,7 +829,8 @@ impl SessionEvent {
             | SessionEvent::AttachmentPolicySet { .. }
             | SessionEvent::PostQuantumSealsRequired { .. }
             | SessionEvent::AttachmentHashBlocked { .. }
-            | SessionEvent::AttachmentHashUnblocked { .. } => EventScope::Workspace,
+            | SessionEvent::AttachmentHashUnblocked { .. }
+            | SessionEvent::LocalModeEnded { .. } => EventScope::Workspace,
             SessionEvent::FlowRecorded { record } if record.is_config() => EventScope::Workspace,
             SessionEvent::WorkflowRunUpserted { .. } => EventScope::Run,
             _ => EventScope::Session,
@@ -1514,6 +1524,8 @@ impl ChatSession {
                     self.guards.stale_proposals.insert(*proposal_id);
                 }
             }
+            // Read by the roster tracker (authz::local_mode), not the session.
+            SessionEvent::LocalModeEnded { .. } => {}
             // Unrecognized (newer-client) event — inert in this build.
             SessionEvent::Unknown => {}
         }
@@ -1886,6 +1898,10 @@ fn fold_log(
     let pass1 =
         fold_pass(envelopes, trusted_founder, trusted_workspace, workspace, Some(&mut first), None, LeftOut { cut: &none, bounds, copies });
     let mut deny = config_denials_with_rejudged_cuts(envelopes, trusted_founder, trusted_workspace, workspace, &first, bounds, copies);
+    // Local mode (`authz::local_mode`): what stood only through it and
+    // sorts before its end, uncovered by the end's watermark, is denied.
+    let local_deny = local_end_denials(envelopes, &first, copies);
+    deny.extend(local_deny.iter().copied());
     // Closed box admissions (Phase B): the redemptions no allowed closure
     // names, wherever they sort. The closures are read from the fold the
     // denials so far leave, never from the first pass alone: a denial can
@@ -1921,7 +1937,44 @@ fn fold_log(
         }
         return pass1;
     }
-    fold_pass(envelopes, trusted_founder, trusted_workspace, workspace, timeline, decisions, LeftOut { cut: &deny, bounds, copies })
+    let only_local = deny == local_deny;
+    match timeline {
+        Some(t) => {
+            let out = fold_pass(envelopes, trusted_founder, trusted_workspace, workspace, Some(&mut *t), decisions, LeftOut { cut: &deny, bounds, copies });
+            // I1: an end's verdict never depends on what stood through local
+            // mode, so leaving that out can't move it.
+            debug_assert!(!only_local || t.local_end() == first.local_end(), "local-mode end moved in the second pass");
+            out
+        }
+        None => fold_pass(envelopes, trusted_founder, trusted_workspace, workspace, None, decisions, LeftOut { cut: &deny, bounds, copies }),
+    }
+}
+
+/// The config events that stood only through local mode in the positional
+/// pass and that its end (`authz::local_mode::LocalEnd`) withdraws: sorting
+/// before the end and not reachable from its watermark. None while local
+/// mode holds.
+fn local_end_denials(
+    envelopes: &[SessionEventEnvelope],
+    first: &crate::authz::ConfigTimeline,
+    copies: &crate::copies::Copies,
+) -> std::collections::BTreeSet<crate::copies::CopyRef> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(end) = first.local_end() else { return out };
+    if first.local_path().is_empty() {
+        return out;
+    }
+    let Some(log) = envelopes.first().map(|e| e.session_id) else { return out };
+    let all: Vec<&SessionEventEnvelope> = envelopes.iter().collect();
+    let chains = crate::watermark::Chains::of(&all);
+    let covered = end.covered(log, &chains);
+    for e in envelopes {
+        let copy = copies.kept(e);
+        if first.local_path().contains(&copy) && end.is_before(e, copy.1) && !covered.contains(&(e.signer_device_id, e.event_id)) {
+            out.insert(copy);
+        }
+    }
+    out
 }
 
 /// The config events a cut denies outright: by a cut member or device,
@@ -2160,6 +2213,8 @@ fn fold_pass(
         }
     }
     let mut tracker = authz::RosterTracker::seeded(&session);
+    // Local mode starts on the device that signed a solo seed.
+    tracker.set_seed(ordered[base]);
     // The account-key rules (`crate::account_keys`) read the whole log's
     // certificates and registrations, never a position. A registration an
     // allowed cut denies (a revoked device's or a removed member's, not
@@ -2244,6 +2299,15 @@ fn fold_pass(
             t.cuts().iter().map(|c| c.covered(log, &chains)).collect()
         }
         _ => Vec::new(),
+    };
+    // Local mode: once it ended, a chat event stands through it only when
+    // the end's watermark covers it (`authz::local_mode::LocalEnd`).
+    let local_cover: Option<std::collections::BTreeSet<(Option<Uuid>, Uuid)>> = match workspace {
+        WorkspaceAuthz::Timeline(t) => t.local_end().map(|end| {
+            let chains = crate::watermark::Chains::of(&ordered);
+            end.covered(ordered[base].session_id, &chains)
+        }),
+        _ => None,
     };
     for env in &ordered[base + 1..] {
         // A lamport its log can't account for (see `crate::lamport`): denied,
@@ -2340,11 +2404,18 @@ fn fold_pass(
                     break 'judge;
                 }
             }
-            let ctx = authz::Ctx { fold: &session, running: &tracker.state, workspace: at, trusted, checked };
-            if authz::authorize(env, &ctx) != Decision::Allow {
+            let local_allowed = local_cover.as_ref().is_none_or(|c| c.contains(&(env.signer_device_id, env.event_id)));
+            let ctx = authz::Ctx { fold: &session, running: &tracker.state, workspace: at, trusted, checked, local_allowed };
+            let judged = authz::authorize_judged(env, &ctx);
+            if judged.decision != Decision::Allow {
                 break 'judge;
             }
             allowed = true;
+            if judged.via_local_mode {
+                if let Some(t) = timeline.as_deref_mut() {
+                    t.note_local_path(copy);
+                }
+            }
             // Phase A, item 2: record a removal, demotion or revocation.
             if let Some(t) = timeline.as_deref_mut() {
                 // Leaving or demoting yourself is not a cut: its watermark
@@ -2597,7 +2668,8 @@ fn fold_pass(
                     // Asks and answers fold with who signed them
                     // (`flow::asks`), judged at the event's position.
                     let roster = at.unwrap_or(&tracker.state);
-                    match crate::flow::asks::AskProvenance::of(record, env, &session, roster, trusted) {
+                    let local_allowed = local_cover.as_ref().is_none_or(|c| c.contains(&(env.signer_device_id, env.event_id)));
+                    match crate::flow::asks::AskProvenance::of(record, env, &session, roster, trusted, local_allowed) {
                         Some(mut p) => {
                             // Rules 4 (G10): eviction by canonical position.
                             if rules_at >= authz::RULES_V4 {
@@ -2739,8 +2811,23 @@ fn fold_pass(
         // A registration left out of the account-key rules (see `keyed`
         // above) doesn't count here either; every other one is judged by
         // them wherever it sorts, whatever its verdict.
+        let was_local = tracker.state.local;
         let changed = !dropped_registrations.contains(&copy) && tracker.observe(env, allowed, &session);
         if let Some(t) = timeline.as_deref_mut() {
+            // Where local mode ended, and what the end vouches for: an
+            // explicit end names it; any other closing event vouches for its
+            // own signer's chain on this log when that is the local device.
+            if let (authz::local_mode::LocalMode::Solo { device }, authz::local_mode::LocalMode::Off) = (was_local, tracker.state.local) {
+                let (explicit, watermark) = match &env.payload {
+                    SessionEvent::LocalModeEnded { watermark } => (true, watermark.clone()),
+                    _ if env.signer_device_id == Some(device) => (
+                        false,
+                        vec![crate::watermark::Watermark { signer: device, log: env.session_id, heads: vec![env.event_id], gaps: Vec::new() }],
+                    ),
+                    _ => (false, Vec::new()),
+                };
+                t.set_local_end(authz::local_mode::LocalEnd { key: env.canonical_key(), copy: copy.1, device, watermark, explicit });
+            }
             t.push(env.canonical_key(), &tracker.state, changed);
         }
     }

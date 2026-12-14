@@ -986,7 +986,7 @@ impl EventStore {
     /// the log reads. A log is (`workspace_id`, `session_id`): rows another
     /// workspace stamped under the same session id are another log, never
     /// merged into this one.
-    fn log_with_witnesses(&self, workspace_id: Uuid, session_id: Uuid) -> Result<Vec<SessionEventEnvelope>> {
+    pub(crate) fn log_with_witnesses(&self, workspace_id: Uuid, session_id: Uuid) -> Result<Vec<SessionEventEnvelope>> {
         let mut envelopes = self.query_envelopes_sealed(
             "SELECT envelope_json, sealed_epoch FROM (SELECT 0 AS t, sequence AS o, envelope_json, sealed_epoch FROM events WHERE session_id = ?1 AND workspace_id = ?2 \
              UNION ALL SELECT 1, row_id, envelope_json, sealed_epoch FROM equivocations WHERE session_id = ?1 AND workspace_id = ?2) ORDER BY t, o",
@@ -1159,6 +1159,31 @@ impl EventStore {
                 stamp.prev.map(|p| p.to_string()),
                 env.workspace_id.to_string()
             ])?)
+    }
+
+    /// Append envelopes this device authored, all or none, in one
+    /// transaction (each as [`EventStore::append_envelope`]).
+    pub fn append_envelopes(&self, envs: &[SessionEventEnvelope]) -> Result<()> {
+        let tx = write_tx(&self.conn)?;
+        for env in envs {
+            if let Err(e) = self.append_envelope(env) {
+                drop(tx);
+                self.forget_caches();
+                return Err(e);
+            }
+        }
+        if let Err(e) = tx.commit() {
+            self.forget_caches();
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    /// Forget what the caches learned (after a write that rolled back).
+    fn forget_caches(&self) {
+        self.projections.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.configs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.heads.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     /// Append an envelope this device authored, verbatim (its JSON, and so

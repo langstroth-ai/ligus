@@ -286,8 +286,12 @@ async fn gather_reads_the_fold_and_clean_up_follows_it() {
     assert!(f.rules >= ligus_core::authz::RULES_GENESIS, "{f:?}");
     assert_eq!((f.passkeys, f.recovery_key), (0, false));
     assert!(f.agents.is_empty() && f.boxes.is_empty() && f.phones.is_empty() && f.devices.is_empty());
+    // Security is off (local mode): a choice, not a gap.
+    assert!(f.local_mode, "{f:?}");
     let list = checklist(&f);
-    assert_eq!(list.row(RowId::Passkey).unwrap().state, RowState::NotSetUp);
+    let row = list.row(RowId::Passkey).unwrap();
+    assert_eq!((row.state, row.title.as_str(), row.detail.as_str()), (RowState::Done, "Security", "Off (local only)"));
+    assert_eq!(row.action.as_ref().map(|a| (a.id.as_str(), a.label.as_str())), Some(("passkey", "Turn on")));
     assert_eq!(list.row(RowId::Agents).unwrap().state, RowState::NotSetUp);
     assert_eq!(list.row(RowId::Cleanup).unwrap().detail, "Nothing to clean up");
 

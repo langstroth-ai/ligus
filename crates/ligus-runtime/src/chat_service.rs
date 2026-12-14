@@ -46,6 +46,8 @@ mod identity;
 pub mod keys;
 mod leave;
 mod links;
+mod local_consent;
+pub use local_consent::{LocalConsentProvider, LocalConsentRequest, LOCAL_CONSENT_REQUIRED, SECURITY_OFF};
 mod memory;
 pub use memory::MemoryDraft;
 pub use links::{links_for_account, LinkDraft, ShownLink, WorkspaceLinks};
@@ -161,6 +163,14 @@ pub struct ChatService {
     runtime_effect: bool,
     /// Asks a person for a passkey assertion (the desktop, B3).
     presence_provider: Option<std::sync::Arc<dyn PresenceProvider>>,
+    /// Confirms local-mode changes by hand (the desktop's sheet, a terminal
+    /// prompt; `local_consent`). None on serve and workers.
+    local_consent: Option<std::sync::Arc<dyn LocalConsentProvider>>,
+    /// Tests only: a passkey registered by the test presence ends local mode
+    /// the way builds before local mode did (the registration alone, no
+    /// `LocalModeEnded`), so tests of older rules stay as they were. Never
+    /// set in a normal build.
+    implicit_turn_on: bool,
     /// The relying party this device writes into a workspace it founds
     /// (deployment setting; authoring only, never read by the fold).
     deployment_presence: ligus_core::presence::PresencePolicy,
@@ -267,6 +277,8 @@ impl ChatService {
             agent_vault: None,
             runtime_effect: false,
             presence_provider: None,
+            local_consent: None,
+            implicit_turn_on: false,
             deployment_presence: ligus_core::presence::PresencePolicy::ligus(),
             founding_rules: ligus_core::authz::RULES_NEW_WORKSPACE,
             // This crate's own unit tests run every service with a test
@@ -613,6 +625,7 @@ impl ChatService {
             return Err(ChatError::Unauthorized("that is this device".into()));
         }
         let ws = request.workspace_id;
+        self.gate_security_on(ws)?;
         let config_id = self.ensure_workspace_config(ws)?;
         self.publish_identity(config_id, ws)?;
         // The cert must chain to the key the workspace pinned for this account,
@@ -916,15 +929,22 @@ impl ChatService {
             }
         }
         let mut env = self.draft_signed(session_id, workspace_id, payload)?;
+        // Local mode: nothing that lets someone or something else in while
+        // security is off (the turn-on writes its own pair).
+        if !is_local {
+            self.refuse_closing_in_local_mode(&mut env)?;
+        }
         // B3 (serve): the next write waits for its author's passkey.
         if self.capture_presence && !is_local {
             self.capture_draft(&env)?;
             return Err(ChatError::Unauthorized(ligus_core::authz::PRESENCE_REQUIRED.into()));
         }
+        // Whether the person confirmed this draft by hand (local mode).
+        let mut consented = false;
         if !is_local {
             let (config, timeline) =
                 self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
-            match self.authorize_as_fold(&env, config.as_ref(), &timeline) {
+            match self.authorize_as_fold_judged(&env, config.as_ref(), &timeline) {
                 // B3: the fold wants its author's passkey presence.
                 Err(ChatError::Unauthorized(why)) if why == ligus_core::authz::PRESENCE_REQUIRED => {
                     self.with_presence(&mut env)?;
@@ -933,20 +953,51 @@ impl ChatService {
                         self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
                     self.authorize_as_fold(&env, config.as_ref(), &timeline)?;
                 }
-                r => r?,
+                // Local mode stood in for the passkey: the person at this
+                // device confirms this very draft by hand first.
+                Ok(true) if self.local_consent_by_test_presence() => {
+                    self.with_presence(&mut env)?;
+                    let (config, timeline) =
+                        self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+                    self.authorize_as_fold(&env, config.as_ref(), &timeline)?;
+                }
+                Ok(true) => {
+                    self.with_local_consent(&env)?;
+                    consented = true;
+                }
+                r => {
+                    r?;
+                }
             }
             // A grant whose effect needs presence: the fold counts it only
-            // with the author's passkey, so ask for it here too.
-            if self.force_presence && env.actor_stamp.as_ref().is_some_and(|s| s.presence.is_none()) {
-                self.with_presence(&mut env)?;
-                let (config, timeline) =
-                    self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
-                self.authorize_as_fold(&env, config.as_ref(), &timeline)?;
+            // with the author's passkey, so ask for it here too (in local
+            // mode, a confirmation by hand stands in for it).
+            if self.force_presence && !consented && env.actor_stamp.as_ref().is_some_and(|s| s.presence.is_none()) {
+                if self.local_mode(workspace_id)? && !self.local_consent_by_test_presence() {
+                    self.with_local_consent(&env)?;
+                    consented = true;
+                } else {
+                    self.with_presence(&mut env)?;
+                    let (config, timeline) =
+                        self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+                    self.authorize_as_fold(&env, config.as_ref(), &timeline)?;
+                }
             }
         }
-        let env = self.store_authored_or_redraft(env, is_local)?;
+        let env = self.store_authored_or_redraft_as(env, is_local, consented)?;
         self.changes.local(&env);
         Ok(env)
+    }
+
+    /// Tests only: with no way to confirm by hand installed, a test service
+    /// answers local mode the way it answers presence (its test recovery
+    /// key, which turns security on first). Never in a normal build.
+    fn local_consent_by_test_presence(&self) -> bool {
+        #[cfg(any(test, feature = "test-presence"))]
+        if self.local_consent.is_none() && self.presence_provider.is_none() && self.test_presence {
+            return true;
+        }
+        false
     }
 
     /// Store a draft this device signed. If a write of this device's own key
@@ -961,8 +1012,27 @@ impl ChatService {
     /// the person is asked to confirm once more (not under the lock: that
     /// takes a person). If that one is raced too, the StaleDraft error goes
     /// back to the caller, nothing stored, to try again.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn store_authored_or_redraft(&mut self, env: SessionEventEnvelope, is_local: bool) -> Result<SessionEventEnvelope> {
+        self.store_authored_or_redraft_as(env, is_local, false)
+    }
+
+    /// [`Self::store_authored_or_redraft`]; `consented`: the person confirmed
+    /// this draft by hand (local mode), so a redraft is confirmed again too.
+    fn store_authored_or_redraft_as(&mut self, env: SessionEventEnvelope, is_local: bool, consented: bool) -> Result<SessionEventEnvelope> {
         let confirmed = env.actor_stamp.as_ref().is_some_and(|s| s.presence.is_some());
+        if consented {
+            return match self.store_authored(&env) {
+                Err(ChatError::Store(EventStoreError::StaleDraft)) => {
+                    let again = self.draft_signed(env.session_id, env.workspace_id, env.payload.clone())?;
+                    self.with_local_consent(&again)?;
+                    self.judge_redraft(&again, is_local)?;
+                    self.store_authored(&again)?;
+                    Ok(again)
+                }
+                r => r.map(|()| env),
+            };
+        }
         match self.store_authored(&env) {
             Err(ChatError::Store(EventStoreError::StaleDraft)) if !confirmed => self.under_write_lock(|svc| {
                 let env = svc.draft_signed(env.session_id, env.workspace_id, env.payload.clone())?;
@@ -1064,6 +1134,19 @@ impl ChatService {
         config: Option<&ChatSession>,
         timeline: &ligus_core::authz::ConfigTimeline,
     ) -> Result<()> {
+        self.authorize_as_fold_judged(env, config, timeline).map(|_| ())
+    }
+
+    /// [`Self::authorize_as_fold`], saying whether the event stands only
+    /// because local mode stood in for its author's passkey
+    /// (`ligus_core::authz::local_mode`): then the person confirms it by
+    /// hand before it is stored.
+    fn authorize_as_fold_judged(
+        &self,
+        env: &SessionEventEnvelope,
+        config: Option<&ChatSession>,
+        timeline: &ligus_core::authz::ConfigTimeline,
+    ) -> Result<bool> {
         use ligus_core::authz::{self, Decision};
         let config_id = workspace_config_session_id(env.workspace_id);
         if config.is_some_and(|c| c.authz.read_only()) {
@@ -1082,7 +1165,7 @@ impl ChatService {
             self.store.load_session_authorized(env.workspace_id, env.session_id, self.trusted_founder.as_deref(), self.local_workspace_id, ws)?
         };
         // A brand-new log (its seed) has nothing to judge against yet.
-        let Some(fold) = fold else { return Ok(()) };
+        let Some(fold) = fold else { return Ok(false) };
         let is_chat = env.session_id != config_id;
         if is_chat && config.is_none() {
             return Err(ChatError::Unauthorized("the workspace configuration hasn't synced to this device yet".into()));
@@ -1093,9 +1176,11 @@ impl ChatService {
             workspace: is_chat.then(|| timeline.current()),
             trusted: false,
             checked: is_chat,
+            local_allowed: true,
         };
-        match authz::authorize(env, &ctx) {
-            Decision::Allow => Ok(()),
+        let judged = authz::authorize_judged(env, &ctx);
+        match judged.decision {
+            Decision::Allow => Ok(judged.via_local_mode),
             Decision::Deny(why) => Err(ChatError::Unauthorized(crate::role_refusal::explain(
                 why.0,
                 &env.payload,
@@ -2898,6 +2983,7 @@ impl ChatService {
     /// redeem it in the invitee's place. The seed is kept on this device
     /// until the code is built (a passkey confirmation can come between).
     pub fn issue_invite_as(&mut self, workspace_id: Uuid, id: Uuid) -> Result<Uuid> {
+        self.gate_security_on(workspace_id)?;
         let config_id = self.ensure_workspace_config(workspace_id)?;
         let key = ligus_core::admission::RedeemKey::generate().map_err(|e| ChatError::Unauthorized(format!("no redeem key: {e}")))?;
         self.store.set_issued_invite_key(workspace_id, id, &key.seed())?;
@@ -2928,6 +3014,7 @@ impl ChatService {
     /// admission code only (`box_admission::with_redeem_key`); nothing here
     /// keeps it.
     pub fn issue_box_admission(&mut self, workspace_id: Uuid, ttl_ms: i64, request: Option<&crate::box_admission::JoinRequest>) -> Result<(Uuid, [u8; 32])> {
+        self.gate_security_on(workspace_id)?;
         self.check_pq_admission(workspace_id, request)?;
         let (payload, id, seed) = box_admission_payload(ttl_ms, request)?;
         let config_id = self.ensure_workspace_config(workspace_id)?;

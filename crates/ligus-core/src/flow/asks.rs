@@ -209,6 +209,7 @@ impl AskProvenance {
         session: &ChatSession,
         roster: &RosterState,
         trusted: bool,
+        local_allowed: bool,
     ) -> Option<Self> {
         if !matches!(
             record,
@@ -282,7 +283,7 @@ impl AskProvenance {
                     !st.ask.permission || may_grant(st, roster, &p.by.id, p.signer)
                 });
                 if let Some(st) = st {
-                    p.why = if ans.revokes { revoke_why(st, ans, roster, &p) } else { answer_why(st, ans, env, roster, &p) }.unwrap_or_default();
+                    p.why = if ans.revokes { revoke_why(st, ans, roster, &p) } else { answer_why(st, ans, env, roster, &p, local_allowed) }.unwrap_or_default();
                 }
             }
             _ => {}
@@ -361,7 +362,17 @@ fn outside_ok(a: &HumanAsk, e: &AskEffect, env: &SessionEventEnvelope, roster: &
 }
 
 /// Why `ans` doesn't count for `st` (`None`: it counts).
-fn answer_why(st: &AskState, ans: &HumanAnswered, env: &SessionEventEnvelope, roster: &RosterState, p: &AskProvenance) -> Option<String> {
+fn answer_why(
+    st: &AskState,
+    ans: &HumanAnswered,
+    env: &SessionEventEnvelope,
+    roster: &RosterState,
+    p: &AskProvenance,
+    local_allowed: bool,
+) -> Option<String> {
+    // Local mode (`crate::authz::local_mode`): the founder's own computer,
+    // with no passkey yet, stands in for it.
+    let local = || crate::authz::local_mode::substitutes_presence(env, roster, local_allowed);
     let grant = st.grant();
     if !st.is_v2() && grant.is_none() {
         // The older rule: any answer counts.
@@ -421,7 +432,7 @@ fn answer_why(st: &AskState, ans: &HumanAnswered, env: &SessionEventEnvelope, ro
         }
         if e.needs_presence() {
             let present = crate::authz::passkeys::verify_stamped(env, roster).ok().flatten();
-            if present != Some(account) {
+            if present != Some(account) && !local() {
                 return Some("no passkey".into());
             }
         }
@@ -433,7 +444,7 @@ fn answer_why(st: &AskState, ans: &HumanAnswered, env: &SessionEventEnvelope, ro
         }
         if e.needs_presence() || st.grant_needs_presence() {
             let present = crate::authz::passkeys::verify_stamped(env, roster).ok().flatten();
-            if present != Some(account) {
+            if present != Some(account) && !local() {
                 return Some("no passkey".into());
             }
         }

@@ -139,3 +139,16 @@ fn access_card_grants_reach_the_agent_and_its_commands_only() {
     let open_but_tightened = SandboxEnvelope::workspace_default().tighten(TightenedBy::Lockdown, ligus_core::sandbox::EgressPolicy::Open, false);
     assert!(!plan_granted(AGENT, &open_but_tightened, &[], false, &[], true).granted, "tightened: no grants");
 }
+
+/// Whatever a turn runs knows it runs for an agent, so a `ligus` it starts
+/// never confirms a local-mode change for the person.
+#[test]
+fn every_process_of_a_turn_is_marked_as_an_agent_turn() {
+    let open = SandboxEnvelope::workspace_default();
+    for purpose in [AGENT, Purpose::Tool, Purpose::McpServer, Purpose::Preflight] {
+        let p = plan(purpose, &open, &[], false, &[]);
+        let marks: Vec<_> = p.env.iter().filter(|(k, _)| k.as_os_str() == AGENT_TURN_ENV).collect();
+        assert_eq!(marks.len(), 1, "{purpose:?}");
+        assert_eq!(marks[0].1.as_os_str(), "1", "{purpose:?}");
+    }
+}

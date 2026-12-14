@@ -207,7 +207,7 @@ fn a_former_members_host_leaves_its_agents_host_gone() {
     let roster = w.roster();
     let judge_here = |w: &mut SignedWorld, a: &WorkspaceAgent| {
         let env = w.draft("cy", None, up(a), None);
-        let ctx = ligus_core::authz::Ctx { fold: &gone_fold, running: &roster, workspace: None, trusted: false, checked: false };
+        let ctx = ligus_core::authz::Ctx { fold: &gone_fold, running: &roster, workspace: None, trusted: false, checked: false, local_allowed: true };
         ligus_core::authz::authorize(&env, &ctx) == ligus_core::authz::Decision::Allow
     };
     let mut as_04 = renamed.clone();

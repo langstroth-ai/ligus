@@ -93,6 +93,10 @@ pub struct Facts {
     /// nothing was published.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub home: Vec<String>,
+    /// Security is off here (local mode, `ligus_core::authz::local_mode`):
+    /// only you, on this device, with no passkey yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_mode: bool,
 }
 
 /// This device's agent sandbox, when a stronger tier is one fix away.
@@ -418,8 +422,17 @@ pub fn checklist(facts: &Facts) -> Checklist {
         Row { id: RowId::You, title: "You".into(), state: RowState::Done, detail, action: None, fix: None }
     });
 
-    // Passkey and recovery key.
+    // Passkey and recovery key. Security off (local mode) is a choice, not
+    // a gap: done, with a way to turn it on.
     rows.push(match (facts.passkeys, facts.recovery_key) {
+        _ if facts.local_mode => Row {
+            id: RowId::Passkey,
+            title: "Security".into(),
+            state: RowState::Done,
+            detail: "Off (local only)".into(),
+            action: action("passkey", "Turn on"),
+            fix: None,
+        },
         (0, false) => {
             Row { id: RowId::Passkey, title: "Passkey".into(), state: RowState::NotSetUp, detail: not_set_up.clone(), action: action("passkey", "Add a passkey"), fix: None }
         }
