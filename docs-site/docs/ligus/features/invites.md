@@ -6,6 +6,13 @@ sync: the relay, the room, and the end-to-end-encryption key. No provider
 or directory is involved: you hand over a link, or invite someone you
 already share a workspace with.
 
+!!! note "Security has to be on"
+    Inviting someone needs a passkey and a recovery key on your account. In
+    a workspace with security off (local only), **Invite** first shows
+    **Turn on security first** with **Set up**, which turns it on and then
+    makes the invite. See
+    [Using Ligus without a passkey](../concepts/local-mode.md).
+
 !!! tip "Your own second computer isn't a new person"
     An invite always adds a **new member**. To use the workspace from another
     computer of yours (`lt`, the `ligus` CLI), link it instead:

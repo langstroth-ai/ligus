@@ -147,9 +147,19 @@ pub struct Rules4Report {
     pub accountless_members: Vec<String>,
     /// Runtimes whose server address every member can read.
     pub endpoint_runtimes: Vec<EndpointRuntime>,
+    /// The version in force was raised while security was off, so no
+    /// passkey confirmed it yet (`rules_local`): the upgrade names it again
+    /// with one, and nobody else joins until then.
+    pub rules_local: bool,
 }
 
 impl Rules4Report {
+    /// Whether the upgrade has something to do: a newer version, or the
+    /// version in force named again with a passkey ([`Self::rules_local`]).
+    pub fn needs_upgrade(&self) -> bool {
+        self.rules < self.latest || self.rules_local
+    }
+
     /// The list in plain words, one line each (empty: nothing to say).
     pub fn lines(&self) -> Vec<String> {
         let mut out = Vec::new();
@@ -303,6 +313,7 @@ impl ChatService {
             unsigned_hosts: core.unsigned_hosts.iter().map(|h| host_label(h)).collect(),
             accountless_members: core.accountless_members.iter().map(|m| member_name(m)).collect(),
             endpoint_runtimes: self.endpoint_runtimes(workspace_id)?,
+            rules_local: head.rules_local,
         })
     }
 
@@ -310,19 +321,26 @@ impl ChatService {
     /// ([`ligus_core::authz::RULES_SUPPORTED`]; 15.2): the Owner, with one
     /// passkey (the account needs a passkey and a recovery key first). The
     /// rules version never goes back; a workspace already on the newest
-    /// rules is left as it is. Older builds go read-only there.
+    /// rules is left as it is, unless only local mode raised it there
+    /// (`rules_local`): then the passkey names it again. Older builds go
+    /// read-only there.
     pub fn upgrade_workspace_rules(&mut self, workspace_id: Uuid) -> Result<Option<SessionEventEnvelope>> {
         let Some(cfg) = self.workspace_config(workspace_id)? else {
             return Err(ChatError::NotFound("this workspace hasn't synced yet".into()));
         };
-        if cfg.session().authz.rules >= ligus_core::authz::RULES_SUPPORTED {
+        let rules = cfg.session().authz.rules;
+        // Raised while security was off: no passkey confirmed the version
+        // yet, so the upgrade names it again with one.
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+        let restamp = timeline.current().rules_local;
+        if rules >= ligus_core::authz::RULES_SUPPORTED && !restamp {
             return Ok(None);
         }
         let me = self.author.id.clone();
         if me.is_empty() || cfg.session().role_of(&me) != WorkspaceRole::Owner {
             return Err(ChatError::Unauthorized("only the workspace's Owner upgrades its rules".into()));
         }
-        self.set_workspace_rules(workspace_id, ligus_core::authz::RULES_SUPPORTED).map(Some)
+        self.set_workspace_rules(workspace_id, rules.max(ligus_core::authz::RULES_SUPPORTED)).map(Some)
     }
 
     /// The workspace runtimes whose model server address is on the log

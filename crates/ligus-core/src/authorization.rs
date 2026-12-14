@@ -127,6 +127,7 @@ pub fn requires_projection_authz(event: &SessionEvent) -> bool {
             | SessionEvent::PostQuantumSealsRequired { .. }
             | SessionEvent::AttachmentHashBlocked { .. }
             | SessionEvent::AttachmentHashUnblocked { .. }
+            | SessionEvent::LocalModeEnded { .. }
     ) || matches!(event, SessionEvent::FlowRecorded { record } if record.is_config())
 }
 
@@ -355,6 +356,8 @@ pub fn min_role_for(event: &SessionEvent) -> WorkspaceRole {
         SessionEvent::AttachmentShared { .. } | SessionEvent::AttachmentDeleted { .. } => WorkspaceRole::Viewer,
         // A newer-client event this build can't author or interpret — require
         // the highest role so it can never be produced locally by accident.
+        // Ending local mode is the founder's (the sole Owner; `authz::local_mode`).
+        SessionEvent::LocalModeEnded { .. } => WorkspaceRole::Owner,
         SessionEvent::Unknown => WorkspaceRole::Owner,
     }
 }

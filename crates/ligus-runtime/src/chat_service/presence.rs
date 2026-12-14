@@ -193,6 +193,7 @@ pub fn summarize(payload: &SessionEvent) -> String {
             "Let someone join with a single-use invite".into()
         }
         SessionEvent::JoinApproved { subject, .. } => format!("Let {} join", shown(subject)),
+        SessionEvent::LocalModeEnded { .. } => "End local mode".into(),
         other => format!("Confirm {}", other.kind_str()),
     }
 }
@@ -529,9 +530,11 @@ impl ChatService {
         let held = self.passkeys_of(wid, account)?.iter().any(|(id, _)| *id == cred_id);
         if !held {
             self.test_presence = false;
+            self.implicit_turn_on = true;
             let r = self
                 .publish_identity(config_id, wid)
                 .and_then(|_| self.register_passkey(wid, key.credential(account, "Test recovery key"), &|req| Ok(key.assert(&req.challenge))));
+            self.implicit_turn_on = false;
             self.test_presence = true;
             r?;
             // Sort after the registration, at the new head.
@@ -634,6 +637,19 @@ impl ChatService {
         // The founder's first passkey can be the workspace's first act (the
         // desktop's create flow): found the config log first.
         let config_id = self.ensure_workspace_config(workspace_id)?;
+        // Security off (local mode): the first passkey ends it, with a
+        // `LocalModeEnded` written together with the registration, or
+        // neither (a cancelled ceremony leaves it off). (A service that
+        // founds on rules older than 6, which only tests of those rules
+        // set up, writes the registration alone, as the builds of those
+        // rules did.)
+        if !self.implicit_turn_on && self.founding_rules >= ligus_core::authz::RULES_V6 && self.local_mode(workspace_id)? {
+            let env = self.end_local_mode_with(workspace_id, credential, prove)?;
+            if let Err(e) = self.adopt_founding_rules(workspace_id, prove) {
+                tracing::warn!(target: "identity", error = %e, "moving the new workspace to its founding rules failed; Settings offers it");
+            }
+            return Ok(env);
+        }
         // Asked once more, at the new head, if a write of this device landed
         // on the config log while the person confirmed (storing it would
         // fork this device's chain: `StaleDraft`); a second race goes back to
@@ -669,7 +685,9 @@ impl ChatService {
     }
 
     /// Switch a workspace this device founded, still its founder's alone, to
-    /// this build's founding rules, confirmed by `prove`. A no-op elsewhere.
+    /// this build's founding rules, confirmed by `prove`; or name the version
+    /// again with it when only local mode raised it (`rules_local`: builds
+    /// before local mode denied that raise). A no-op elsewhere.
     fn adopt_founding_rules(
         &mut self,
         workspace_id: Uuid,
@@ -677,10 +695,13 @@ impl ChatService {
     ) -> Result<()> {
         let config_id = ligus_core::workspace_config_session_id(workspace_id);
         let Some(config) = self.load_in(workspace_id, config_id)? else { return Ok(()) };
-        if config.authz.rules >= self.founding_rules || config.creator_actor_id != self.author.id || config.members.len() != 1 {
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+        let restamp = timeline.current().rules_local;
+        if (config.authz.rules >= self.founding_rules && !restamp) || config.creator_actor_id != self.author.id || config.members.len() != 1 {
             return Ok(());
         }
-        let mut env = self.draft_signed(config_id, workspace_id, SessionEvent::WorkspaceRulesSet { version: self.founding_rules, presence: None })?;
+        let version = config.authz.rules.max(self.founding_rules);
+        let mut env = self.draft_signed(config_id, workspace_id, SessionEvent::WorkspaceRulesSet { version, presence: None })?;
         let request = self.presence_request(&env)?;
         let proof = prove(&request).map_err(|e| ChatError::Unauthorized(format!("passkey: {e}")))?;
         if let Some(stamp) = env.actor_stamp.as_mut() {

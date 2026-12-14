@@ -129,6 +129,36 @@ fn rules_upgrade_is_for_owners_only() {
     assert_eq!(checklist(&facts).row(RowId::Workspace).unwrap().detail, "Team · rules 4");
 }
 
+/// Security off: the upgrade can only fail (it takes a passkey), so the row
+/// offers turning security on, which moves the rules as its last step.
+#[test]
+fn with_security_off_the_rules_row_offers_turning_it_on() {
+    let mut facts = load_facts("settled-team");
+    facts.rules = 5;
+    facts.rules_supported = 6;
+    facts.role = "Owner".into();
+    facts.local_mode = true;
+    let r = checklist(&facts).row(RowId::Workspace).cloned().unwrap();
+    assert!(!r.detail.contains("Upgrade"), "{r:?}");
+    assert!(r.detail.contains("Turn on security"), "{r:?}");
+    assert!(r.action.as_ref().is_some_and(|a| a.id == "passkey"), "{r:?}");
+}
+
+/// Turned on, but the passkey never named the rules local mode raised
+/// them to: the row still offers the upgrade, which does that.
+#[test]
+fn rules_raised_with_security_off_offer_the_upgrade_once_it_is_on() {
+    let mut facts = load_facts("settled-team");
+    facts.rules = 6;
+    facts.rules_supported = 6;
+    facts.role = "Owner".into();
+    facts.rules_local = true;
+    let r = checklist(&facts).row(RowId::Workspace).cloned().unwrap();
+    assert!(r.detail.contains("Upgrade available") && r.action.as_ref().is_some_and(|a| a.id == "upgradeRules"), "{r:?}");
+    facts.rules_local = false;
+    assert_eq!(checklist(&facts).row(RowId::Workspace).unwrap().detail, "Team · rules 6");
+}
+
 /// The Workspace home row shows only while this device differs from the
 /// published home, and says how in plain words.
 #[test]
@@ -286,8 +316,12 @@ async fn gather_reads_the_fold_and_clean_up_follows_it() {
     assert!(f.rules >= ligus_core::authz::RULES_GENESIS, "{f:?}");
     assert_eq!((f.passkeys, f.recovery_key), (0, false));
     assert!(f.agents.is_empty() && f.boxes.is_empty() && f.phones.is_empty() && f.devices.is_empty());
+    // Security is off (local mode): a choice, not a gap.
+    assert!(f.local_mode, "{f:?}");
     let list = checklist(&f);
-    assert_eq!(list.row(RowId::Passkey).unwrap().state, RowState::NotSetUp);
+    let row = list.row(RowId::Passkey).unwrap();
+    assert_eq!((row.state, row.title.as_str(), row.detail.as_str()), (RowState::Done, "Security", "Off (local only)"));
+    assert_eq!(row.action.as_ref().map(|a| (a.id.as_str(), a.label.as_str())), Some(("passkey", "Turn on")));
     assert_eq!(list.row(RowId::Agents).unwrap().state, RowState::NotSetUp);
     assert_eq!(list.row(RowId::Cleanup).unwrap().detail, "Nothing to clean up");
 

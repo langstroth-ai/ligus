@@ -479,6 +479,9 @@ impl FakeBackend {
                 Some(PresenceAnswer::Handoff) => {
                     self.emit(Event::PresenceProblem { id, error: "the demo has no desktop or phone to ask".into() })
                 }
+                Some(PresenceAnswer::LocalCode(_)) => {
+                    self.emit(Event::PresenceProblem { id, error: "this one needs your passkey, not a code".into() })
+                }
                 Some(PresenceAnswer::RecoveryWordsFile(path)) => {
                     if op == PresenceOp::Create {
                         break err("a recovery key doesn't create a passkey");

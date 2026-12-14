@@ -14,7 +14,7 @@ vi.mock("@/lib/ipc", () => ({
 vi.mock("@/components/Toast", () => ({ toast: { success: vi.fn(), error: vi.fn() }, errMsg: (e: unknown) => String(e) }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
-import { UnsandboxedSheet, switchLine } from "./UnsandboxedSwitch";
+import { UnsandboxedSheet, confirmWords, switchLine } from "./UnsandboxedSwitch";
 
 const base: SandboxSwitchDto = {
   unsandboxed: false,
@@ -90,6 +90,13 @@ describe("UnsandboxedSheet", () => {
     expect(screen.getByTestId("unsandboxed-one-off").textContent).toContain("only ever until you quit Ligus");
   });
 
+  it("offers only until quit, in your own workspaces, when a click confirms it", () => {
+    sheet({ ...base, presence: "click", deviceHasSharedWorkspace: true });
+    expect(screen.queryByRole("radio", { name: "Keep it off" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /Also in shared workspaces/ })).toBeNull();
+    expect(screen.getByTestId("unsandboxed-by-click").textContent).toContain("only until you quit Ligus");
+  });
+
   it("leaves the workspace rule to its Owner", async () => {
     sheet(base);
     expect(screen.getByRole("switch", { name: /Members may run their own agents/ })).toBeDisabled();
@@ -105,5 +112,13 @@ describe("switchLine", () => {
     expect(switchLine(base)).toBe("Off: your agents run in the sandbox.");
     expect(switchLine({ ...base, unsandboxed: true })).toBe("On until you quit Ligus: your own turns in workspaces where you're the only member; Ligus's own data stays guarded.");
     expect(switchLine({ ...base, unsandboxed: true, guard: "off", sharedWorkspaces: true })).toContain("also in shared workspaces; no protection at all");
+  });
+});
+
+describe("confirmWords", () => {
+  it("never asks for a passkey while security is off", () => {
+    expect(confirmWords(base)).toBe("Touch ID or your password");
+    expect(confirmWords({ ...base, presence: "passkey" })).toBe("your passkey");
+    expect(confirmWords({ ...base, presence: "click" })).toBe("a click");
   });
 });

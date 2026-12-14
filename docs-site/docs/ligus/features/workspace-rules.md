@@ -91,6 +91,16 @@ shows **Upgrade workspace rules** with:
 Your account needs a passkey and a recovery key first (Settings → Passkeys &
 keys).
 
+**A workspace used with security off moves to rules 6 before anyone else
+joins.** If a workspace on rules 3, 4 or 5 was used without a passkey (see
+[Using Ligus without a passkey](../concepts/local-mode.md)), turning
+security on also upgrades it, in the same sheet. Until it is on rules 6,
+every device refuses an invite, a new member, another computer and a box
+admission there: "this workspace was used without security: move it to the
+current workspace rules before anyone else joins". Ligus before 0.10 is
+read-only on rules 6, so no older device ever writes to a workspace whose
+history depends on changes confirmed without a passkey.
+
 On the command line:
 
 ```sh

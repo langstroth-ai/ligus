@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { copyWhenReady } from "./clipboard";
-import { NO_RELAY_MESSAGE, inviteError, isNoRelayError } from "./invites";
+import { NO_RELAY_MESSAGE, SECURITY_OFF_INVITE_MESSAGE, inviteError, isNoRelayError } from "./invites";
 import { OPEN_SETTINGS_EVENT } from "./nav";
 
 class FakeItem {
@@ -33,6 +33,21 @@ describe("relayless invites", () => {
     expect(m.action?.label).toMatch(/Team sync/);
     m.action!.run();
     expect(opened).toEqual(["team-sync"]);
+  });
+
+  it("says where to turn security on when it is off, bare or wrapped", () => {
+    const opened: string[] = [];
+    vi.stubGlobal("window", new EventTarget());
+    window.addEventListener(OPEN_SETTINGS_EVENT, (e) => opened.push((e as CustomEvent<string>).detail));
+    const bare = "security is off in this workspace (local only): turn it on first (a passkey and a recovery key)";
+    for (const e of [bare, new Error(bare), `Only a workspace Admin can invite people (unauthorized: ${bare}).`]) {
+      const m = inviteError(e);
+      expect(m.message).toBe(SECURITY_OFF_INVITE_MESSAGE);
+      expect(m.message).not.toMatch(/Admin/);
+      expect(m.action?.label).toBe("Turn on security");
+      m.action!.run();
+    }
+    expect(opened).toEqual(["passkeys", "passkeys", "passkeys"]);
   });
 
   it("passes other errors through unchanged, with no action", () => {

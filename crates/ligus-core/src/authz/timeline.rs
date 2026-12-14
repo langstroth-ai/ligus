@@ -192,6 +192,20 @@ pub struct RosterState {
     /// accepts by publishing its own copy, which needs no presence (the
     /// publisher's did).
     pub unaccepted: BTreeSet<(Uuid, Uuid)>,
+    /// Local mode at this position (`authz::local_mode`).
+    pub local: super::local_mode::LocalMode,
+    /// An allowed `LocalModeEnded` is on the log (the sharing gate,
+    /// [`super::local_mode::sharing_refusal`], reads it).
+    pub local_ended_explicitly: bool,
+    /// The computer local mode held on (the seed's signer), if it ever
+    /// held: kept after the end, so the sharing gate can tell that
+    /// computer's own certificate from another's.
+    pub local_device: Option<Uuid>,
+    /// The rules version in force was raised while local mode held, so no
+    /// passkey confirmed it (`super::local_mode::rules_raise`). Builds that
+    /// don't know local mode deny that raise; the sharing gate counts the
+    /// version only once a rules set with presence names it again.
+    pub rules_local: bool,
 }
 
 impl RosterState {
@@ -371,6 +385,9 @@ pub struct RosterTracker {
     /// the log ([`RosterTracker::accepted`]): under rules 3 the only ones
     /// that count.
     accepted: Arc<BTreeSet<(Uuid, Uuid)>>,
+    /// The founder's account, when the base seed is solo (its one member is
+    /// the founder: a Human Owner with an account): local mode may hold.
+    solo_founder: Option<Uuid>,
 }
 
 impl RosterTracker {
@@ -389,8 +406,36 @@ impl RosterTracker {
         {
             t.state.passkey_grants.insert(a);
         }
+        // Local mode (`super::local_mode`) may hold from a solo seed: one
+        // member, the founder, a person with an account.
+        if let [only] = &session.members[..] {
+            if only.id == session.creator_actor_id
+                && only.role == WorkspaceRole::Owner
+                && only.actor.kind == ActorKind::Human
+                && !only.id.is_empty()
+            {
+                t.solo_founder = only.actor.account_id;
+            }
+        }
         t.refresh(session);
         t
+    }
+
+    /// Start local mode on the device that signed a solo base seed as its
+    /// founder (`crate::account_keys::seed_anchor`). A fold calls it before
+    /// folding anything; it never reopens local mode once it ended.
+    pub fn set_seed(&mut self, seed: &SessionEventEnvelope) {
+        if self.state.local_device.is_some() {
+            return;
+        }
+        let Some(account) = self.solo_founder else { return };
+        let by_founder = seed.actor_stamp.as_ref().is_some_and(|s| s.actor.id == self.state.founder);
+        if let Some((a, device)) = crate::account_keys::seed_anchor(seed) {
+            if a == account && by_founder {
+                self.state.local = super::local_mode::LocalMode::Solo { device };
+                self.state.local_device = Some(device);
+            }
+        }
     }
 
     /// Index the log's certificates and registrations for the account-key
@@ -401,6 +446,7 @@ impl RosterTracker {
         if let Some((account, device)) = crate::account_keys::seed_anchor(seed) {
             self.book.anchor(account, device);
         }
+        self.set_seed(seed);
     }
 
     /// An account key registration that sorts before the log's base seed:
@@ -558,6 +604,15 @@ impl RosterTracker {
     /// roster side read back from the fold. Returns whether the state changed.
     pub fn observe(&mut self, env: &SessionEventEnvelope, allowed: bool, fold: &ChatSession) -> bool {
         let before = self.state.clone();
+        // Local mode ends at its first allowed closing event, for good.
+        if let (true, super::local_mode::LocalMode::Solo { device }) = (allowed, self.state.local) {
+            if super::local_mode::closes(&env.payload, env, &self.state.founder, device) {
+                self.state.local = super::local_mode::LocalMode::Off;
+                if matches!(env.payload, SessionEvent::LocalModeEnded { .. }) {
+                    self.state.local_ended_explicitly = true;
+                }
+            }
+        }
         if allowed {
             // An account's own admission (its device signed the
             // self-enrollment that made it a member) anchors its key
@@ -625,6 +680,7 @@ impl RosterTracker {
                 let was = self.state.rules;
                 self.state.rules = *version;
                 self.state.rules_written = true;
+                self.state.rules_local = matches!(self.state.local, super::local_mode::LocalMode::Solo { .. }) && *version > super::RULES_GENESIS;
                 if let Some(p) = presence {
                     self.state.presence_policy = p.clone();
                 }
@@ -899,6 +955,11 @@ pub struct ConfigTimeline {
     /// Each account's anchor on this log (`crate::account_keys`): the device
     /// that signed its first word (the founder's seed, or its own admission).
     anchors: BTreeMap<Uuid, Uuid>,
+    /// Where local mode ended ([`super::local_mode::LocalEnd`]), if it did.
+    local_end: Option<super::local_mode::LocalEnd>,
+    /// Config events that stood only through local mode (the positional
+    /// pass): the ones the end doesn't cover are denied.
+    local_path: BTreeSet<crate::copies::CopyRef>,
     fingerprint: u64,
 }
 
@@ -1021,6 +1082,28 @@ impl ConfigTimeline {
         &self.anchors
     }
 
+    /// Where local mode ended on this log, if it did.
+    pub fn local_end(&self) -> Option<&super::local_mode::LocalEnd> {
+        self.local_end.as_ref()
+    }
+
+    /// Record where local mode ended (the first allowed closing event).
+    pub fn set_local_end(&mut self, end: super::local_mode::LocalEnd) {
+        if self.local_end.is_none() {
+            self.local_end = Some(end);
+        }
+    }
+
+    /// Note a config event that stood only through local mode.
+    pub fn note_local_path(&mut self, copy: crate::copies::CopyRef) {
+        self.local_path.insert(copy);
+    }
+
+    /// The config events that stood only through local mode.
+    pub fn local_path(&self) -> &BTreeSet<crate::copies::CopyRef> {
+        &self.local_path
+    }
+
     /// Record the state after the folded event `key` (`changed` = a new state).
     pub fn push(&mut self, key: (u64, Uuid), state: &RosterState, changed: bool) {
         if changed {
@@ -1053,6 +1136,7 @@ impl ConfigTimeline {
         }
         self.states[0].fingerprint().hash(&mut h);
         self.cuts.hash(&mut h);
+        self.local_end.hash(&mut h);
         // Sorted: the same events give the same fingerprint whatever order
         // the log was read in.
         let mut signers: Vec<_> = self.signer_events.iter().map(|e| (e.event_id, crate::copies::copy_key(e))).collect();

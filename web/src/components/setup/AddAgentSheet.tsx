@@ -25,6 +25,7 @@ import {
 import { Sheet } from "@/components/kit";
 import { Button, ErrorState, LoadingState } from "@/components/ui";
 import { errMsg } from "@/components/Toast";
+import { useLocalMode } from "@/lib/securityGate";
 import { applies, Checks, FieldView, InfoTip } from "@/components/setup/SetupWizard";
 
 /// Inputs that change the form (the source's models, where it runs, the line
@@ -57,6 +58,8 @@ export function AddAgentSheet({
   change?: AgentChange;
 }) {
   const qc = useQueryClient();
+  // Security off: each change is a click to confirm, not a passkey.
+  const local = useLocalMode();
   const editing = !!agent;
   const [inputs, setInputs] = useState<Record<string, string>>(
     agent ? { agent: agent.id } : initialName ? { name: initialName } : {},
@@ -219,17 +222,17 @@ export function AddAgentSheet({
         })}
         {editing && confirmations === 1 && !running && !ok && (
           <p className="text-[12px]" style={{ color: "var(--ligus-ink-soft)" }} data-testid="change-agent-passkey">
-            Asks for your passkey once.
+            {local ? "Asks you to confirm once." : "Asks for your passkey once."}
           </p>
         )}
         {confirmations > 1 && !running && !ok && (
           <p className="text-[12px]" style={{ color: "var(--ligus-ink-soft)" }} data-testid="add-agent-confirmations">
-            Asks for your passkey {confirmations === 2 ? "twice" : `${confirmations} times`}, once for each change it signs.
+            {local ? "Asks you to confirm" : "Asks for your passkey"} {confirmations === 2 ? "twice" : `${confirmations} times`}, once for each change it signs.
           </p>
         )}
         {running && (
           <p className="text-[13px]" role="status">
-            {confirming && confirming.of > 1 ? `Confirm ${confirming.step} of ${confirming.of}: ${confirming.what}` : confirming ? `Confirm with your passkey: ${confirming.what}` : "Adding…"}
+            {confirming && confirming.of > 1 ? `Confirm ${confirming.step} of ${confirming.of}: ${confirming.what}` : confirming ? `${local ? "Confirm" : "Confirm with your passkey"}: ${confirming.what}` : "Adding…"}
           </p>
         )}
         {runError && <ErrorState text={runError} />}

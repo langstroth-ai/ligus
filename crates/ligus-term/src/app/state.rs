@@ -361,6 +361,8 @@ pub enum PresenceStage {
     /// The hand-off ended without an answer (why, in one line): nothing
     /// was written; ask again, or confirm here.
     HandoffStopped(String),
+    /// Security off (local mode): the person types the code shown.
+    TypingCode(TextBuf),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -379,7 +381,13 @@ pub struct PresenceSheet {
 impl PresenceSheet {
     pub fn new(prompt: PresencePrompt) -> Self {
         let handoff = prompt.handoff.clone();
-        let stage = if handoff.is_some() { PresenceStage::Handoff } else { PresenceStage::Asking };
+        let stage = if prompt.op == PresenceOp::Confirm {
+            PresenceStage::TypingCode(TextBuf::single())
+        } else if handoff.is_some() {
+            PresenceStage::Handoff
+        } else {
+            PresenceStage::Asking
+        };
         PresenceSheet { prompt, stage, error: None, remote: None, handoff }
     }
 }
@@ -1102,7 +1110,7 @@ impl State {
     /// Whether a text field has the keyboard.
     pub fn typing_text(&self) -> bool {
         if let Some(p) = self.presence.front() {
-            return matches!(p.stage, PresenceStage::EnteringPath(_));
+            return matches!(p.stage, PresenceStage::EnteringPath(_) | PresenceStage::TypingCode(_));
         }
         if self.find.is_some() && self.overlay.is_none() {
             return true;

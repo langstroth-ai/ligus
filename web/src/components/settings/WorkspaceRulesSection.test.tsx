@@ -7,7 +7,9 @@ import * as ipc from "@/lib/ipc";
 import * as dialog from "@/components/Dialog";
 import type { Rules4StatusDto } from "@/lib/ipc";
 
+let localMode = false;
 vi.mock("@/lib/ipc", () => ({
+  securityStatus: vi.fn(async () => ({ passkeys: [], rules: 3, keyVersion: 0, secretBackend: "file", deviceConfirmed: true, localMode })),
   workspaceRules4Status: vi.fn(),
   workspaceRulesUpgrade: vi.fn(async () => true),
   setupRun: vi.fn(async () => ({ exitCode: 0, checks: [] })),
@@ -37,7 +39,20 @@ function renderIt() {
 }
 
 describe("WorkspaceRulesSection", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localMode = false;
+  });
+
+  it("with security off, offers turning it on instead of an upgrade that needs a passkey", async () => {
+    localMode = true;
+    vi.mocked(ipc.workspaceRules4Status).mockResolvedValue({ ...base, rules: 5, latest: 6 });
+    renderIt();
+    expect(await screen.findByTestId("rules4-local")).toHaveTextContent("This workspace is on rules 5.");
+    expect(screen.getByRole("button", { name: "Turn on security" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Upgrade workspace rules" })).toBeNull();
+    expect(screen.queryByText(/takes your passkey once/)).toBeNull();
+  });
 
   it("shows an Owner the readiness list, names the old device, and upgrades with one confirm", async () => {
     vi.mocked(ipc.workspaceRules4Status).mockResolvedValue(base);

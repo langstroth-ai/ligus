@@ -263,6 +263,8 @@ fn run_flow_as(cfg: &Config, flow: FlowId, rest: &[String], rerun_as: Option<Str
     if let Some(w) = admit_wait {
         ops.admit_wait = w;
     }
+    // Security off (local mode): a code typed here confirms instead of a passkey.
+    crate::local_consent::install(&mut ops.svc);
     let handoff = if recovery || dry_run {
         None
     } else {

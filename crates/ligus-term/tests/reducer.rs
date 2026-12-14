@@ -455,6 +455,47 @@ fn presence_sheet_browser_recovery_file_and_cancel() {
     assert_eq!(s.presence[0].stage, PresenceStage::Asking);
 }
 
+/// Security off (local mode): the sheet needs the code typed. No single
+/// key confirms it (not enter, not y), a wrong code clears the field, and
+/// esc cancels.
+#[test]
+fn local_confirm_sheet_needs_the_code_typed() {
+    let mut s = main_state();
+    let prompt = PresencePrompt {
+        id: PresenceId(11),
+        kind: "workspaceRepoAdded".into(),
+        summary: "Add repository web".into(),
+        digest_short: "a1b2c3d4e5f60718".into(),
+        op: PresenceOp::Confirm,
+        handoff: None,
+        resumed: false,
+    };
+    update(&mut s, Msg::Event(Event::PresencePrompt(prompt)));
+    assert!(matches!(s.presence[0].stage, PresenceStage::TypingCode(_)));
+    assert!(s.typing_text(), "the code field has the keyboard");
+    // Enter on an empty field asks for the code; nothing is answered.
+    assert!(key(&mut s, KeyCode::Enter).is_empty());
+    assert!(s.presence[0].error.is_some());
+    // `y`, `o` and `f` are just letters here.
+    for c in ['y', 'o', 'f'] {
+        assert!(key(&mut s, KeyCode::Char(c)).is_empty());
+    }
+    assert_eq!(key(&mut s, KeyCode::Enter), vec![Effect::AnswerPresence(PresenceId(11), PresenceAnswer::LocalCode("yof".into()))]);
+    update(&mut s, Msg::Event(Event::PresenceProblem { id: PresenceId(11), error: "That isn't the code shown".into() }));
+    assert_eq!(s.presence[0].stage, PresenceStage::TypingCode(ligus_term::app::input::TextBuf::single()), "a wrong code clears the field");
+    typed(&mut s, "a1b2");
+    assert_eq!(key(&mut s, KeyCode::Enter), vec![Effect::AnswerPresence(PresenceId(11), PresenceAnswer::LocalCode("a1b2".into()))]);
+    assert_eq!(key(&mut s, KeyCode::Esc), vec![Effect::AnswerPresence(PresenceId(11), PresenceAnswer::Cancel)]);
+    update(&mut s, Msg::Event(Event::PresenceDone { id: PresenceId(11), ok: true, error: None }));
+    assert!(s.presence.is_empty());
+}
+
+#[test]
+fn the_local_code_is_the_digests_first_four_uppercased() {
+    assert_eq!(local_code("a1b2c3d4e5f60718"), "A1B2");
+    assert_eq!(local_code("ab"), "AB");
+}
+
 fn handoff_prompt(id: u64, resumed: bool) -> PresencePrompt {
     PresencePrompt {
         id: PresenceId(id),

@@ -97,4 +97,71 @@ describe("SecuritySection", () => {
     await screen.findByText(/Key version/);
     expect(screen.queryByText("Quantum-safe key delivery")).toBeNull();
   });
+
+  it("security off: one status row with Turn on, and no passkey nags", async () => {
+    vi.mocked(ipc.securityStatus).mockResolvedValue({
+      passkeys: [],
+      rules: 5,
+      keyVersion: 0,
+      secretBackend: "file",
+      deviceConfirmed: true,
+      isOwner: true,
+      isAdmin: true,
+      localMode: true,
+      rulesUpgradeNeeded: false,
+    });
+    renderIt();
+    expect(await screen.findByTestId("security-local-mode")).toHaveTextContent("Security: off (local only)");
+    expect(
+      screen.getByText(
+        "Only you, on this computer, use this workspace. Changes a passkey would approve ask for a click here instead. Turn security on before you invite people or add another computer, a phone or a box.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Turn on" })).toBeInTheDocument();
+    expect(screen.queryByText("No passkeys yet.")).toBeNull();
+    expect(screen.queryByText(/Register another passkey/)).toBeNull();
+    expect(screen.queryByTestId("finish-securing")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Register a passkey" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Rotate workspace key" })).toBeNull();
+    expect(screen.queryByText("Quantum-safe key delivery")).toBeNull();
+  });
+
+  it("Turn on runs the passkey, the recovery key, and the rules move for an older workspace", async () => {
+    let on = false;
+    vi.mocked(ipc.securityStatus).mockImplementation(async () =>
+      on
+        ? { passkeys: [{ credentialId: "p", recovery: false }, { credentialId: "r", recovery: true }], rules: 5, keyVersion: 0, secretBackend: "file", deviceConfirmed: true, isOwner: true, localMode: false, rulesUpgradeNeeded: true }
+        : { passkeys: [], rules: 5, keyVersion: 0, secretBackend: "file", deviceConfirmed: true, isOwner: true, localMode: true },
+    );
+    vi.mocked(ipc.passkeyRegister).mockImplementation(async () => {
+      on = true;
+    });
+    vi.mocked(ipc.recoveryKeyCreate).mockResolvedValue("alpha bravo");
+    renderIt();
+    (await screen.findByRole("button", { name: "Turn on" })).click();
+    const sheet = await screen.findByTestId("turn-on-security");
+    expect(sheet).toHaveTextContent("1. Create a passkey");
+    expect(sheet).toHaveTextContent("2. Save your recovery key");
+    expect(sheet).toHaveTextContent("3. Move this workspace to the current rules");
+    screen.getByRole("button", { name: "Create a passkey" }).click();
+    (await screen.findByRole("button", { name: "Create the recovery key" })).click();
+    expect(await screen.findByTestId("turn-on-recovery-words")).toHaveTextContent("alpha bravo");
+    screen.getByRole("button", { name: "I wrote them down" }).click();
+    (await screen.findByRole("button", { name: "Move to the current rules" })).click();
+    await vi.waitFor(() => expect(ipc.workspaceRulesSet).toHaveBeenCalledWith(6));
+    expect(await screen.findByTestId("turn-on-done")).toHaveTextContent("Security is on.");
+  });
+
+  it("Turn on: no passkey made means nothing changed", async () => {
+    vi.mocked(ipc.securityStatus).mockResolvedValue({ passkeys: [], rules: 6, keyVersion: 0, secretBackend: "file", deviceConfirmed: true, localMode: true });
+    vi.mocked(ipc.passkeyRegister).mockRejectedValue(new Error("cancelled"));
+    renderIt();
+    (await screen.findByRole("button", { name: "Turn on" })).click();
+    const sheet = await screen.findByTestId("turn-on-security");
+    // Rules 6 already: no third step.
+    expect(sheet).not.toHaveTextContent("3. Move this workspace");
+    screen.getByRole("button", { name: "Create a passkey" }).click();
+    expect(await screen.findByText("No passkey was created, so nothing changed. Security is still off.")).toBeInTheDocument();
+    expect(ipc.recoveryKeyCreate).not.toHaveBeenCalled();
+  });
 });

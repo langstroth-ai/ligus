@@ -16,6 +16,10 @@ approval address, or a request code, is there for older relays and older
 builds. Every way ends the same: you confirm on your desktop with your
 passkey (once per workspace), and the computer acts as you.
 
+In a workspace with security off (local only), **Add a computer** first
+shows **Turn on security first**: a second computer needs your passkey and
+recovery key (see [Using Ligus without a passkey](../concepts/local-mode.md)).
+
 ### With a short code {#short-code}
 
 From 0.5 nothing needs to be copied: your desktop shows a short code and the

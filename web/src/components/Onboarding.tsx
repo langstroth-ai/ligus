@@ -142,7 +142,8 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
     setWorkspaceMade(true);
     try {
       const s = secureFrom((await securityStatus()).passkeys);
-      setSecure((cur) => (cur === "none" ? s : cur));
+      // A row skipped (local only) still picks up a passkey made before.
+      setSecure((cur) => (cur === "none" || (cur === "skipped" && s !== "none") ? s : cur));
     } catch {
       /* the Security row still works from the start */
     }
@@ -413,6 +414,18 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
                   </button>
                 </div>
               </>
+            ) : secure === "skipped" ? (
+              <div className="flex items-center justify-between gap-3" data-testid="first-run-secure-skipped">
+                <div className="min-w-0">
+                  <div className="text-sm">Off (local only)</div>
+                  <div className="text-xs" style={soft}>
+                    You can turn it on later in Settings. You'll need it before you invite people or add another computer, a phone or a box.
+                  </div>
+                </div>
+                <button className={outline} style={{ borderColor: "var(--ligus-line)" }} disabled={busy} onClick={() => setSecure("none")}>
+                  Set up
+                </button>
+              </div>
             ) : (
               <div className="flex items-center justify-between gap-3">
                 <div className="min-w-0">
@@ -425,7 +438,9 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
                     />
                   </div>
                   <div className="text-xs" style={soft}>
-                    Needed before you invite people. Or later, in Settings → Passkeys & keys.
+                    {secure === "passkey"
+                      ? "Needed before you invite people. Or later, in Settings → Passkeys & keys."
+                      : "You can turn it on later in Settings. You'll need it before you invite people or add another computer, a phone or a box."}
                   </div>
                   {secureNote && (
                     <div className="mt-1 text-xs" style={soft} role="status" data-testid="first-run-passkey-note">
@@ -433,9 +448,16 @@ export function Onboarding({ onComplete }: { onComplete: () => void | Promise<vo
                     </div>
                   )}
                 </div>
-                <button className={outline} style={{ borderColor: "var(--ligus-line)" }} disabled={busy} onClick={secureNow}>
-                  {secure === "passkey" ? "Create a recovery key" : "Set up"}
-                </button>
+                <div className="flex shrink-0 flex-col items-end gap-1.5">
+                  <button className={outline} style={{ borderColor: "var(--ligus-line)" }} disabled={busy} onClick={secureNow}>
+                    {secure === "passkey" ? "Create a recovery key" : "Set up"}
+                  </button>
+                  {secure === "none" && (
+                    <button className={"whitespace-nowrap " + quiet} disabled={busy} onClick={() => setSecure("skipped")} data-testid="first-run-secure-skip">
+                      Skip — use Ligus locally without a passkey
+                    </button>
+                  )}
+                </div>
               </div>
             )}
           </div>

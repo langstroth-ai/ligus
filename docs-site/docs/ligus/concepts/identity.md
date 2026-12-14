@@ -83,6 +83,17 @@ Every signed envelope carries the `signerDeviceID`. Receiving peers
 look up the device's public key in the workspace device roster and
 verify.
 
+### One computer, no passkey {#local-mode}
+
+A workspace whose only member is you, on the computer that made it, with
+no passkey or recovery key, is in **local mode** (security off). There,
+this device's own signature, plus your click or typed code, stands in for
+the passkey on changes that decide what agents may do. Every device works
+this out from the workspace's own history, so all of them agree. It ends
+for good with your first passkey or recovery key, or when anyone or
+anything else joins: another member, another computer of yours, a phone or
+a box. See [Using Ligus without a passkey](local-mode.md).
+
 ## Workspace membership
 
 When you join a workspace, an `memberAdded` event lands in the log

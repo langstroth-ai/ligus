@@ -24,21 +24,31 @@ import { ApprovalAddress } from "@/components/ApprovalAddress";
 import { shownWorkspace } from "@/lib/shownWorkspace";
 import { approvalSheet } from "@/state/approvals";
 import { LinkCode } from "@/components/settings/LinkCode";
+import { SecurityGated, useSecurityOffFallback } from "@/components/SecurityGate";
 
 type MemberRef = { memberId: string; displayName: string };
 
-export function AddComputerPanel({
-  onDone,
-  onCancel,
-  suggested,
-}: {
+type AddComputerProps = {
   onDone: () => void;
   onCancel: () => void;
   /// Opened from People on a member that looks like you on another computer:
   /// offer to remove that member once the computer is added. The computer's
   /// own proof (`previousMember`) wins when it names someone.
   suggested?: MemberRef;
-}) {
+};
+
+/// Adding a computer lets another device in: while security is off it asks
+/// to turn it on first (and shows nothing that posts a code before that).
+export function AddComputerPanel(props: AddComputerProps) {
+  return (
+    <SecurityGated action="computer" onCancel={props.onCancel}>
+      <AddComputerBody {...props} />
+    </SecurityGated>
+  );
+}
+
+function AddComputerBody({ onDone, onCancel, suggested }: AddComputerProps) {
+  const securityOff = useSecurityOffFallback();
   const [code, setCode] = useState("");
   const [preview, setPreview] = useState<ComputerRequestDto | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -66,6 +76,7 @@ export function AddComputerPanel({
       }
       setPreview(await inspectComputerRequest(next.trim()));
     } catch (e) {
+      if (securityOff(e)) return;
       if (next.trim().startsWith("liguslink1:")) setProblem(errMsg(e));
       else setProblem("That isn't a computer's link request. On the computer, choose Link to my devices in lt, or run ligus devices request.");
     }
@@ -77,7 +88,7 @@ export function AddComputerPanel({
     try {
       setGrant(await addComputer(code.trim(), preview.fingerprint));
     } catch (e) {
-      toast.error(`Couldn't add the computer: ${errMsg(e)}`);
+      if (!securityOff(e)) toast.error(`Couldn't add the computer: ${errMsg(e)}`);
     } finally {
       setBusy(false);
     }

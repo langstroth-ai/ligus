@@ -44,6 +44,7 @@ pub mod links;
 pub mod profiles;
 pub mod retire;
 pub mod leave;
+pub mod local_mode;
 pub mod phone;
 pub mod rules;
 pub mod rules4;
@@ -90,7 +91,10 @@ pub const RULES_V5: u32 = 5;
 /// brood paths are bounded, and attachment names and memory titles refuse
 /// the full invisible and bidi table
 /// ([`ligus_proto::names::is_invisible_format_char`]). Builds before 0.10 are
-/// read-only on a workspace that sets it.
+/// read-only on a workspace that sets it. A workspace that ended local mode
+/// with a `LocalModeEnded` lets nobody else in until it is on rules 6
+/// ([`local_mode::sharing_refusal`]), so every peer that joins it knows local
+/// mode.
 pub const RULES_V6: u32 = 6;
 /// The rules a workspace founded by this build starts at (decision D11:
 /// new workspaces start on the newest rules; existing ones stay until an
@@ -311,6 +315,19 @@ pub struct Ctx<'a> {
     /// Workspace authorization is on (a chat log folded against its config
     /// timeline). Off for the config log itself and for unchecked folds.
     pub checked: bool,
+    /// Whether local mode may stand in for presence on this event
+    /// ([`local_mode::substitutes_presence`]): false only for a chat event a
+    /// local-mode end doesn't cover. Every caller outside the fold passes
+    /// `true`.
+    pub local_allowed: bool,
+}
+
+/// A decision, and whether it stood only because local mode stood in for
+/// its author's presence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Judged {
+    pub decision: Decision,
+    pub via_local_mode: bool,
 }
 
 fn author_of(env: &SessionEventEnvelope) -> &str {
@@ -319,6 +336,19 @@ fn author_of(env: &SessionEventEnvelope) -> &str {
 
 /// The single authorization entry point for folds and authoring.
 pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
+    authorize_judged(env, ctx).decision
+}
+
+/// [`authorize`], also saying whether the event stood only through local
+/// mode ([`local_mode`]).
+pub fn authorize_judged(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Judged {
+    let mut via_local = false;
+    let decision = authorize_inner(env, ctx, &mut via_local);
+    let via_local_mode = via_local && decision.is_allow();
+    Judged { decision, via_local_mode }
+}
+
+fn authorize_inner(env: &SessionEventEnvelope, ctx: &Ctx<'_>, via_local: &mut bool) -> Decision {
     let author = author_of(env);
     let fold = ctx.fold;
 
@@ -778,11 +808,29 @@ pub fn authorize(env: &SessionEventEnvelope, ctx: &Ctx<'_>) -> Decision {
                 _ => None,
             };
             if present.is_none() || whose.is_some_and(|a| present != Some(a)) {
-                return Decision::deny(PRESENCE_REQUIRED);
+                // Local mode: one person on one computer with no passkey
+                // yet, whose computer's signature as them stands in for it
+                // on the allowlist (`local_mode`).
+                if present.is_none() && whose.is_none() && local_mode::substitutes_presence(env, roster, ctx.local_allowed) {
+                    *via_local = true;
+                } else {
+                    return Decision::deny(PRESENCE_REQUIRED);
+                }
             }
+        }
+        // A workspace used without security lets nobody else in until it is
+        // on rules 6 (`local_mode::sharing_refusal`).
+        if let Some(why) = local_mode::sharing_refusal(&env.payload, roster) {
+            return Decision::deny(why);
         }
     }
     match &env.payload {
+        SessionEvent::LocalModeEnded { watermark } => {
+            return match local_mode::end_ok(env, watermark, on_config, ctx.running) {
+                Ok(()) => Decision::Allow,
+                Err(why) => Decision::deny(why),
+            };
+        }
         SessionEvent::PasskeyRegistered { credential } => {
             return match passkeys::registration_ok(env, credential, on_config, ctx.running) {
                 Ok(()) => Decision::Allow,

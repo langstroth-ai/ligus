@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ligus_core::presence::{self, b64url, returned_challenge, PasskeyCredential, PresenceAssertion, RecoveryKey};
-use ligus_runtime::chat_service::{PresenceProvider, PresenceRequest};
+use ligus_runtime::chat_service::{LocalConsentProvider, LocalConsentRequest, PresenceProvider, PresenceRequest};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -53,10 +53,13 @@ pub struct PresencePrompt {
     pub kind: String,
     pub summary: String,
     pub digest_short: String,
+    /// `get` (confirm with a passkey), `create` (make one) or `confirm`
+    /// (local mode: a click confirms it, [`DesktopLocalConsent`]).
     pub op: String,
     /// `browser` (the hand-off page is open), `native` (the system passkey
-    /// dialog is up) or `dismissed` (the person closed it; the sheet offers
-    /// the browser, the recovery key and Cancel).
+    /// dialog is up), `dismissed` (the person closed it; the sheet offers
+    /// the browser, the recovery key and Cancel) or `local` (the local-mode
+    /// confirmation: Confirm and Cancel).
     pub via: String,
 }
 
@@ -371,6 +374,41 @@ impl PresenceProvider for DesktopPresence {
     }
 }
 
+/// The desktop's local-mode confirmation: in a workspace with security off
+/// (one person, this computer, no passkey yet), a change a passkey would
+/// approve shows the confirmation sheet (`op: "confirm"`, `via: "local"`)
+/// and is written only after the person clicks Confirm on it
+/// ([`presence_confirm_local`]). Cancel ([`presence_cancel`]) and the
+/// 10-minute timeout refuse it.
+pub struct DesktopLocalConsent(pub AppHandle);
+
+/// The sheet's view of a local-mode confirmation.
+struct ConfirmSheet<'a> {
+    app: &'a AppHandle,
+    prompt: PresencePrompt,
+}
+
+impl crate::local_mode_ui::ConfirmEvents for ConfirmSheet<'_> {
+    fn requested(&self) {
+        let _ = self.app.emit("presence://requested", &self.prompt);
+    }
+    fn done(&self, ok: bool) {
+        let _ = self.app.emit("presence://done", ok);
+    }
+}
+
+/// What the sheet shows for a local-mode confirmation.
+fn confirm_prompt(req: &LocalConsentRequest) -> PresencePrompt {
+    PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "confirm".into(), via: "local".into() }
+}
+
+impl LocalConsentProvider for DesktopLocalConsent {
+    fn confirm(&self, req: &LocalConsentRequest) -> Result<(), String> {
+        let sheet = ConfirmSheet { app: &self.0, prompt: confirm_prompt(req) };
+        crate::local_mode_ui::run_confirm(&SIGNALS, req, crate::local_mode_ui::CONFIRM_WAIT, &sheet)
+    }
+}
+
 // ── Commands ────────────────────────────────────────────────────────────────
 
 #[derive(Serialize)]
@@ -404,6 +442,14 @@ pub struct SecurityStatusDto {
     /// The devices that still receive the workspace key without quantum
     /// protection, one plain line each (what keeps it from being required).
     pq_gaps: Vec<String>,
+    /// Security is off in this workspace (local only): one person on this
+    /// computer, no passkey yet. Changes a passkey would approve ask for a
+    /// click instead; inviting people and adding a computer, a phone or a
+    /// box need security on first.
+    local_mode: bool,
+    /// Turning security on here also moves the workspace to the current
+    /// rules (one more passkey step).
+    rules_upgrade_needed: bool,
 }
 
 /// Passkeys of this account on the active workspace, the rules version and
@@ -479,6 +525,8 @@ pub fn security_status_sync(state: State<'_, AppState>) -> Result<SecurityStatus
         key_version: timeline.current().key_epochs.head_version(),
         secret_backend: ligus_runtime::secret_store::for_data_dir(&state.data_dir).backend().as_str().into(),
         device_confirmed: svc.device_confirmed(ws).unwrap_or(false),
+        local_mode: svc.local_mode(ws).unwrap_or(false),
+        rules_upgrade_needed: svc.rules_upgrade_needed(ws).unwrap_or(false),
     })
 }
 
@@ -657,6 +705,22 @@ pub fn presence_cancel() {
     SIGNALS.cancel();
 }
 
+/// The label of the app's own window (`tauri.conf.json` names no other).
+const MAIN_WINDOW: &str = "main";
+
+/// Confirm the pending local-mode change whose short digest the sheet shows
+/// (the sheet's Confirm button). It answers only that change: a call naming
+/// another digest, or made when no sheet is up, confirms nothing. Only the
+/// app's own window can call it; nothing in Rust does.
+#[tauri::command]
+pub fn presence_confirm_local(webview: tauri::Webview, digest_short: String) {
+    if webview.label() != MAIN_WINDOW {
+        tracing::warn!(target: "presence", label = %webview.label(), "ignored a local confirmation from another webview");
+        return;
+    }
+    SIGNALS.confirm_local(digest_short.trim());
+}
+
 /// Use the browser hand-off instead of the system passkey dialog (a
 /// security key or another device the dialog doesn't offer, or after
 /// closing it).
@@ -677,10 +741,13 @@ pub fn presence_use_recovery(words: String, digest: String) -> Result<(), String
     Ok(())
 }
 
-/// Install the desktop's presence provider (native, else the hand-off).
+/// Install the desktop's presence provider (native, else the hand-off) and
+/// its local-mode confirmation.
 pub fn install(state: &AppState, app: &AppHandle) {
     crate::passkey_native::remember_window(app);
-    state.service.lock().unwrap().set_presence_provider(Some(Arc::new(DesktopPresence(app.clone()))));
+    let mut svc = state.service.lock().unwrap();
+    svc.set_presence_provider(Some(Arc::new(DesktopPresence(app.clone()))));
+    svc.set_local_consent_provider(Some(Arc::new(DesktopLocalConsent(app.clone()))));
 }
 
 #[cfg(test)]
@@ -727,6 +794,47 @@ mod tests {
         let ok = b"POST /n HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 5\r\n\r\nab=cd".to_vec();
         assert_eq!(parse_submission(&ok[..], "n").unwrap(), b"ab=cd");
         assert!(parse_submission(&ok[..], "m").is_err());
+    }
+
+    /// The local-mode sheet's prompt: `op: "confirm"`, `via: "local"`, with
+    /// the change's kind, summary and short digest.
+    #[test]
+    fn the_local_confirmation_prompt() {
+        let req = LocalConsentRequest {
+            workspace_id: uuid::Uuid::new_v4(),
+            kind: "workspaceRepoAdded".into(),
+            summary: "Add repository ligus".into(),
+            digest_short: "0123456789abcdef".into(),
+        };
+        let v = serde_json::to_value(confirm_prompt(&req)).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({ "kind": "workspaceRepoAdded", "summary": "Add repository ligus", "digestShort": "0123456789abcdef", "op": "confirm", "via": "local" })
+        );
+    }
+
+    /// The status the web reads: `localMode` and `rulesUpgradeNeeded` next
+    /// to the existing fields.
+    #[test]
+    fn security_status_carries_local_mode() {
+        let dto = SecurityStatusDto {
+            passkeys: Vec::new(),
+            rules: 5,
+            key_version: 1,
+            secret_backend: "file".into(),
+            device_confirmed: true,
+            is_owner: true,
+            rules3_gaps: Vec::new(),
+            is_admin: true,
+            pq_required: false,
+            pq_gaps: Vec::new(),
+            local_mode: true,
+            rules_upgrade_needed: false,
+        };
+        let v = serde_json::to_value(dto).unwrap();
+        assert_eq!(v["localMode"], true);
+        assert_eq!(v["rulesUpgradeNeeded"], false);
+        assert_eq!(v["deviceConfirmed"], true);
     }
 
     /// B-12: the browser is opened on a private redirect page, so the

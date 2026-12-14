@@ -4,6 +4,7 @@
 // relayless workspace with a typed error. This maps that error to a plain
 // message and a way to Settings → Team sync, where the relay is set.
 import { errMsg } from "@/components/Toast";
+import { isSecurityOff } from "./ipc/security";
 import { openSettingsTab } from "./nav";
 
 /** The prefix of workspace_invite's error for a workspace with no relay. */
@@ -16,8 +17,16 @@ export function isNoRelayError(e: unknown): boolean {
   return e != null && errMsg(e).startsWith(NO_RELAY_ERR);
 }
 
+/** What to show when an invite with security off was refused (where no
+ * "Turn on security first" sheet is at hand). */
+export const SECURITY_OFF_INVITE_MESSAGE =
+  "Security is off in this workspace (local only). Inviting someone needs a passkey and a recovery key first: turn security on under Settings → Passkeys & keys.";
+
 /** What to show when an invite (or short code) couldn't be made. */
 export function inviteError(e: unknown): { message: string; action?: { label: string; run: () => void } } {
+  if (isSecurityOff(e)) {
+    return { message: SECURITY_OFF_INVITE_MESSAGE, action: { label: "Turn on security", run: () => openSettingsTab("passkeys") } };
+  }
   if (isNoRelayError(e)) {
     return { message: NO_RELAY_MESSAGE, action: { label: "Open Team sync", run: () => openSettingsTab("team-sync") } };
   }

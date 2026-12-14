@@ -171,6 +171,23 @@ access token, the relay operator issues one (see
 [Self-hosting a relay](../../operate/networking/self-host.md)) and you
 paste it into the **Relay access token** field above.
 
+## Passkeys & keys {#passkeys-keys}
+
+Your passkeys and recovery key for this workspace, and everyone's, with
+**Register another passkey…** and **Create a recovery key** (see
+[Passkeys](../concepts/security.md#passkeys)).
+
+In a workspace with security off, the top row says **Security: off (local
+only)** with **Turn on**, and under it: "Only you, on this computer, use
+this workspace. Changes a passkey would approve ask for a click here
+instead. Turn security on before you invite people or add another
+computer, a phone or a box." **Turn on** opens a sheet with the steps:
+**1. Create a passkey**, **2. Save your recovery key**, and for an older
+workspace **3. Move this workspace to the current rules**. It ends with
+**Security is on.** If no passkey is made, nothing changes: "No passkey
+was created, so nothing changed. Security is still off." See
+[Using Ligus without a passkey](../concepts/local-mode.md).
+
 ## Workspace rules
 
 What every device accepts on this workspace. Below rules 6 the Owner sees

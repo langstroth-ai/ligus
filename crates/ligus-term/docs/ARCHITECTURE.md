@@ -286,6 +286,9 @@ At startup (`RealBackend::open(data_dir)`), mirroring the CLI's
 5. `ChatService::new(store, device_id, device_kp, account_kp, actor)`
 6. `svc.set_agent_vault(Box::new(StoreKeyVault::for_data_dir(data_dir)))`
 7. `svc.set_presence_provider(Some(Arc::new(TermPresence { … })))`
+8. `svc.set_local_consent_provider(Some(Arc::new(LocalConsent(presence))))`:
+   in a workspace with security off, the Confirm sheet with its typed code
+   stands in for the passkey
 
 ### Method mapping
 

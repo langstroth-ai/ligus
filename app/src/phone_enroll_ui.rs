@@ -862,6 +862,7 @@ pub(crate) async fn phone_enroll_offer_start(ligus_app: AppHandle) -> Result<Off
     crate::off_main(ligus_app, move |app| {
         let state = app.state::<AppState>();
         let ws = state.active_workspace_id();
+        crate::local_mode_ui::require_security_on(&state, ws)?;
         let presence = conn_for(&state, ws).is_some();
         let local = ws == state.local_workspace_id;
         let name = workspace_name(&state, ws);

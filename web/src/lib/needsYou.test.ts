@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { needsYouCount, needsYouItems, needsYouLabel, reviewBadge, unpairedTitle } from "@/lib/needsYou";
+import { approvalTitle, needsYouCount, needsYouItems, needsYouLabel, reviewBadge, unpairedTitle } from "@/lib/needsYou";
 
 const titles = new Map([
   ["c1", "Relay backoff"],
@@ -159,5 +159,17 @@ describe("the unsandboxed reminder", () => {
     expect(items[0].title).toBe("Your agents still run without the sandbox on this device");
     expect(needsYouCount(items)).toBe(1);
     expect(needsYouItems({ unsandboxedReminder: false })).toEqual([]);
+  });
+});
+
+describe("needsYou in local mode (security off)", () => {
+  const handoff = { workspaceId: "w", rid: "r1", kind: "presence" as const, label: "ligus on mbp", createdAt: 1 };
+  it("a device's request reads Confirm, not passkey", () => {
+    expect(approvalTitle(handoff, true)).toBe("Confirm, asked by your device: “ligus on mbp”");
+    expect(needsYouItems({ approvals: [handoff], localMode: true })[0].title).toBe("Confirm, asked by your device: “ligus on mbp”");
+  });
+  it("keeps the passkey wording with security on", () => {
+    expect(approvalTitle(handoff)).toBe("Your passkey, asked by your device: “ligus on mbp”");
+    expect(needsYouItems({ approvals: [handoff] })[0].title).toContain("Your passkey");
   });
 });

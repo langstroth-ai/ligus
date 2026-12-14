@@ -2,7 +2,12 @@
 //! (`ligus_runtime::sandbox_off`): the device's own person turns the sandbox
 //! off for their own agents, in turns only they start, after confirming it's
 //! them on this device (Touch ID or the login password on a Mac; a passkey
-//! elsewhere). No workspace role is involved. The workspace Owner's rule for
+//! elsewhere, or, while the workspace has security off and nobody else is
+//! on this device, a click on the confirmation sheet as for every other
+//! change). A click sets the switch only until Ligus quits and never for
+//! shared workspaces, and what it set covers nothing once security is on or
+//! anyone else is in a workspace on this device. No workspace role is
+//! involved. The workspace Owner's rule for
 //! it is set here too (with a passkey).
 //!
 //! The switch is device-local and never synced. Every turn is decided where
@@ -34,13 +39,31 @@ fn guard_wire(g: ligus_runtime::executor::OffGuard) -> String {
     g.wire().to_string()
 }
 
-/// How this device confirms its person.
-fn presence_kind() -> &'static str {
+/// How this device confirms its person: Touch ID on a Mac; elsewhere a
+/// passkey, or a click while security is off (`by_hand`:
+/// `ChatService::sandbox_off_by_hand`).
+fn presence_kind(by_hand: bool) -> &'static str {
     if cfg!(target_os = "macos") {
         "touch-id"
+    } else if by_hand {
+        "click"
     } else {
         "passkey"
     }
+}
+
+/// Whether `sw` still covers turns here: a switch set by a click only while
+/// a click would still confirm it (`by_hand`:
+/// `ChatService::sandbox_off_by_hand`).
+fn clicked_switch_holds(sw: &ligus_runtime::sandbox_off::OffSwitch, by_hand: bool) -> bool {
+    sw.via != ligus_runtime::sandbox_off::VIA_CLICK || by_hand
+}
+
+/// Why a click can't confirm `opts`: kept past the process or set for
+/// shared workspaces, it would outlast what the click vouched for.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn click_refusal(opts: ligus_runtime::sandbox_off::OffOptions) -> Option<&'static str> {
+    (opts.keep || opts.shared_workspaces).then_some(ligus_runtime::sandbox_off::CLICK_REFUSAL)
 }
 
 /// Why the switch isn't available on this device now (Settings shows it in
@@ -68,6 +91,10 @@ pub(crate) fn switch_dto(state: &AppState) -> ligus_proto::SandboxSwitchDto {
     let config = svc.load_in(ws, ligus_core::workspace_config_session_id(ws)).ok().flatten();
     let me = svc.author().id.clone();
     let local = svc.is_local_workspace(ws);
+    let by_hand = svc.sandbox_off_by_hand(ws).unwrap_or(false);
+    // A switch a click set covers nothing once a click no longer confirms
+    // it here (`sandbox_off::decide`): shown as off.
+    let sw = sw.filter(|s| clicked_switch_holds(s, by_hand));
     let can_set_rule = !local && config.as_ref().is_some_and(|c| c.role_of(&me) == ligus_core::WorkspaceRole::Owner);
     let solo = local
         || config.as_ref().is_none_or(|c| {
@@ -86,7 +113,7 @@ pub(crate) fn switch_dto(state: &AppState) -> ligus_proto::SandboxSwitchDto {
         warning: ligus_runtime::sandbox_off::warning(guard, ligus_runtime::sandbox_off::device_word()),
         device_has_shared_workspace: shared,
         limit: limit(required, guard, shared),
-        presence: presence_kind().into(),
+        presence: presence_kind(by_hand).into(),
         workspace_rule: if ligus_core::sandbox::UnsandboxedTurns::allows(rule, ws_solo) { "allowed".into() } else { "forbidden".into() },
         can_set_rule,
         solo,
@@ -166,7 +193,10 @@ pub(crate) async fn set_unsandboxed_turns_rule(app: AppHandle, forbidden: bool) 
 
 /// Confirm it's this device's own person: Touch ID or the login password on
 /// a Mac; elsewhere a passkey of theirs over a challenge bound to this
-/// device and these options, verified here.
+/// device and these options, verified here, or, with security off in the
+/// active workspace and nobody else on this device, a click on the
+/// confirmation sheet naming that challenge (the same click every other
+/// change takes then).
 fn confirm_its_you(app: &AppHandle, state: &AppState, opts: ligus_runtime::sandbox_off::OffOptions) -> Result<&'static str, String> {
     let label = ligus_runtime::machine_hostname().unwrap_or_else(|| "this device".into());
     let summary = ligus_runtime::sandbox_off::presence_summary(&label, opts);
@@ -184,13 +214,32 @@ fn confirm_its_you(app: &AppHandle, state: &AppState, opts: ligus_runtime::sandb
         let nonce = *uuid::Uuid::new_v4().as_bytes();
         let challenge = ligus_runtime::sandbox_off::presence_challenge(device, opts, &nonce);
         let ws = state.active_workspace_id();
-        let req = state
-            .service
-            .lock()
-            .unwrap()
-            .local_presence_request(ws, challenge, "sandboxOff", &summary)
-            .map_err(map_err)?
-            .ok_or("add a passkey first (Settings > Passkeys & keys): turning the sandbox off needs it")?;
+        let (req, by_hand) = {
+            let svc = state.service.lock().unwrap();
+            let req = svc.local_presence_request(ws, challenge, "sandboxOff", &summary).map_err(map_err)?;
+            let by_hand = req.is_none() && svc.sandbox_off_by_hand(ws).map_err(map_err)?;
+            (req, by_hand)
+        };
+        if by_hand {
+            if let Some(why) = click_refusal(opts) {
+                return Err(why.to_string());
+            }
+            let consent = ligus_runtime::chat_service::LocalConsentRequest {
+                workspace_id: ws,
+                kind: "sandboxOff".into(),
+                summary: format!("Turn off the agent sandbox: {summary}"),
+                digest_short: ligus_core::keys::hex(&challenge[..8]),
+            };
+            use ligus_runtime::chat_service::LocalConsentProvider;
+            crate::passkey_ui::DesktopLocalConsent(app.clone()).confirm(&consent)?;
+            // The sheet may have waited minutes: a click confirms it only if
+            // security is still off and nobody else joined meanwhile.
+            if !state.service.lock().unwrap().sandbox_off_by_hand(ws).map_err(map_err)? {
+                return Err("security was turned on, or someone else joined, while you confirmed: confirm again with your passkey".into());
+            }
+            return Ok(ligus_runtime::sandbox_off::VIA_CLICK);
+        }
+        let req = req.ok_or("add a passkey first (Settings > Passkeys & keys): turning the sandbox off needs it")?;
         let assertion = crate::passkey_ui::presence_get(app, &req)?;
         state.service.lock().unwrap().verify_local_presence(&challenge, &assertion).map(|p| p.via).map_err(map_err)
     }
@@ -213,9 +262,28 @@ mod tests {
         assert!(!super::limit(false, OffGuard::Unguarded, true).is_empty());
     }
 
+    /// A click confirms only "until I quit Ligus", in workspaces where only
+    /// you are; a switch it set shows as off once a click no longer would.
+    #[test]
+    fn a_click_confirms_only_a_switch_that_ends_with_the_process() {
+        use ligus_runtime::sandbox_off::{OffOptions, OffSwitch, CLICK_REFUSAL, VIA_CLICK};
+        assert_eq!(super::click_refusal(OffOptions::default()), None);
+        for opts in [OffOptions { keep: true, shared_workspaces: false }, OffOptions { keep: false, shared_workspaces: true }] {
+            assert_eq!(super::click_refusal(opts), Some(CLICK_REFUSAL));
+        }
+        let mut sw = OffSwitch { v: 1, device_id: uuid::Uuid::nil(), keep: false, shared_workspaces: false, set_at_ms: 1, via: VIA_CLICK.into(), reminded_at_ms: 1, person: None };
+        assert!(super::clicked_switch_holds(&sw, true));
+        assert!(!super::clicked_switch_holds(&sw, false));
+        sw.via = "passkey".into();
+        assert!(super::clicked_switch_holds(&sw, false));
+    }
+
     #[test]
     fn the_settings_presence_matches_the_platform() {
-        let p = super::presence_kind();
+        let p = super::presence_kind(false);
         assert_eq!(p == "touch-id", cfg!(target_os = "macos"));
+        // Security off, nobody else here: a click where no Touch ID asks.
+        let p = super::presence_kind(true);
+        assert_eq!(p, if cfg!(target_os = "macos") { "touch-id" } else { "click" });
     }
 }

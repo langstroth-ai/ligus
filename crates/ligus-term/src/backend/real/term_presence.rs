@@ -21,6 +21,13 @@
 //! keeps today's sheet. A hand-off left waiting when lt quits stays in
 //! `presence-pending.json` and is offered on the next start
 //! ([`TermPresence::wait_resumed`]).
+//!
+//! In a workspace with security off (local mode: one person, this computer,
+//! no passkey yet), a change a passkey would approve is confirmed instead
+//! ([`LocalConsent`], [`TermPresence::confirm_local`]): the sheet shows what
+//! changes and a 4-character code, and only typing that code confirms it.
+//! It refuses without asking when stdin isn't a terminal or the process
+//! runs inside an agent's turn (`LIGUS_AGENT_TURN`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -33,13 +40,13 @@ use ligus_core::{SessionEvent, SessionEventEnvelope};
 use ligus_runtime::approval_mailbox::{
     self as am, MailboxClient, MailboxError, PresenceAsk, PresenceOutcome, PresenceRequester, RequesterError, Signer,
 };
-use ligus_runtime::chat_service::{PresenceProvider, PresenceRequest};
+use ligus_runtime::chat_service::{LOCAL_CONSENT_REQUIRED, LocalConsentProvider, LocalConsentRequest, PresenceProvider, PresenceRequest};
 use tokio::sync::{broadcast, mpsc};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::backend::Event;
-use crate::backend::model::{HandoffUpdate, PresenceAnswer, PresenceId, PresenceOp, PresencePrompt};
+use crate::backend::model::{HandoffUpdate, PresenceAnswer, PresenceId, PresenceOp, PresencePrompt, local_code};
 use crate::backend::presence::{self, HandOff, HandOffError, Opener};
 
 /// How long lt waits for the person's desktop or phone by default (the
@@ -150,6 +157,19 @@ pub struct TermPresence {
     /// The hand-offs this process is waiting on (by request id): not
     /// offered again as left waiting.
     live: Mutex<HashSet<String>>,
+    /// Whether a person can confirm a local-mode change here at all (a
+    /// terminal on stdin, not an agent's turn); tests stand in.
+    local_check: Arc<dyn Fn() -> Result<(), String> + Send + Sync>,
+}
+
+/// Whether a person at this process's terminal can confirm a local-mode
+/// change: stdin is a terminal and `LIGUS_AGENT_TURN` is unset.
+pub fn local_confirm_possible() -> Result<(), String> {
+    use std::io::IsTerminal;
+    if std::env::var_os(ligus_runtime::executor::AGENT_TURN_ENV).is_some() || !std::io::stdin().is_terminal() {
+        return Err(LOCAL_CONSENT_REQUIRED.into());
+    }
+    Ok(())
 }
 
 /// While held, writes on this thread that need a passkey go to the
@@ -189,7 +209,49 @@ impl TermPresence {
             handoff: Mutex::new(None),
             handoff_wait: HANDOFF_WAIT,
             live: Mutex::new(HashSet::new()),
+            local_check: Arc::new(local_confirm_possible),
         }
+    }
+
+    /// Tests: whether a person can confirm a local-mode change here.
+    #[cfg(test)]
+    pub fn local_check(mut self, check: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
+        self.local_check = Arc::new(check);
+        self
+    }
+
+    /// Security off (local mode): show `req` with its code and wait until
+    /// the person types the code (Ok) or cancels. Refuses at once, without
+    /// asking, when no person can answer here. Blocking.
+    pub fn confirm_local(&self, req: &LocalConsentRequest) -> Result<(), String> {
+        (self.local_check)()?;
+        let code = local_code(&req.digest_short);
+        let (id, mut rx) = self.open_prompt();
+        self.emit(Event::PresencePrompt(PresencePrompt {
+            id,
+            kind: req.kind.clone(),
+            summary: req.summary.clone(),
+            digest_short: req.digest_short.clone(),
+            op: PresenceOp::Confirm,
+            handoff: None,
+            resumed: false,
+        }));
+        let outcome = self.rt.block_on(async {
+            loop {
+                match rx.recv().await {
+                    None | Some(PresenceAnswer::Cancel) => return Err("cancelled: nothing was written".to_string()),
+                    Some(PresenceAnswer::LocalCode(typed)) if typed.trim().to_uppercase() == code => return Ok(()),
+                    Some(PresenceAnswer::LocalCode(_)) => {
+                        self.emit(Event::PresenceProblem { id, error: "That isn't the code shown".into() })
+                    }
+                    // A passkey's ways don't apply: only the typed code does.
+                    Some(_) => self.emit(Event::PresenceProblem { id, error: "Type the code shown to confirm".into() }),
+                }
+            }
+        });
+        self.close_prompt(id);
+        self.emit(Event::PresenceDone { id, ok: outcome.is_ok(), error: outcome.as_ref().err().cloned() });
+        outcome
     }
 
     /// How long a passkey hand-off waits for the other device.
@@ -459,6 +521,9 @@ impl TermPresence {
             };
             match answer {
                 None | Some(PresenceAnswer::Cancel) => return Err("cancelled".into()),
+                Some(PresenceAnswer::LocalCode(_)) => {
+                    self.emit(Event::PresenceProblem { id, error: "this one needs your passkey, not a code".into() })
+                }
                 Some(PresenceAnswer::Handoff) => match elsewhere {
                     Some(e) => match post(e.ctx, e.draft, &req.summary).await {
                         Ok(h) => {
@@ -633,6 +698,15 @@ fn assertion(req: &PresenceRequest, ask: &Ask<'_>, h: HandOff) -> Result<Presenc
     })
 }
 
+/// The local-mode confirmation `ChatService` holds (security off).
+pub struct LocalConsent(pub Arc<TermPresence>);
+
+impl LocalConsentProvider for LocalConsent {
+    fn confirm(&self, req: &LocalConsentRequest) -> Result<(), String> {
+        self.0.confirm_local(req)
+    }
+}
+
 /// The handle `ChatService` holds.
 pub struct Provider(pub Arc<TermPresence>);
 
@@ -784,5 +858,88 @@ mod tests {
             }
         }
         assert_eq!(asked.await.unwrap().unwrap_err(), "cancelled");
+    }
+
+    fn local_request() -> LocalConsentRequest {
+        LocalConsentRequest {
+            workspace_id: uuid::Uuid::nil(),
+            kind: "workspaceRepoAdded".into(),
+            summary: "Add repository web".into(),
+            digest_short: "a1b2c3d4e5f60718".into(),
+        }
+    }
+
+    fn local_presence(tx: broadcast::Sender<Event>, dir: &std::path::Path, check: Result<(), String>) -> Arc<TermPresence> {
+        Arc::new(
+            TermPresence::new(tx, tokio::runtime::Handle::current(), dir.join("presence"), Arc::new(NoBrowser), Duration::from_secs(5))
+                .local_check(move || check.clone()),
+        )
+    }
+
+    /// Security off (local mode): only the typed code confirms. A passkey's
+    /// ways (the browser) and a wrong code keep the sheet open; the right
+    /// code, in any case, confirms.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_local_change_is_confirmed_only_by_its_code() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = broadcast::channel(64);
+        let p = local_presence(tx, tmp.path(), Ok(()));
+        let p2 = p.clone();
+        let asked = tokio::task::spawn_blocking(move || LocalConsent(p2).confirm(&local_request()));
+        let mut problems = 0;
+        while let Ok(e) = rx.recv().await {
+            match e {
+                Event::PresencePrompt(pr) => {
+                    assert_eq!(pr.op, PresenceOp::Confirm);
+                    assert_eq!(pr.summary, "Add repository web");
+                    p.answer(pr.id, PresenceAnswer::Browser).unwrap();
+                    p.answer(pr.id, PresenceAnswer::LocalCode("ZZZZ".into())).unwrap();
+                }
+                Event::PresenceProblem { id, .. } => {
+                    problems += 1;
+                    if problems == 2 {
+                        p.answer(id, PresenceAnswer::LocalCode(" a1b2 ".into())).unwrap();
+                    }
+                }
+                Event::PresenceDone { ok, .. } => {
+                    assert!(ok);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(asked.await.unwrap(), Ok(()));
+        assert_eq!(problems, 2, "the browser and the wrong code");
+
+        // Esc cancels: nothing is confirmed.
+        let p3 = p.clone();
+        let asked = tokio::task::spawn_blocking(move || p3.confirm_local(&local_request()));
+        while let Ok(e) = rx.recv().await {
+            if let Event::PresencePrompt(pr) = e {
+                p.answer(pr.id, PresenceAnswer::Cancel).unwrap();
+                break;
+            }
+        }
+        assert!(asked.await.unwrap().unwrap_err().contains("cancelled"));
+    }
+
+    /// With no person at this terminal (stdin isn't one) or inside an
+    /// agent's turn, it refuses at once and never shows a sheet.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn no_person_here_refuses_without_asking() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = broadcast::channel(64);
+        let p = local_presence(tx, tmp.path(), Err(LOCAL_CONSENT_REQUIRED.into()));
+        let p2 = p.clone();
+        let r = tokio::task::spawn_blocking(move || p2.confirm_local(&local_request())).await.unwrap();
+        assert_eq!(r, Err(LOCAL_CONSENT_REQUIRED.to_string()));
+        assert!(rx.try_recv().is_err(), "a sheet was shown");
+        // The real check: an agent's turn never confirms.
+        // SAFETY (edition 2024): set and removed in this test only; no
+        // other test reads LIGUS_AGENT_TURN.
+        unsafe { std::env::set_var(ligus_runtime::executor::AGENT_TURN_ENV, "1") };
+        let real = local_confirm_possible();
+        unsafe { std::env::remove_var(ligus_runtime::executor::AGENT_TURN_ENV) };
+        assert_eq!(real, Err(LOCAL_CONSENT_REQUIRED.to_string()));
     }
 }

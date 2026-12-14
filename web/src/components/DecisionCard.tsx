@@ -7,6 +7,7 @@ import { answerAsk, revokeAccessGrant, type AccessItemDto, type AskChoice, type 
 import { toast, errMsg } from "@/components/Toast";
 import { docsUrl } from "@/lib/docs";
 import { openSettingsTab } from "@/lib/nav";
+import { useLocalMode } from "@/lib/securityGate";
 import { cancelAskReply, startAskReply, useAskReply } from "@/lib/askReply";
 
 /// A decision card (docs/design/agent-questions.md 7.1): one per open
@@ -196,6 +197,8 @@ function GrantLine({ item }: { item: AccessItemDto }) {
 /// takes a 2-second hold, or the passkey when the card needs it.
 function AccessCard({ sessionId, ask }: { sessionId: string; ask: AskDto }) {
   const qc = useQueryClient();
+  // Security off: allowing asks for a click to confirm, not a passkey.
+  const local = useLocalMode();
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["asks", sessionId] });
     void qc.invalidateQueries({ queryKey: ["chatAttention"] });
@@ -234,7 +237,7 @@ function AccessCard({ sessionId, ask }: { sessionId: string; ask: AskDto }) {
   const passkey = Boolean(effect?.presenceRequired);
   const allow = (index: number, label: string) =>
     passkey ? (
-      <Button key={index} variant="success" disabled={send.isPending} onClick={() => choose({ optionIndex: index })} aria-label={`${label} (asks for your passkey)`}>
+      <Button key={index} variant="success" disabled={send.isPending} onClick={() => choose({ optionIndex: index })} aria-label={`${label} (${local ? "asks you to confirm" : "asks for your passkey"})`}>
         {label}
       </Button>
     ) : (
@@ -295,7 +298,7 @@ function AccessCard({ sessionId, ask }: { sessionId: string; ask: AskDto }) {
       )}
       <div data-part="scope" className="mt-1.5 text-xs text-ink-soft">
         {access.chatScope}
-        {passkey && <span>. Allowing asks for your passkey.</span>}
+        {passkey && <span>{local ? ". Allowing asks you to confirm." : ". Allowing asks for your passkey."}</span>}
         {access.workspaceLink && (
           <button type="button" className="ml-2 underline" onClick={() => openSettingsTab("guards")}>
             Allow for the whole workspace…
@@ -318,6 +321,7 @@ export function DecisionCard({ sessionId, ask, origin }: { sessionId: string; as
 
 function QuestionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskDto; origin?: string }) {
   const qc = useQueryClient();
+  const local = useLocalMode();
   // Reply is written in the chat's main composer, never in the card.
   const replying = useAskReply(sessionId)?.askId === ask.askId;
   const [picked, setPicked] = useState<number | null>(null);
@@ -430,7 +434,7 @@ function QuestionCard({ sessionId, ask, origin }: { sessionId: string; ask: AskD
           )}
           <Detail text={grant.detail || grant.tool} />
           {grant.title && <div className="mt-1">{connect ? `${ask.agentName} says: “${grant.title}”` : `${ask.agentName} describes it as: ${grant.title}`}</div>}
-          {grant.presenceRequired && <div className="mt-1">Allowing asks for your passkey.</div>}
+          {grant.presenceRequired && <div className="mt-1">{local ? "Allowing asks you to confirm." : "Allowing asks for your passkey."}</div>}
         </div>
       )}
       {ask.eligible ? (

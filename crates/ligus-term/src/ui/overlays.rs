@@ -844,7 +844,46 @@ fn messages(f: &mut Frame, area: Rect, s: &State, scroll: usize, t: &Theme) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
+/// The local-mode confirmation (security off): what changes, and the code
+/// to type.
+fn local_confirm_lines(p: &PresenceSheet, buf: &crate::app::input::TextBuf, t: &Theme) -> Vec<Line<'static>> {
+    let code = crate::backend::model::local_code(&p.prompt.digest_short);
+    let mut text = buf.text.clone();
+    text.insert(buf.cursor.min(text.len()), '▏');
+    vec![
+        Line::styled(p.prompt.summary.clone(), t.accent()),
+        Line::raw(""),
+        Line::styled("Security is off in this workspace, so typing this code confirms it instead of a passkey.", t.text()),
+        Line::raw(""),
+        Line::from(vec![Span::styled("Code    ", t.dim()), Span::styled(code, t.text().add_modifier(Modifier::BOLD))]),
+        Line::styled(format!("› {text}"), t.accent()),
+        Line::raw(""),
+        Line::from(vec![
+            Span::styled("enter", t.accent()),
+            Span::styled(" confirm   ", t.text()),
+            Span::styled("esc", t.accent()),
+            Span::styled(" cancel", t.text()),
+        ]),
+    ]
+}
+
 fn presence(f: &mut Frame, area: Rect, p: &PresenceSheet, queued: usize, spin: &str, t: &Theme) {
+    if let PresenceStage::TypingCode(buf) = &p.stage {
+        let mut lines = local_confirm_lines(p, buf, t);
+        if let Some(e) = &p.error {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(format!("✗ {e}"), t.fg(t.bad).add_modifier(Modifier::BOLD)));
+        }
+        if queued > 1 {
+            lines.push(Line::styled(format!("{} more waiting", queued - 1), t.dim()));
+        }
+        let sheet_w = 70.min(area.width);
+        let sheet_h = lines.iter().map(|l| super::wrap(&l.to_string(), sheet_w.saturating_sub(2) as usize).len() as u16).sum::<u16>() + 2;
+        let r = center(area, sheet_w, sheet_h);
+        f.render_widget(Clear, r);
+        f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }).block(pane("Confirm", true, t)), r);
+        return;
+    }
     let create = p.prompt.op == PresenceOp::Create;
     let elsewhere = matches!(p.stage, PresenceStage::Handoff | PresenceStage::HandoffStopped(_));
     let title = if create {
@@ -944,6 +983,8 @@ fn presence(f: &mut Frame, area: Rect, p: &PresenceSheet, queued: usize, spin: &
             keys.extend([Span::styled("esc", t.accent()), Span::styled(" cancel", t.text())]);
             lines.push(Line::from(keys));
         }
+        // Drawn by `local_confirm_lines` (the function returns before here).
+        PresenceStage::TypingCode(_) => {}
         PresenceStage::EnteringPath(buf) => {
             lines.push(Line::styled("Path to a file holding your 24 recovery words (chmod 600):", t.text()));
             let mut text = buf.text.clone();

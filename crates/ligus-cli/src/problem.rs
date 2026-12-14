@@ -76,6 +76,8 @@ fn default_fix(code: &str) -> Option<&'static str> {
         "relay_busy" => "wait and retry; the relay asked this device to slow down",
         "relay_token_rejected" => "sign in again (ligus auth login) or set a valid LIGUS_RELAY_ACCESS_TOKEN (ligus help env)",
         "refused" => "ask an Admin of the workspace; retrying won't help",
+        "security_off" => crate::local_consent::SECURITY_OFF_FIX,
+        "local_consent_required" => crate::local_consent::CONSENT_FIX,
         _ => return None,
     })
 }
@@ -130,6 +132,17 @@ pub fn classify(e: &anyhow::Error) -> (i32, &'static str) {
     if crate::help::is_usage(e) {
         return (EXIT_USAGE, "usage");
     }
+    // Local mode (security off): a person decides, wherever the words were
+    // wrapped (a refusal from the runtime, or a step's message).
+    for c in e.chain() {
+        let m = c.to_string();
+        if m.contains(ligus_runtime::chat_service::SECURITY_OFF) {
+            return (EXIT_HUMAN, "security_off");
+        }
+        if m.contains(ligus_runtime::chat_service::LOCAL_CONSENT_REQUIRED) {
+            return (EXIT_HUMAN, "local_consent_required");
+        }
+    }
     for c in e.chain() {
         if let Some(ce) = c.downcast_ref::<ChatError>() {
             match ce {
@@ -177,6 +190,27 @@ mod tests {
         assert_eq!(classify(&e).0, EXIT_REFUSED);
         let e: anyhow::Error = RelayError::Status(500).into();
         assert_eq!(classify(&e).0, EXIT_ERROR);
+    }
+
+    #[test]
+    fn local_mode_refusals_ask_a_person() {
+        use ligus_runtime::chat_service::{LOCAL_CONSENT_REQUIRED, SECURITY_OFF};
+        let e: anyhow::Error = ChatError::Unauthorized(SECURITY_OFF.into()).into();
+        assert_eq!(classify(&e), (EXIT_HUMAN, "security_off"));
+        let r = render(&e.context("couldn't make the invite"), "invite", "");
+        assert_eq!(r.exit, EXIT_HUMAN);
+        assert_eq!(r.json["error"]["fix"], crate::local_consent::SECURITY_OFF_FIX);
+        let e: anyhow::Error = ChatError::Unauthorized(LOCAL_CONSENT_REQUIRED.into()).into();
+        assert_eq!(classify(&e), (EXIT_HUMAN, "local_consent_required"));
+        // Wrapped as plain text by a flow step.
+        let e = anyhow::anyhow!("step failed: {LOCAL_CONSENT_REQUIRED}");
+        let r = render(&e, "repos", "");
+        assert_eq!(r.exit, EXIT_HUMAN);
+        assert_eq!(r.json["error"]["code"], "local_consent_required");
+        assert_eq!(r.json["error"]["fix"], "run it in your own terminal, or confirm it in the Ligus app");
+        // Other refusals stay 6.
+        let e: anyhow::Error = ChatError::Unauthorized("Viewers can't post".into()).into();
+        assert_eq!(classify(&e).0, EXIT_REFUSED);
     }
 
     #[tokio::test]

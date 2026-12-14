@@ -1229,6 +1229,10 @@ impl EnvelopeEnforcer {
         if gateway.is_some() {
             env.retain(|(k, _)| !crate::model_gateway::CLI_ENV_KEYS.iter().any(|g| k.as_os_str() == *g));
         }
+        // Whatever an agent runs knows it runs for an agent: a `ligus` it
+        // starts never confirms a local-mode change for the person.
+        env.retain(|(k, _)| k.as_os_str() != AGENT_TURN_ENV);
+        env.push((AGENT_TURN_ENV.into(), "1".into()));
         if let (Purpose::Agent(k), Some(home)) = (i.purpose, i.cli_home) {
             for (key, val) in cli_home::env(k, home) {
                 env.retain(|(x, _)| *x != key);
@@ -1403,6 +1407,12 @@ pub fn new_session(c: &mut std::process::Command) {
     #[cfg(not(unix))]
     let _ = c;
 }
+
+/// Set to `1` in the environment of every process Ligus starts for an agent
+/// (CLI agent turns, commands, pre-flight tests, stdio MCP servers): a
+/// `ligus` CLI started by an agent then never confirms a local-mode change
+/// for the person (`chat_service::LocalConsentProvider`).
+pub const AGENT_TURN_ENV: &str = "LIGUS_AGENT_TURN";
 
 /// The plan's env plus the proxy variables.
 pub fn plan_env(plan: &EnforcementPlan, proxy: Option<&EgressProxy>) -> Vec<(OsString, OsString)> {

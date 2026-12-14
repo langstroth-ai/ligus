@@ -276,6 +276,9 @@ pub fn install_for_command(
     words: Option<&str>,
     handoff: Option<Duration>,
 ) -> Result<Option<CmdPresence>> {
+    // Security off (local mode): a confirmation typed here stands in for
+    // the passkey, whatever else runs.
+    crate::local_consent::install(svc);
     if let Some(path) = words {
         let key = crate::secret_arg::recovery_key_from_file(std::path::Path::new(path))?;
         svc.set_presence_provider(Some(Arc::new(crate::admit::RecoveryPresence(key))));

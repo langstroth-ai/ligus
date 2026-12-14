@@ -9,7 +9,7 @@ fn switch(shared: bool) -> OffSwitch {
 }
 
 fn facts() -> TurnFacts {
-    TurnFacts { agent_is_mine: true, people_all_me: true, solo: true, rule_allows: true, tightened: None, device_has_shared_workspace: false, sandbox_required: false }
+    TurnFacts { agent_is_mine: true, people_all_me: true, solo: true, rule_allows: true, tightened: None, device_has_shared_workspace: false, sandbox_required: false, by_hand: false }
 }
 
 /// Every combination of the facts, the shared tick and the host's guard:
@@ -33,6 +33,7 @@ fn the_switch_covers_only_this_persons_own_turns() {
                     tightened: t,
                     device_has_shared_workspace: b(4) || !b(2),
                     sandbox_required: false,
+                    by_hand: false,
                 };
                 let sw = switch(b(5));
                 let on = b(6);
@@ -105,6 +106,45 @@ fn the_warning_names_what_this_host_protects() {
 }
 
 // ---------------------------------------------------------------------------
+/// A switch set by a click covers a turn only while a click would still
+/// confirm it: once security is on, or anyone else is in a workspace on
+/// this device, its turns are sandboxed again, whatever the file says.
+#[test]
+fn a_switch_set_by_a_click_ends_when_a_click_no_longer_confirms_it() {
+    let mut sw = switch(false);
+    sw.via = VIA_CLICK.into();
+    for guard in [OffGuard::DataDirGuard, OffGuard::Unguarded] {
+        let here = TurnFacts { by_hand: true, ..facts() };
+        assert_eq!(decide(Some(&sw), &here, guard), Decision::Unsandboxed(guard));
+        // Security turned on here, or a teammate joined a workspace on this
+        // device.
+        let ended = TurnFacts { by_hand: false, ..facts() };
+        assert_eq!(decide(Some(&sw), &ended, guard), Decision::Sandboxed);
+        // Even a kept switch for shared workspaces (written by hand or by an
+        // earlier build).
+        let mut lasting = sw.clone();
+        lasting.keep = true;
+        lasting.shared_workspaces = true;
+        assert_eq!(decide(Some(&lasting), &TurnFacts { solo: false, ..ended }, guard), Decision::Sandboxed);
+    }
+    // A passkey-confirmed switch doesn't depend on it.
+    assert_eq!(decide(Some(&switch(false)), &facts(), OffGuard::DataDirGuard), Decision::Unsandboxed(OffGuard::DataDirGuard));
+}
+
+/// A click never keeps the switch past the process or sets it for shared
+/// workspaces: those last beyond what the click vouched for.
+#[test]
+fn a_click_never_keeps_the_switch_or_covers_shared_workspaces() {
+    let (d, s) = store();
+    let dev = Uuid::from_u128(7);
+    for opts in [OffOptions { keep: true, shared_workspaces: false }, OffOptions { keep: false, shared_workspaces: true }, OffOptions { keep: true, shared_workspaces: true }] {
+        let err = turn_off_in(d.path(), &s, dev, opts, VIA_CLICK, None, 5_000).unwrap_err();
+        assert_eq!(err, CLICK_REFUSAL, "{opts:?}");
+    }
+    assert!(!d.path().join(FILE).exists(), "nothing written");
+    turn_off_in(d.path(), &s, dev, OffOptions::default(), VIA_CLICK, None, 5_000).unwrap();
+}
+
 // The setting
 // ---------------------------------------------------------------------------
 

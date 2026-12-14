@@ -140,6 +140,8 @@ mod ligus_auth_membership_tests;
 #[cfg(test)]
 mod keyring_tests;
 #[cfg(test)]
+mod local_mode_tests;
+#[cfg(test)]
 mod presence_tests;
 #[cfg(test)]
 mod relay_refusal_tests;

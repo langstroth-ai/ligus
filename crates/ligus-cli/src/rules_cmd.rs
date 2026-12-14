@@ -25,6 +25,7 @@ fn report_json(r: &ligus_runtime::chat_service::Rules4Report) -> serde_json::Val
     serde_json::json!({
         "rules": r.rules,
         "latest": r.latest,
+        "rulesLocal": r.rules_local,
         "isOwner": r.is_owner,
         "changes": ligus_runtime::chat_service::rules_changes(r.rules),
         "readiness": if r.rules >= r.latest { Vec::new() } else { r.lines() },
@@ -41,6 +42,9 @@ fn print_readiness(r: &ligus_runtime::chat_service::Rules4Report) {
     println!("Switching to rules {}:", r.latest);
     for c in ligus_runtime::chat_service::rules_changes(r.rules) {
         println!("  - {c}");
+    }
+    if r.rules_local && r.rules >= r.latest {
+        println!("  - Your passkey confirms rules {} (set while security was off), so others can join.", r.rules);
     }
     let lines = r.lines();
     if lines.is_empty() {
@@ -71,7 +75,7 @@ pub fn cmd(cfg: &Config, rest: &[String]) -> Result<()> {
                 return Ok(());
             }
             println!("rules {}", report.rules);
-            if report.rules < report.latest {
+            if report.needs_upgrade() {
                 print_readiness(&report);
                 let next = if report.is_owner { "ligus workspace rules upgrade --dry-run" } else { "the workspace's Owner runs ligus workspace rules upgrade" };
                 println!("next: {next}");
@@ -86,7 +90,7 @@ pub fn cmd(cfg: &Config, rest: &[String]) -> Result<()> {
 fn upgrade(cfg: &Config, svc: &mut ligus_runtime::ChatService, ws: uuid::Uuid, report: &ligus_runtime::chat_service::Rules4Report, rest: &[String], json: bool) -> Result<()> {
     let has = |f: &str| rest.iter().any(|a| a == f);
     let val = |f: &str| rest.iter().position(|a| a == f).and_then(|i| rest.get(i + 1)).cloned();
-    if report.rules >= report.latest {
+    if !report.needs_upgrade() {
         if json {
             println!("{}", serde_json::json!({ "rules": report.rules, "changed": false }));
         } else {

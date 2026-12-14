@@ -151,6 +151,10 @@ pub fn gather(svc: &ChatService, ws: Uuid, viewer: &Viewer, live: &Live<'_>) -> 
         f.passkeys = keys.iter().filter(|(_, recovery)| !recovery).count() as u32;
         f.recovery_key = keys.iter().any(|(_, recovery)| *recovery);
     }
+    f.local_mode = roster.as_ref().is_some_and(|r| {
+        matches!(r.local, ligus_core::authz::local_mode::LocalMode::Solo { device } if device == viewer.device) && r.founder == viewer.actor_id
+    });
+    f.rules_local = roster.as_ref().is_some_and(|r| r.rules_local);
     if f.name.is_empty() {
         f.name = member.map(|m| shown(&m.actor.display_name)).filter(|n| !n.trim().is_empty()).unwrap_or_default();
     }

@@ -1022,11 +1022,11 @@ export function App() {
   if (needsOnboarding) {
     return (
       <>
-        {/* The first run's Security row runs a passkey ceremony: its sheet
-            (what's confirmed, Cancel, the browser instead) must be up here
-            too. Without it, a closed Windows Hello dialog left the ceremony
-            waiting for a choice nobody could make, and every button stayed
-            disabled until it timed out. */}
+        {/* The first run needs the confirmation sheet: its Security row runs
+            a passkey ceremony (what's confirmed, Cancel, the browser instead;
+            without it, a closed Windows Hello dialog left every button
+            disabled until it timed out), and adding the first agent asks for
+            a confirmation (a click while security is off). */}
         <PresenceSheet />
         <Onboarding
           onComplete={async () => {

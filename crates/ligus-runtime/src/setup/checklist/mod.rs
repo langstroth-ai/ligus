@@ -93,6 +93,14 @@ pub struct Facts {
     /// nothing was published.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub home: Vec<String>,
+    /// Security is off here (local mode, `ligus_core::authz::local_mode`):
+    /// only you, on this device, with no passkey yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub local_mode: bool,
+    /// The rules in force were raised while security was off, and no
+    /// passkey has named them since (`rules_local`): the upgrade does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rules_local: bool,
 }
 
 /// This device's agent sandbox, when a stronger tier is one fix away.
@@ -418,8 +426,17 @@ pub fn checklist(facts: &Facts) -> Checklist {
         Row { id: RowId::You, title: "You".into(), state: RowState::Done, detail, action: None, fix: None }
     });
 
-    // Passkey and recovery key.
+    // Passkey and recovery key. Security off (local mode) is a choice, not
+    // a gap: done, with a way to turn it on.
     rows.push(match (facts.passkeys, facts.recovery_key) {
+        _ if facts.local_mode => Row {
+            id: RowId::Passkey,
+            title: "Security".into(),
+            state: RowState::Done,
+            detail: "Off (local only)".into(),
+            action: action("passkey", "Turn on"),
+            fix: None,
+        },
         (0, false) => {
             Row { id: RowId::Passkey, title: "Passkey".into(), state: RowState::NotSetUp, detail: not_set_up.clone(), action: action("passkey", "Add a passkey"), fix: None }
         }
@@ -581,8 +598,19 @@ pub fn checklist(facts: &Facts) -> Checklist {
 
     // The workspace and its rules.
     let ws = if facts.workspace.trim().is_empty() { "This workspace".to_string() } else { facts.workspace.trim().to_string() };
-    let upgrade = facts.role == "Owner" && facts.rules_supported > facts.rules && facts.rules > 0;
-    rows.push(if upgrade {
+    let upgrade = facts.role == "Owner" && (facts.rules_supported > facts.rules || facts.rules_local) && facts.rules > 0;
+    rows.push(if upgrade && facts.local_mode {
+        // Security off: moving the rules takes a passkey, and turning
+        // security on does that move as its last step.
+        Row {
+            id: RowId::Workspace,
+            title: "Workspace".into(),
+            state: RowState::Done,
+            detail: format!("{ws} · rules {} · Turn on security to move to the current rules", facts.rules),
+            action: action("passkey", "Turn on"),
+            fix: None,
+        }
+    } else if upgrade {
         Row {
             id: RowId::Workspace,
             title: "Workspace".into(),

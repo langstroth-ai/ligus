@@ -22,6 +22,7 @@ import { Button, LinkButton, fieldStyle } from "@/components/ui";
 import { toast, errMsg } from "@/components/Toast";
 import { ApprovalAddress } from "@/components/ApprovalAddress";
 import { shownWorkspace } from "@/lib/shownWorkspace";
+import { SecurityGated, useSecurityOffFallback } from "@/components/SecurityGate";
 
 /// How often the panel asks the app for the phone's request.
 export const POLL_MS = 2_000;
@@ -92,7 +93,18 @@ function PrecheckItem({ reason }: { reason: PhoneEnrollPrecheckReasonDto }) {
 /// The QR is drawn by the app (the page never holds the code as text), only
 /// after Show code, hidden when the window loses focus, and the window is
 /// kept out of screenshots and most screen sharing while it shows.
-export function AddPhonePanel({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
+export function AddPhonePanel(props: { onDone: () => void; onCancel: () => void }) {
+  // A phone is another device: while security is off, turn it on first
+  // (nothing is checked or offered before that).
+  return (
+    <SecurityGated action="phone" onCancel={props.onCancel}>
+      <AddPhoneBody {...props} />
+    </SecurityGated>
+  );
+}
+
+function AddPhoneBody({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
+  const securityOff = useSecurityOffFallback();
   const [phase, setPhase] = useState<Phase>("checking");
   const [precheck, setPrecheck] = useState<PhoneEnrollPrecheckDto | null>(null);
   const [offer, setOffer] = useState<{ rid: string; expiresAt: number; account: EnrollAccountDto } | null>(null);
@@ -171,7 +183,7 @@ export function AddPhonePanel({ onDone, onCancel }: { onDone: () => void; onCanc
           return;
         }
       }
-      toast.error(`Couldn't show a code: ${errMsg(e)}`);
+      if (!securityOff(e)) toast.error(`Couldn't show a code: ${errMsg(e)}`);
     }
   }
 
@@ -277,6 +289,7 @@ export function AddPhonePanel({ onDone, onCancel }: { onDone: () => void; onCanc
       if (r.replaceError) toast.error(`The old key wasn't removed: ${r.replaceError} Remove it from My devices.`);
       onDone();
     } catch (e) {
+      if (securityOff(e)) return;
       toast.error(`Couldn't add the phone: ${errMsg(e)}`);
       setPhase("request");
     }
@@ -538,6 +551,7 @@ export function spellFingerprint(fp: string): string {
 /// This phone), compare the fingerprint with the phone's screen, then
 /// confirm with your passkey.
 export function PastePhoneCode({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void }) {
+  const securityOff = useSecurityOffFallback();
   const [code, setCode] = useState("");
   const [preview, setPreview] = useState<PhoneCodeDto | null>(null);
   const [matches, setMatches] = useState(false);
@@ -572,7 +586,7 @@ export function PastePhoneCode({ onDone, onCancel }: { onDone: () => void; onCan
       );
       onDone();
     } catch (e) {
-      toast.error(`Couldn't add the phone: ${errMsg(e)}`);
+      if (!securityOff(e)) toast.error(`Couldn't add the phone: ${errMsg(e)}`);
     } finally {
       setBusy(false);
     }

@@ -251,10 +251,17 @@ export function AddWorkspaceModal({ open, onClose }: { open: boolean; onClose: (
       ) : securing && confirmLeave ? (
         <div className="space-y-3" data-testid="secure-finish-later">
           <p className="text-sm font-semibold">Finish later?</p>
-          <p className="text-xs text-ink-soft">
-            Until “{securing.name}” has your passkey and recovery key, inviting people and other changes that need
-            your passkey stay locked. Finish it any time in Settings → Passkeys & keys.
-          </p>
+          {hasPasskey ? (
+            <p className="text-xs text-ink-soft">
+              Until “{securing.name}” has your passkey and recovery key, inviting people and other changes that need
+              your passkey stay locked. Finish it any time in Settings → Passkeys & keys.
+            </p>
+          ) : (
+            <p className="text-xs text-ink-soft">
+              “{securing.name}” stays local: only you, on this computer. You can turn security on later in Settings.
+              You'll need it before you invite people or add another computer, a phone or a box.
+            </p>
+          )}
           <button
             onClick={() => setConfirmLeave(false)}
             className="w-full rounded-lg px-3 py-2 text-sm font-semibold"
@@ -311,6 +318,20 @@ export function AddWorkspaceModal({ open, onClose }: { open: boolean; onClose: (
               style={{ background: "var(--ligus-accent-fill)", color: "var(--ligus-on-accent)" }}
             >
               2. Create a recovery key
+            </button>
+          )}
+          {!hasPasskey && (
+            <button
+              onClick={() => {
+                setSecuring(null);
+                setWords(null);
+                onClose();
+              }}
+              disabled={busy}
+              className="w-full rounded-lg px-3 py-2 text-sm text-ink-soft hover:text-ink disabled:opacity-40"
+              data-testid="secure-skip"
+            >
+              Skip — use it locally without a passkey
             </button>
           )}
         </div>
