@@ -4,6 +4,7 @@ import { deriveParticipants, participantGroups, participantStateLabel, participa
 import { Avatar } from "@/components/Avatar";
 import { ChatRepoChip } from "@/components/ChatRepoChip";
 import { IconBranch, IconChevronDown, IconChevronRight, IconDiffFile, IconGauge, IconX } from "@/lib/icons";
+import { transcriptTurn, turnScrollBehavior } from "@/lib/nav";
 
 /// A quiet column beside the chat: where its work lives (branch, changes,
 /// context), what waits on you in it, and who is in it. Every number is one
@@ -55,8 +56,17 @@ export function ChatContextCard({
   const branch = git.data?.branch ?? null;
   const dirty = git.data?.dirtyCount ?? 0;
 
-  const scrollToAsk = (askId: string) =>
-    document.querySelector(`[data-ask-id="${CSS.escape(askId)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const scrollToAsk = (askId: string) => {
+    const sel = `[data-ask-id="${CSS.escape(askId)}"]`;
+    // A long transcript renders only turns near its view: bring the asking
+    // turn in first when its card isn't rendered.
+    if (!document.querySelector(sel)) {
+      const turnId = waiting.find((a) => a.askId === askId)?.turnId;
+      if (turnId) transcriptTurn(turnId);
+    }
+    const card = document.querySelector(sel);
+    card?.scrollIntoView({ behavior: turnScrollBehavior(card), block: "center" });
+  };
   const summary = participantsSummary(people);
   const groups = participantGroups(people);
   const askFor = (name: string) => waiting.find((a) => a.agentName.replace(/^@/, "").toLowerCase() === name.replace(/^@/, "").toLowerCase());

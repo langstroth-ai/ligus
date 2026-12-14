@@ -3,7 +3,7 @@ import { TaskStatePanel } from "@/components/TaskStatePanel";
 import { DecisionCard } from "@/components/DecisionCard";
 import { placeTurnAsks } from "@/lib/askPlacement";
 import { responderBadge } from "@/lib/responderBadge";
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Profiler, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAgents, useAppSettings, useAsks, useChat, useMembers, usePresence, useSyncStatus, useWorkspaceHosts } from "@/lib/queries";
 import { HandoffLine } from "@/components/work/HandoffLine";
@@ -101,11 +101,13 @@ import { threadedIds } from "@/lib/threads";
 import { addressed, readSendTo, routeMentionFor, writeSendTo } from "@/lib/sendTo";
 import { agentMentionCandidates, detectMention, filterMentions, mentionSelectable, type MentionCandidate } from "@/lib/mentions";
 import { editorStore } from "@/state/editorStore";
-import { applyStreamDelta, retireStream, turnSince, type SentTurn } from "@/lib/streams";
+import { applyStreamDeltas, createDeltaBatcher, retireStream, turnSince, type DeltaBatcher, type SentTurn } from "@/lib/streams";
 import { pinToBottom, pinAfterScroll, jumpHint } from "@/lib/autoscroll";
 import { detectSlash } from "@/lib/slash";
 import { parseSetupCommand, setupSlashItems } from "@/lib/setup";
-import { openSetup } from "@/lib/nav";
+import { openSetup, registerTranscriptFinder, registerTranscriptRevealer } from "@/lib/nav";
+import { VirtualList, type VirtualListHandle } from "@/components/kit/VirtualList";
+import { probeCount, probeDuration } from "@/lib/perfProbe";
 import { confirmThen } from "@/lib/confirm";
 import { promptDialog } from "@/components/Dialog";
 import { loadTemplates } from "@/lib/templates";
@@ -180,6 +182,15 @@ export function ChatView({
   // messageId → accumulated text. A Map (not a single slot) because workflow
   // fan-out streams several assistant messages into the chat concurrently.
   const [streams, setStreams] = useState<Map<string, string>>(new Map());
+  // Deltas arrive per token; they land in `streams` at most once per frame.
+  // Applying a batch skips any message retired since its text was queued.
+  const deltaBatcher = useRef<DeltaBatcher | null>(null);
+  if (!deltaBatcher.current) {
+    deltaBatcher.current = createDeltaBatcher((batch) => {
+      for (const id of batch.keys()) if (retiredIdsRef.current.has(id)) batch.delete(id);
+      if (batch.size > 0) setStreams((prev) => applyStreamDeltas(prev, batch));
+    });
+  }
   const msgCtx = useContextMenu();
   // Live, ephemeral "background processing" per streaming message: the tool
   // calls the agent (Claude Code) is making, their results, and whether it's
@@ -371,7 +382,7 @@ export function ChatView({
         setStalled(false);
         // A stopped or finished stream's late delta must not bring it back.
         if (retiredIdsRef.current.has(e.messageId)) return;
-        setStreams((prev) => applyStreamDelta(prev, e.messageId, e.text));
+        deltaBatcher.current?.push(e.messageId, e.text);
       } else {
         // completed/error: retire only this message's live stream; others may
         // still be in flight (parallel workflow stages). An "error" phase means
@@ -386,6 +397,9 @@ export function ChatView({
         // recomputes — so the whole thread visibly jumps up then drops. Refetch,
         // then retire, so the persisted copy replaces the bubble seamlessly.
         const mid = e.messageId;
+        // Land the text still queued for this frame first, so the bubble holds
+        // the whole reply until the persisted copy replaces it.
+        deltaBatcher.current?.flush();
         // Skip the refetch for an already-handled duplicate terminal (perf); the
         // authoritative idempotency + retire + clear decision is `handleTerminal`
         // (unit-tested in lib/streams). It ignores a duplicate so it can't collapse
@@ -466,6 +480,7 @@ export function ChatView({
   }, []);
 
   useEffect(() => {
+    deltaBatcher.current?.clear();
     setStreams(new Map());
     setActivity(new Map());
     // A turn that failed while you were in another chat still shows here.
@@ -518,6 +533,15 @@ export function ChatView({
     });
   }, []);
   useEffect(() => () => cancelPin.current?.(), []);
+  useEffect(
+    () => () => {
+      deltaBatcher.current?.clear();
+    },
+    [],
+  );
+  // Read by the transcript list after it re-lays out: follow the end, or keep
+  // the reader's place.
+  const isPinned = useCallback(() => atBottomRef.current, []);
 
   function setPinned(next: boolean) {
     atBottomRef.current = next;
@@ -1022,7 +1046,8 @@ export function ChatView({
     } finally {
       // Retire what was live, so the stopped turn's late delta or terminal
       // can't touch the next turn's state.
-      for (const id of [...streams.keys(), ...activity.keys()]) retiredIdsRef.current.add(id);
+      const queued = deltaBatcher.current?.clear() ?? [];
+      for (const id of [...streams.keys(), ...activity.keys(), ...queued]) retiredIdsRef.current.add(id);
       setStreams(new Map());
       setActivity(new Map());
       setSending(false);
@@ -1193,7 +1218,7 @@ export function ChatView({
   // fall back to the runtime's current model.
   const chatModel = useChatModel(sessionId);
   const choiceFor = (runtimeId: string) => chatModel.data?.choices?.[runtimeId] ?? null;
-  const provenanceFor = (runtimeId?: string | null, recordedModel?: string | null, liveModel?: string | null) => {
+  const provenanceFor = useCallback((runtimeId?: string | null, recordedModel?: string | null, liveModel?: string | null) => {
     const rt = (runtimeId && runtimeById.get(runtimeId)) || null;
     if (!rt) return { via: undefined, model: recordedModel?.trim() || undefined, host: "local" as const };
     return {
@@ -1205,7 +1230,7 @@ export function ChatView({
         | "local"
         | "remote",
     };
-  };
+  }, [runtimeById]);
   // The live/streaming turn uses the current runtime (it's what's generating).
   const liveProvenance = provenanceFor(
     currentRuntimeId,
@@ -1330,9 +1355,128 @@ export function ChatView({
       document.removeEventListener("keydown", onKey);
     };
   }, [routeOpen, modelStep]);
-  const lastAssistantId = [...messages]
-    .reverse()
-    .find((m) => m.role === "assistant" || m.role === "agent")?.id;
+  const lastAssistantId = useMemo(
+    () => [...messages].reverse().find((m) => m.role === "assistant" || m.role === "agent")?.id,
+    [messages],
+  );
+  // The stored messages drawn in line. A message's persisted copy is hidden
+  // while its live `streams` bubble is still shown — not just mid-stream but
+  // through the completion handoff (we keep the bubble until the refetch lands,
+  // above). The stream bubble is the single source until it retires, so this
+  // never renders the turn twice, and the swap is seamless (no anchor jump).
+  // …and while its live activity strip stands (tool calls can arrive before the
+  // first text token, so a turn is "live" via activity too). Keyed on the live
+  // ids, not the stream text, so a token doesn't recompute it.
+  const liveIdsKey = [...new Set([...streams.keys(), ...activity.keys()])].sort().join("\n");
+  const transcript = useMemo(() => {
+    const live = new Set(liveIdsKey ? liveIdsKey.split("\n") : []);
+    return messages.filter((m) => !live.has(m.id) && !threaded.has(m.id));
+  }, [messages, liveIdsKey, threaded]);
+  // Regenerate is offered on the newest reply, once nothing is in flight.
+  const canRegenerate = !sending && streams.size === 0;
+  // The message context menu reads the current state through a ref, so the
+  // handler (a Bubble prop) is the same function on every render.
+  const menuState = useRef({ msgCtx, messageById, lastAssistantId, canRegenerate, handleRegenerate });
+  menuState.current = { msgCtx, messageById, lastAssistantId, canRegenerate, handleRegenerate };
+  const openMessageMenu = useCallback((e: React.MouseEvent, messageId: string) => {
+    const st = menuState.current;
+    const m = st.messageById.get(messageId);
+    if (!m) return;
+    const canRegen = m.id === st.lastAssistantId && st.canRegenerate;
+    const { text } = splitAttachments(m.body);
+    st.msgCtx.open(e, [
+      { label: "Copy text", onClick: () => void navigator.clipboard?.writeText(text || m.body) },
+      {
+        label: "Copy as quote",
+        onClick: () =>
+          void navigator.clipboard?.writeText(
+            (text || m.body).split("\n").map((l) => `> ${l}`).join("\n"),
+          ),
+      },
+      ...(canRegen
+        ? ([{ type: "separator" }, { label: "Regenerate", onClick: () => void st.handleRegenerate() }] as const)
+        : []),
+    ]);
+  }, []);
+  // What every transcript row reads besides its own message. Stable while a
+  // reply streams (none of it changes per token), so finished rows skip
+  // re-rendering.
+  const rowCtx = useMemo<TranscriptRowCtx>(
+    () => ({
+      sessionId,
+      agentByName,
+      selfName,
+      selfAvatarUrl,
+      provenanceFor,
+      asksByTurn,
+      routedIds,
+      messageById,
+      handoffIndex,
+      noteIndex,
+      lastAssistantId,
+      canRegenerate,
+      onReact: handleReact,
+      onRegenerate: handleRegenerate,
+      onMessageMenu: openMessageMenu,
+    }),
+    [
+      sessionId,
+      agentByName,
+      selfName,
+      selfAvatarUrl,
+      provenanceFor,
+      asksByTurn,
+      routedIds,
+      messageById,
+      handoffIndex,
+      noteIndex,
+      lastAssistantId,
+      canRegenerate,
+      handleReact,
+      handleRegenerate,
+      openMessageMenu,
+    ],
+  );
+  const renderTranscriptRow = useCallback(
+    (m: ChatMessageDto, idx: number) => <TranscriptRow m={m} prevCreatedAt={idx > 0 ? transcript[idx - 1]?.createdAt : undefined} ctx={rowCtx} />,
+    [transcript, rowCtx],
+  );
+  // Jump-to-message for turns scrolled out of the window: scroll the list so
+  // the turn renders, then the caller finds it in the DOM as before.
+  const transcriptList = useRef<VirtualListHandle>(null);
+  useEffect(() => {
+    if (transcriptHeights.size > TRANSCRIPT_HEIGHTS_MAX) transcriptHeights.clear();
+  }, [sessionId]);
+  // The jump leaves the end, so unpin first: otherwise measuring the rows it
+  // brings in would see the view still pinned and snap it back to the end.
+  useEffect(
+    () =>
+      registerTranscriptRevealer((id) => {
+        const list = transcriptList.current;
+        if (!list) return false;
+        const was = atBottomRef.current;
+        atBottomRef.current = false;
+        if (!list.scrollToKey(id)) {
+          atBottomRef.current = was;
+          return false;
+        }
+        cancelPin.current?.();
+        setAtBottom(false);
+        return true;
+      }),
+    [],
+  );
+  const transcriptLatest = useRef(transcript);
+  transcriptLatest.current = transcript;
+  useEffect(
+    () =>
+      registerTranscriptFinder((afterId, author) => {
+        const list = transcriptLatest.current;
+        const from = afterId ? list.findIndex((m) => m.id === afterId) : -1;
+        return list.slice(from + 1).find((m) => m.author === author)?.id ?? null;
+      }),
+    [],
+  );
 
   return (
     <div className={`flex h-full min-w-0 flex-col ${embedded ? "" : "chat-col"}`}>
@@ -1407,109 +1551,24 @@ export function ChatView({
               upward — rather than floating at the top over a dead gap. Only when
               turns exist, so the empty-state card keeps its top placement. */}
           {messages.length > 0 && <div className="flex-1" aria-hidden />}
-          {messages
-            // Hide a message's persisted copy while its live `streams` bubble is
-            // still shown — not just mid-stream but through the completion
-            // handoff (we keep the bubble until the refetch lands, above). The
-            // stream bubble is the single source until it retires, so this never
-            // renders the turn twice, and the swap is seamless (no anchor jump).
-            // …and while its live activity strip stands (tool calls can arrive
-            // before the first text token, so a turn is "live" via activity too).
-            .filter((m) => !streams.has(m.id) && !activity.has(m.id) && !threaded.has(m.id))
-            .map((m, idx, arr) => {
-              // Day separator when the calendar day changes from the prior turn.
-              const showDay =
-                Boolean(m.createdAt) &&
-                (idx === 0 || dayKey(m.createdAt) !== dayKey(arr[idx - 1]?.createdAt ?? ""));
-              const rosterAgent = m.role === "user" || m.role === "system" ? undefined : agentByName.get(m.author);
-              // A workspace-owned agent (empty ownerActorId) is a "shared" turn
-              // (neutral tint); a personal agent keeps the cool agent tint and
-              // takes its stored avatar colour as the turn accent.
-              const shared = Boolean(rosterAgent) && rosterAgent!.ownerActorId.trim() === "";
-              const turnColor = safeColorHex(rosterAgent?.avatarColorHex ?? m.authorColorHex) ?? undefined;
-              // The mentionable handle for an agent turn: the roster name, else
-              // the default agent's "@ligus" (its author is stored as "Ligus").
-              const handle =
-                m.role === "user" || m.role === "system"
-                  ? undefined
-                  : rosterAgent?.name ?? (m.author === PRIMARY_NAME ? PRIMARY_HANDLE : m.author);
-              const prov = provenanceFor(m.runtimeId, m.runtimeLabel);
-              // A card the person settled before the reply was posted reads
-              // above the reply that reports the answer.
-              const turnAsks = placeTurnAsks(asksByTurn.get(m.id), m);
-              return (
-                <Fragment key={m.id}>
-                  {showDay && <DaySeparator label={dayLabel(m.createdAt)} />}
-                  {turnAsks.before.map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />)}
-                  <Bubble
-                  messageId={m.id}
-                  sessionId={sessionId}
-                  role={m.role}
-                  author={m.author}
-                  handle={handle}
-                  responderName={m.role === "assistant" ? m.responderName ?? undefined : undefined}
-                  responderDevice={m.role === "assistant" ? m.responderDevice ?? undefined : undefined}
-                  requesterName={m.requesterName ?? undefined}
-                  requesterIsViewer={m.requesterIsViewer}
-                  body={m.body}
-                  createdAt={m.createdAt}
-                  streaming={m.isStreaming}
-                  via={prov.via}
-                  model={m.outcome?.model ?? prov.model}
-                  host={prov.host}
-                  shared={shared}
-                  // Personal agents tint the turn with their own avatar colour;
-                  // shared/human turns fall back to the theme (warm/muted/cool).
-                  turnAccent={shared ? undefined : turnColor}
-                  // Prefer the avatar stamped/resolved on the message; for the local
-                  // user's own turns, fall back to their freshly-set local avatar so
-                  // older turns aren't left blank before a re-stamp.
-                  avatarUrl={
-                    m.authorAvatarUrl ??
-                    rosterAgent?.avatarUrl ??
-                    (m.author === selfName ? selfAvatarUrl : undefined)
-                  }
-                  colorHex={rosterAgent?.avatarColorHex ?? m.authorColorHex}
-                  reactions={m.reactions}
-                  toolCalls={m.toolCalls}
-                  toolResults={m.toolResults}
-                  onReact={handleReact}
-                  onRegenerate={m.id === lastAssistantId && !sending && streams.size === 0 ? handleRegenerate : undefined}
-                  onContextMenu={(e) => {
-                    const canRegen = m.id === lastAssistantId && !sending && streams.size === 0;
-                    const { text } = splitAttachments(m.body);
-                    msgCtx.open(e, [
-                      { label: "Copy text", onClick: () => void navigator.clipboard?.writeText(text || m.body) },
-                      {
-                        label: "Copy as quote",
-                        onClick: () =>
-                          void navigator.clipboard?.writeText(
-                            (text || m.body).split("\n").map((l) => `> ${l}`).join("\n"),
-                          ),
-                      },
-                      ...(canRegen
-                        ? ([{ type: "separator" }, { label: "Regenerate", onClick: () => void handleRegenerate() }] as const)
-                        : []),
-                    ]);
-                  }}
-                  />
-                  {m.role === "user" && m.route && <TurnRouteRow sessionId={sessionId} messageId={m.id} route={m.route} />}
-                  {(m.role === "assistant" || m.role === "agent") && <ReplyOutcomeLine outcome={m.outcome} interrupted={m.interrupted} />}
-                  {routedIds.has(m.id) && (
-                    <div role="note" className="py-0.5 pl-11 text-xs text-ink-soft" data-testid="routed-reply">
-                      Picked automatically · you didn't name anyone
-                    </div>
-                  )}
-                  {m.fanOut ? (
-                    <WorkerStrip fanOut={m.fanOut} replies={messageById} />
-                  ) : (
-                    handoffIndex.get(m.id)?.map((card) => <HandoffLine key={card.id} card={card} />)
-                  )}
-                  {noteIndex.get(m.id)?.map((n) => <NoteChatLine key={n.id} mark={n} />)}
-                  {turnAsks.after.map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />)}
-                </Fragment>
-              );
-            })}
+          {transcript.length > 0 && (
+            // Commit times land in the perf probe when it is on (the mock preview).
+            <Profiler id="transcript" onRender={onTranscriptRender}>
+              <VirtualList
+                ref={transcriptList}
+                items={transcript}
+                itemKey={messageKey}
+                renderItem={renderTranscriptRow}
+                scrollParent={scrollRef}
+                pinned={isPinned}
+                windowFrom={TRANSCRIPT_WINDOW_FROM}
+                estimateHeight={120}
+                overscan={8}
+                heightCache={transcriptHeights}
+                className="chat-transcript"
+              />
+            </Profiler>
+          )}
           {optimisticUser && <Bubble role="user" author={selfName} body={optimisticUser} avatarUrl={selfAvatarUrl} />}
           {[...new Set([...streams.keys(), ...activity.keys()])].filter((id) => !threaded.has(id)).map((id) => {
             const act = activity.get(id);
@@ -1555,9 +1614,7 @@ export function ChatView({
             // streams), whose turn is a fan-out worker's reply (drawn in its
             // coordinator's strip, not in line), or that have no turn (an
             // outside prompt).
-            const shownTurns = new Set(
-              messages.filter((m) => !streams.has(m.id) && !activity.has(m.id) && !threaded.has(m.id)).map((m) => m.id),
-            );
+            const shownTurns = new Set(transcript.map((m) => m.id));
             return [...asksByTurn.entries()]
               .filter(([turn]) => !shownTurns.has(turn))
               .flatMap(([, list]) => list.filter((a) => a.live))
@@ -1589,8 +1646,9 @@ export function ChatView({
                   onClick={() => {
                     void resetChatDispatch(sessionId)
                       .then(() => {
+                        const queued = deltaBatcher.current?.clear() ?? [];
                         setStreams(new Map());
-                        for (const id of [...streams.keys(), ...activity.keys()]) retiredIdsRef.current.add(id);
+                        for (const id of [...streams.keys(), ...activity.keys(), ...queued]) retiredIdsRef.current.add(id);
                         setActivity(new Map());
                         setSending(false);
                         setOptimisticUser(null);
@@ -2148,6 +2206,130 @@ export function ChatView({
   );
 }
 
+/// From this many turns on, the transcript renders only the turns near the
+/// view; a shorter chat renders all of them.
+const TRANSCRIPT_WINDOW_FROM = 60;
+
+/// Measured turn heights by message id, kept across chat switches so a chat
+/// opened again lays out from real heights. Bounded: dropped when it grows past
+/// a few long chats' worth.
+const transcriptHeights = new Map<string, number>();
+const TRANSCRIPT_HEIGHTS_MAX = 20_000;
+
+function onTranscriptRender(id: string, phase: string, actualMs: number) {
+  probeDuration(`${id}:${phase}`, actualMs);
+}
+
+function messageKey(m: ChatMessageDto): string {
+  return m.id;
+}
+
+type TranscriptRowCtx = {
+  sessionId: string;
+  agentByName: Map<string, WorkspaceAgentDto>;
+  selfName: string;
+  selfAvatarUrl?: string;
+  provenanceFor: (
+    runtimeId?: string | null,
+    recordedModel?: string | null,
+  ) => { via?: string; model?: string; host: "local" | "remote" };
+  asksByTurn: Map<string, AskDto[]>;
+  routedIds: Set<string>;
+  messageById: Map<string, ChatMessageDto>;
+  handoffIndex: ReturnType<typeof handoffsByMessage>;
+  noteIndex: ReturnType<typeof notesByMessage>;
+  lastAssistantId?: string;
+  canRegenerate: boolean;
+  onReact: (messageId: string, emoji: string) => void;
+  onRegenerate: () => void;
+  onMessageMenu: (e: React.MouseEvent, messageId: string) => void;
+};
+
+/// One stored message in the transcript, with what sits around it: a day
+/// divider, decision cards, its route, outcome, hand-offs and notes. Memoized:
+/// it re-renders only when its message or the shared context changes.
+const TranscriptRow = memo(function TranscriptRow({
+  m,
+  prevCreatedAt,
+  ctx,
+}: {
+  m: ChatMessageDto;
+  prevCreatedAt?: string;
+  ctx: TranscriptRowCtx;
+}) {
+  const { sessionId } = ctx;
+  // Day separator when the calendar day changes from the prior turn.
+  const showDay = Boolean(m.createdAt) && (prevCreatedAt === undefined || dayKey(m.createdAt) !== dayKey(prevCreatedAt ?? ""));
+  const rosterAgent = m.role === "user" || m.role === "system" ? undefined : ctx.agentByName.get(m.author);
+  // A workspace-owned agent (empty ownerActorId) is a "shared" turn
+  // (neutral tint); a personal agent keeps the cool agent tint and
+  // takes its stored avatar colour as the turn accent.
+  const shared = Boolean(rosterAgent) && rosterAgent!.ownerActorId.trim() === "";
+  const turnColor = safeColorHex(rosterAgent?.avatarColorHex ?? m.authorColorHex) ?? undefined;
+  // The mentionable handle for an agent turn: the roster name, else
+  // the default agent's "@ligus" (its author is stored as "Ligus").
+  const handle =
+    m.role === "user" || m.role === "system"
+      ? undefined
+      : rosterAgent?.name ?? (m.author === PRIMARY_NAME ? PRIMARY_HANDLE : m.author);
+  const prov = ctx.provenanceFor(m.runtimeId, m.runtimeLabel);
+  // A card the person settled before the reply was posted reads
+  // above the reply that reports the answer.
+  const turnAsks = placeTurnAsks(ctx.asksByTurn.get(m.id), m);
+  return (
+    <>
+      {showDay && <DaySeparator label={dayLabel(m.createdAt)} />}
+      {turnAsks.before.map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />)}
+      <Bubble
+        messageId={m.id}
+        sessionId={sessionId}
+        role={m.role}
+        author={m.author}
+        handle={handle}
+        responderName={m.role === "assistant" ? m.responderName ?? undefined : undefined}
+        responderDevice={m.role === "assistant" ? m.responderDevice ?? undefined : undefined}
+        requesterName={m.requesterName ?? undefined}
+        requesterIsViewer={m.requesterIsViewer}
+        body={m.body}
+        createdAt={m.createdAt}
+        streaming={m.isStreaming}
+        via={prov.via}
+        model={m.outcome?.model ?? prov.model}
+        host={prov.host}
+        shared={shared}
+        // Personal agents tint the turn with their own avatar colour;
+        // shared/human turns fall back to the theme (warm/muted/cool).
+        turnAccent={shared ? undefined : turnColor}
+        // Prefer the avatar stamped/resolved on the message; for the local
+        // user's own turns, fall back to their freshly-set local avatar so
+        // older turns aren't left blank before a re-stamp.
+        avatarUrl={m.authorAvatarUrl ?? rosterAgent?.avatarUrl ?? (m.author === ctx.selfName ? ctx.selfAvatarUrl : undefined)}
+        colorHex={rosterAgent?.avatarColorHex ?? m.authorColorHex}
+        reactions={m.reactions}
+        toolCalls={m.toolCalls}
+        toolResults={m.toolResults}
+        onReact={ctx.onReact}
+        onRegenerate={m.id === ctx.lastAssistantId && ctx.canRegenerate ? ctx.onRegenerate : undefined}
+        onContextMenu={ctx.onMessageMenu}
+      />
+      {m.role === "user" && m.route && <TurnRouteRow sessionId={sessionId} messageId={m.id} route={m.route} />}
+      {(m.role === "assistant" || m.role === "agent") && <ReplyOutcomeLine outcome={m.outcome} interrupted={m.interrupted} />}
+      {ctx.routedIds.has(m.id) && (
+        <div role="note" className="py-0.5 pl-11 text-xs text-ink-soft" data-testid="routed-reply">
+          Picked automatically · you didn't name anyone
+        </div>
+      )}
+      {m.fanOut ? (
+        <WorkerStrip fanOut={m.fanOut} replies={ctx.messageById} />
+      ) : (
+        ctx.handoffIndex.get(m.id)?.map((card) => <HandoffLine key={card.id} card={card} />)
+      )}
+      {ctx.noteIndex.get(m.id)?.map((n) => <NoteChatLine key={n.id} mark={n} />)}
+      {turnAsks.after.map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />)}
+    </>
+  );
+});
+
 /// A centered date divider between turns on different calendar days.
 function DaySeparator({ label }: { label: string }) {
   if (!label) return null;
@@ -2212,12 +2394,15 @@ function MessageBody({
   youIsMe,
   sessionId,
   messageId,
+  streaming = false,
 }: {
   body: string;
   youName?: string;
   youIsMe?: boolean;
   sessionId?: string;
   messageId?: string;
+  /// Still arriving: the markdown re-parses only its last block per update.
+  streaming?: boolean;
 }) {
   const { text, paths, attachmentIds } = splitAttachments(body);
   const fileRefs = extractFileRefs(text);
@@ -2241,7 +2426,7 @@ function MessageBody({
   const foreignPaths = paths.filter((p) => !ownPaths.has(p));
   return (
     <>
-      {text && <Markdown content={text} youName={youName} youIsMe={youIsMe} />}
+      {text && <Markdown content={text} youName={youName} youIsMe={youIsMe} streaming={streaming} />}
       {fileRefs.length > 0 && (
         <div className="mt-1.5 flex flex-wrap gap-1.5">
           {fileRefs.map((p) => (
@@ -2475,8 +2660,10 @@ const Bubble = memo(function Bubble({
   thinking?: boolean;
   onReact?: (messageId: string, emoji: string) => void;
   onRegenerate?: () => void;
-  onContextMenu?: (e: React.MouseEvent) => void;
+  /// Called with this message's id, so one handler serves every bubble.
+  onContextMenu?: (e: React.MouseEvent, messageId: string) => void;
 }) {
+  probeCount(`bubble:${messageId ?? "live"}`);
   // One formatter, one timezone (§F3): relative age in-thread, absolute local
   // time on hover. `relTime`/`absTime` normalize a designator-less timestamp to
   // UTC first, so a stray naive `createdAt` can never render in the wrong zone
@@ -2512,11 +2699,11 @@ const Bubble = memo(function Bubble({
   const content = streaming ? (
     // Render Markdown progressively while streaming (not raw pre-wrap source), so
     // code fences / lists / headings appear formatted as they arrive instead of
-    // popping into shape only when the turn retires. Markdown is memoized on
-    // content, so each delta re-parses the accumulated text once; partial/unclosed
-    // markup (an open ``` fence) renders gracefully. The caret trails the content.
+    // popping into shape only when the turn retires. Streaming markdown is split
+    // into blocks and only the last (growing) one re-parses per update; partial/
+    // unclosed markup (an open ``` fence) renders gracefully. The caret trails.
     <div className="ligus-stream">
-      <MessageBody body={body} youName={requesterName} youIsMe={requesterIsViewer} sessionId={sessionId} messageId={messageId} />
+      <MessageBody body={body} youName={requesterName} youIsMe={requesterIsViewer} sessionId={sessionId} messageId={messageId} streaming />
       <span className="tt-caret" />
     </div>
   ) : body ? (
@@ -2542,26 +2729,20 @@ const Bubble = memo(function Bubble({
   // shared workspace agent. A personal agent overrides --turn-accent with its
   // own stored avatar colour; the theme still owns the fill/rail lightness.
   const kindClass = isUser ? "human" : shared ? "shared" : "agent";
-  const rowStyle: CSSProperties = streaming
-    ? {}
-    // `auto` in the intrinsic size makes a row remember its measured height
-    // after it has been on screen once, instead of snapping back to the 80px
-    // guess when it scrolls away. Without that the container's scrollHeight
-    // oscillates as you move through a long thread and never settles, so
-    // autoscroll can't find a stable bottom to pin to (lib/autoscroll).
-    : { contentVisibility: "auto", containIntrinsicSize: "auto 80px" };
+  // No `content-visibility` here: a long transcript is windowed (only turns near
+  // the view are rendered), and the window measures each turn's real height,
+  // which an intrinsic-size placeholder would hide.
+  const rowStyle: CSSProperties = {};
   if (!isUser && !shared && turnAccent) {
     (rowStyle as Record<string, string>)["--turn-accent"] = turnAccent;
   }
 
   return (
     // Left-aligned turn row: a whisper of tint + avatar shape carry identity.
-    // `content-visibility: auto` lets the engine skip layout/paint for off-screen
-    // rows — cheap virtualization for long logs.
     <div
       className={`group tt ${kindClass}`}
       style={rowStyle}
-      onContextMenu={onContextMenu}
+      onContextMenu={onContextMenu && messageId ? (e) => onContextMenu(e, messageId) : undefined}
       data-message-id={messageId}
       data-author={author}
     >

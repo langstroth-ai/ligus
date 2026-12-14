@@ -1,10 +1,12 @@
-import { memo, isValidElement, useEffect, useState, type ReactNode } from "react";
-import ReactMarkdown from "react-markdown";
+import { Fragment, memo, isValidElement, useEffect, useMemo, useState, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import { highlightCode } from "@/lib/highlight";
 import { remarkYouMention } from "@/lib/mentions";
 import { openExternal } from "@/lib/ipc";
+import { splitMarkdownBlocks } from "@/lib/markdownBlocks";
+import { probeCount } from "@/lib/perfProbe";
 
 /// Pull the fence language ("language-ts" → "ts") off the inner <code> element
 /// that react-markdown puts inside <pre>, so the block can label + highlight it.
@@ -71,15 +73,105 @@ function hostOf(url: string): string | null {
   }
 }
 
+/// How each element renders. Module-level so it is the same object on every
+/// render (react-markdown treats a new one as a change).
+const COMPONENTS: Components = {
+  a: ({ href, children }) => {
+    const safe = safeHref(href);
+    return (
+      <a
+        href={safe ?? undefined}
+        // Never let a link navigate the app's own webview away; only open
+        // links that pass the scheme allowlist in a new window.
+        onClick={(e) => {
+          e.preventDefault();
+          if (safe) openLink(safe);
+        }}
+        className="underline decoration-dotted underline-offset-2"
+        style={{ color: "var(--ligus-accent-ink)" }}
+      >
+        {children}
+      </a>
+    );
+  },
+  // Never load a remote image on render: message text is agent or
+  // member authored, and ![](https://host/?q=<secret>) would send the
+  // secret with no click (the CSP allows https: images). Show it as a
+  // link the reader can choose to open.
+  img: ({ src, alt }) => {
+    const safe = safeHref(typeof src === "string" ? src : undefined);
+    const label = `image: ${alt || (safe && hostOf(safe)) || "unavailable"}`;
+    return safe ? (
+      <a
+        href={safe}
+        onClick={(e) => {
+          e.preventDefault();
+          openLink(safe);
+        }}
+        className="underline decoration-dotted underline-offset-2"
+        style={{ color: "var(--ligus-accent-cool)" }}
+      >
+        [{label}]
+      </a>
+    ) : (
+      <span>[{label}]</span>
+    );
+  },
+  pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
+  code: ({ className, children }) => (
+    // Inline code (block code is handled by the `pre` wrapper above).
+    <code
+      className={className}
+      style={{
+        background: "color-mix(in srgb, var(--ligus-ink) 18%, transparent)",
+        borderRadius: "4px",
+        padding: "0.1em 0.35em",
+        fontSize: "0.9em",
+      }}
+    >
+      {children}
+    </code>
+  ),
+};
+
+const PLUGINS = [remarkGfm, remarkBreaks];
+
+/// One react-markdown parse of `content`. Memoized, so a block whose text is
+/// unchanged is not parsed again.
+const MarkdownTree = memo(function MarkdownTree({
+  content,
+  youName,
+  youIsMe,
+}: {
+  content: string;
+  youName?: string;
+  youIsMe: boolean;
+}) {
+  probeCount("markdown-parse");
+  const plugins = useMemo(
+    () => (youName ? [...PLUGINS, remarkYouMention({ name: youName, me: youIsMe })] : PLUGINS),
+    [youName, youIsMe],
+  );
+  return (
+    <ReactMarkdown remarkPlugins={plugins} components={COMPONENTS}>
+      {content}
+    </ReactMarkdown>
+  );
+});
+
 /// GitHub-flavored markdown for chat messages. Memoized on `content` so it only
-/// re-parses when the text actually changes — the transcript stays cheap during
-/// typing/streaming (streaming bubbles render plain text until complete).
+/// re-parses when the text actually changes.
+///
+/// `streaming`: the text is a reply still arriving, growing at its end. It is
+/// split into top-level blocks (lib/markdownBlocks) and each is parsed on its
+/// own, so a new token re-parses only the last block rather than the whole
+/// reply. The split never changes what renders: a finished reply renders the
+/// same either way, and the persisted copy is parsed whole.
 ///
 /// `remark-breaks` keeps single newlines as line breaks. Runtime output (Claude
 /// Code especially) uses bare newlines for meaningful line structure, and plain
 /// markdown would reflow those into one run-on paragraph — which also made text
-/// visibly re-wrap the moment a streaming bubble (rendered `whitespace-pre-wrap`)
-/// retired into its persisted copy.
+/// visibly re-wrap the moment a streaming bubble retired into its persisted copy.
 ///
 /// `youName`: for an agent's reply that writes `@you`, the requester it
 /// addresses — each `@you` is shown as `@<youName>` (mention styling; marked
@@ -90,6 +182,7 @@ export const Markdown = memo(function Markdown({
   youIsMe = false,
   size = "md",
   className = "",
+  streaming = false,
 }: {
   content: string;
   youName?: string;
@@ -97,6 +190,7 @@ export const Markdown = memo(function Markdown({
   /// Type size: `md` for chat turns, `sm`/`xs` for denser cards (Review).
   size?: "md" | "sm" | "xs";
   className?: string;
+  streaming?: boolean;
 }) {
   const sizeClass =
     size === "xs"
@@ -104,73 +198,22 @@ export const Markdown = memo(function Markdown({
       : size === "sm"
         ? "text-sm leading-6"
         : "text-[length:var(--ligus-text-md)] leading-[1.6]";
+  const blocks = useMemo(() => (streaming ? splitMarkdownBlocks(content) : null), [streaming, content]);
   return (
     <div className={`ligus-md ${sizeClass} ${className}`}>
-      <ReactMarkdown
-        remarkPlugins={
-          youName ? [remarkGfm, remarkBreaks, remarkYouMention({ name: youName, me: youIsMe })] : [remarkGfm, remarkBreaks]
-        }
-        components={{
-          a: ({ href, children }) => {
-            const safe = safeHref(href);
-            return (
-              <a
-                href={safe ?? undefined}
-                // Never let a link navigate the app's own webview away; only open
-                // links that pass the scheme allowlist in a new window.
-                onClick={(e) => {
-                  e.preventDefault();
-                  if (safe) openLink(safe);
-                }}
-                className="underline decoration-dotted underline-offset-2"
-                style={{ color: "var(--ligus-accent-ink)" }}
-              >
-                {children}
-              </a>
-            );
-          },
-          // Never load a remote image on render: message text is agent or
-          // member authored, and ![](https://host/?q=<secret>) would send the
-          // secret with no click (the CSP allows https: images). Show it as a
-          // link the reader can choose to open.
-          img: ({ src, alt }) => {
-            const safe = safeHref(typeof src === "string" ? src : undefined);
-            const label = `image: ${alt || (safe && hostOf(safe)) || "unavailable"}`;
-            return safe ? (
-              <a
-                href={safe}
-                onClick={(e) => {
-                  e.preventDefault();
-                  openLink(safe);
-                }}
-                className="underline decoration-dotted underline-offset-2"
-                style={{ color: "var(--ligus-accent-cool)" }}
-              >
-                [{label}]
-              </a>
-            ) : (
-              <span>[{label}]</span>
-            );
-          },
-          pre: ({ children }) => <CodeBlock>{children}</CodeBlock>,
-          code: ({ className, children }) => (
-            // Inline code (block code is handled by the `pre` wrapper above).
-            <code
-              className={className}
-              style={{
-                background: "color-mix(in srgb, var(--ligus-ink) 18%, transparent)",
-                borderRadius: "4px",
-                padding: "0.1em 0.35em",
-                fontSize: "0.9em",
-              }}
-            >
-              {children}
-            </code>
-          ),
-        }}
-      >
-        {content}
-      </ReactMarkdown>
+      {blocks ? (
+        // Keyed by position: a finished block keeps its key and its text, so its
+        // memoized parse is reused. The newline between blocks is what a whole
+        // parse puts between top-level elements.
+        blocks.map((b, i) => (
+          <Fragment key={i}>
+            {i > 0 && "\n"}
+            <MarkdownTree content={b} youName={youName} youIsMe={youIsMe} />
+          </Fragment>
+        ))
+      ) : (
+        <MarkdownTree content={content} youName={youName} youIsMe={youIsMe} />
+      )}
     </div>
   );
 });
