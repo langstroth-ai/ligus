@@ -1,13 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type MouseEvent } from "react";
 import { Button, Modal } from "@/components/ui";
 import {
   onPresenceDone,
   onPresenceRequested,
   presenceCancel,
+  presenceConfirmLocal,
   presenceUseBrowser,
   presenceUseRecovery,
   type PresencePromptDto,
 } from "@/lib/ipc";
+import { isTrustedClick } from "@/lib/trustedClick";
 
 /// "Confirm with passkey": shown while the WebAuthn ceremony for one event
 /// runs, in the system passkey dialog (macOS, Windows) or the system
@@ -18,6 +20,10 @@ import {
 /// doesn't offer, or after closing it). A person
 /// who lost every passkey confirms with their recovery key's 24 words instead
 /// (signed on this device; the words are never stored).
+///
+/// Security off (local mode, `op: "confirm"`): no passkey exists, so the
+/// change is confirmed with a click here instead. Only a real click counts
+/// (`isTrusted`), never a scripted one.
 export function PresenceSheet() {
   const [prompt, setPrompt] = useState<PresencePromptDto | null>(null);
   const [recovery, setRecovery] = useState<string | null>(null);
@@ -43,6 +49,7 @@ export function PresenceSheet() {
   const useBrowser = () => {
     void presenceUseBrowser().catch((e) => setError(String(e)));
   };
+  if (prompt.op === "confirm") return <LocalConfirm prompt={prompt} onCancel={cancel} />;
   const via = prompt.via ?? "browser";
   const useRecovery = () => {
     const words = (recovery ?? "").trim();
@@ -113,6 +120,46 @@ export function PresenceSheet() {
             <span />
           )}
           <Button onClick={cancel}>Cancel</Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/// The local-mode confirmation: what the change is, its short digest, and a
+/// Confirm button that answers only this request (the digest must match).
+function LocalConfirm({ prompt, onCancel }: { prompt: PresencePromptDto; onCancel: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const confirm = (e: MouseEvent<HTMLButtonElement>) => {
+    // A synthetic click (injected markup, a script) never confirms.
+    if (!isTrustedClick(e)) return;
+    setBusy(true);
+    presenceConfirmLocal(prompt.digestShort)
+      .catch((err) => setError(String(err)))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <Modal
+      onClose={onCancel}
+      overlayClassName="z-[995] flex items-center justify-center p-4"
+      overlayStyle={{ background: "color-mix(in srgb, var(--ligus-ink) 45%, transparent)" }}
+      panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3 shadow-2xl"
+      panelStyle={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)", color: "var(--ligus-ink)" }}
+    >
+      <div role="dialog" aria-label="Confirm" className="space-y-3">
+        <h2 className="ligus-title">Confirm</h2>
+        <p className="text-sm">{prompt.summary}</p>
+        <p className="text-xs text-ink-soft">Security is off in this workspace, so a click confirms this instead of a passkey.</p>
+        <p className="text-xs text-ink-soft">
+          <code data-testid="presence-digest">{prompt.digestShort}</code>
+        </p>
+        {error && <p className="text-xs text-red-600">{error}</p>}
+        <div className="flex justify-end gap-2">
+          <Button onClick={onCancel}>Cancel</Button>
+          <Button variant="primary" onClick={confirm} disabled={busy} data-testid="presence-confirm-local">
+            Confirm
+          </Button>
         </div>
       </div>
     </Modal>

@@ -11,6 +11,11 @@ vi.mock("@tauri-apps/api/event", () => ({
 const invoke = vi.fn(() => Promise.resolve());
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invoke(...(a as [])) }));
 
+// jsdom marks every dispatched click untrusted; the real-click check is
+// switched per test.
+const trusted = { on: false };
+vi.mock("@/lib/trustedClick", () => ({ isTrustedClick: () => trusted.on }));
+
 import { PresenceSheet } from "./PresenceSheet";
 
 describe("PresenceSheet", () => {
@@ -112,5 +117,55 @@ describe("PresenceSheet", () => {
       handlers["presence://requested"]({ payload: { kind: "passkeyRegistered", summary: "Create", digestShort: "aa", op: "create" } });
     });
     expect(screen.queryByText("Use recovery key")).toBeNull();
+  });
+
+  describe("security off (op: confirm)", () => {
+    const ask = async () => {
+      await act(async () => {
+        handlers["presence://requested"]({
+          payload: { kind: "workspaceRepoAdded", summary: "Add the repository app", digestShort: "9f8e7d6c5b4a3210", op: "confirm", via: "local" },
+        });
+      });
+    };
+    beforeEach(() => {
+      trusted.on = false;
+    });
+    it("asks for a click, says why, and shows the code", async () => {
+      render(<PresenceSheet />);
+      await ask();
+      expect(screen.getByRole("dialog", { name: "Confirm" })).toBeTruthy();
+      expect(screen.getByText("Add the repository app")).toBeTruthy();
+      expect(screen.getByText("Security is off in this workspace, so a click confirms this instead of a passkey.")).toBeTruthy();
+      expect(screen.getByTestId("presence-digest").textContent).toBe("9f8e7d6c5b4a3210");
+      // No passkey ways on this sheet.
+      expect(screen.queryByText("Use recovery key")).toBeNull();
+      expect(screen.queryByText("Use the browser instead")).toBeNull();
+    });
+    it("a real click confirms exactly this request", async () => {
+      trusted.on = true;
+      render(<PresenceSheet />);
+      await ask();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("presence-confirm-local"));
+      });
+      expect(invoke).toHaveBeenCalledWith("presence_confirm_local", { digestShort: "9f8e7d6c5b4a3210" });
+    });
+    it("a scripted click never confirms", async () => {
+      render(<PresenceSheet />);
+      await ask();
+      await act(async () => {
+        screen.getByTestId("presence-confirm-local").click();
+      });
+      expect(invoke).not.toHaveBeenCalledWith("presence_confirm_local", expect.anything());
+    });
+    it("Cancel cancels the wait", async () => {
+      render(<PresenceSheet />);
+      await ask();
+      await act(async () => {
+        screen.getByText("Cancel").click();
+      });
+      expect(invoke).toHaveBeenCalledWith("presence_cancel");
+      expect(screen.queryByRole("dialog")).toBeNull();
+    });
   });
 });
