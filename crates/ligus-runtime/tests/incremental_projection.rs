@@ -242,3 +242,35 @@ proptest! {
         check(&w, chat, &events, every);
     }
 }
+
+#[test]
+fn a_late_config_event_that_changes_no_roster_is_read_on_the_next_load() {
+    // X and Y on the config log change no roster. The chat's M is stamped
+    // at X. Held without X, behind Y's lamport, M can't be waited for and
+    // is left out; once X arrives, M folds.
+    let mut w = SignedWorld::genesis(&PEOPLE, None);
+    w.admit("owner", "ana", WorkspaceRole::Admin);
+    let chat = w.chat("owner", "c");
+    let x = w.push_bare("owner", SessionEvent::SessionTitleChanged { title: "x".into() });
+    w.push_bare("owner", SessionEvent::SessionTitleChanged { title: "y".into() });
+    let at_x = w.cfg.iter().find(|e| e.event_id == x).map(|e| CfgFrontier { lamport: e.lamport, event_id: x }).unwrap();
+    let m = ChatMessage::new(MessageRole::User, "ana", "m");
+    w.write("ana", Some(chat), SessionEvent::MessageAppended { message: m.clone() }, Some(at_x), ligus_core::testkit::Proof::None);
+
+    let mut store = EventStore::open_in_memory().unwrap();
+    for e in w.cfg.iter().filter(|e| e.event_id != x).chain(&w.chats[&chat]) {
+        store.ingest(e).unwrap();
+    }
+    let (_, before) = store.load_config(w.wid, None, None).unwrap();
+    let left_out = store.load_session_shared(w.wid, chat, None, None, WorkspaceAuthz::Timeline(&before)).unwrap().unwrap();
+    assert!(!left_out.messages.iter().any(|g| g.id == m.id), "M waits for X");
+
+    store.ingest(w.cfg.iter().find(|e| e.event_id == x).unwrap()).unwrap();
+    let (_, after) = store.load_config(w.wid, None, None).unwrap();
+    assert_ne!(after.fingerprint(), before.fingerprint(), "a config event appended changes the fingerprint");
+    let ws = WorkspaceAuthz::Timeline(&after);
+    let want = project_authorized(&w.chats[&chat], None, None, ws).unwrap();
+    assert!(want.messages.iter().any(|g| g.id == m.id), "M folds once X is held");
+    let got = store.load_session_shared(w.wid, chat, None, None, ws).unwrap().unwrap();
+    assert!(*got == want, "the load reads the config event that arrived");
+}
