@@ -71,6 +71,7 @@ mod link_request_ui;
 mod link_more;
 mod revoke_everywhere_ui;
 mod stream_coalesce;
+mod change_events;
 mod turn_host;
 mod attention;
 mod notices;
@@ -14949,6 +14950,7 @@ async fn sync_pull_once(
             }
             if pulled > 0 {
                 let _ = app.emit("workspace://synced", pulled);
+                change_events::emit_stored_after(app, store, before_row);
                 // Answer what just arrived in ANY chat, not only the open one:
                 // the frontend asks `maybe_respond` for the selected chat only,
                 // so an @ligus in a chat the phone just created (never opened
@@ -17668,8 +17670,12 @@ async fn run_peer_sync_session(app: AppHandle, data_dir: PathBuf, db_path: PathB
                     Some((from, data)) => {
                         // Only from a peer this device added: anyone else
                         // who dials the endpoint is dropped unread.
+                        let before = store.max_row_id().unwrap_or(i64::MAX);
                         match sync.apply_from(&mut store, &from, &load_contacts(&data_dir), &data) {
-                            Ok(true) => { let _ = app.emit("workspace://synced", 1); }
+                            Ok(true) => {
+                                let _ = app.emit("workspace://synced", 1);
+                                change_events::emit_stored_after(&app, &store, before);
+                            }
                             Ok(false) => {}
                             Err(e) => eprintln!("p2p: apply: {e}"),
                         }
@@ -18131,6 +18137,11 @@ pub fn run() {
                 let tray = build_tray_icon(&app.handle())?;
                 app.manage(tray);
             }
+
+            // Scoped `workspace://changed` events for what this device
+            // appends (what a pull stores is told by the sync loop).
+            let local_changes = app.state::<AppState>().service.lock().unwrap().subscribe();
+            change_events::spawn_local(app.handle().clone(), local_changes);
 
             // Always run the background sync loop: it idles (local-only) until a
             // relay is configured and reconnects live when Settings change.
