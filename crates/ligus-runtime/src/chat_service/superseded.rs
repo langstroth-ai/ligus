@@ -28,6 +28,32 @@ impl ChatService {
         }
         out
     }
+
+    /// Tests only: this device's claim of `trigger_id`, drafted now (at the
+    /// log head it holds) and delivered later, that sorts first among claims
+    /// made at the same point (the lowest event id): a device racing the
+    /// holder across a relay outage. Store it with [`Self::ingest_drafted`].
+    #[cfg(any(test, feature = "test-presence"))]
+    pub fn draft_racing_claim(
+        &mut self,
+        session_id: Uuid,
+        workspace_id: Uuid,
+        trigger_id: Uuid,
+    ) -> super::Result<ligus_core::SessionEventEnvelope> {
+        let claim =
+            ligus_core::SessionEvent::TurnClaimed { trigger_id, device_id: self.device_id, epoch: 1, supersedes: None, repo_id: None };
+        let mut env = self.draft_signed(session_id, workspace_id, claim)?;
+        env.event_id = Uuid::from_u128(1);
+        ligus_core::crypto::sign_envelope(&mut env, self.device_id, &self.keypair);
+        Ok(env)
+    }
+
+    /// Tests only: store an envelope drafted earlier as if a peer sent it
+    /// (the next sync pushes it).
+    #[cfg(any(test, feature = "test-presence"))]
+    pub fn ingest_drafted(&mut self, env: &ligus_core::SessionEventEnvelope) -> super::Result<bool> {
+        Ok(self.store.ingest(env)?)
+    }
 }
 
 #[cfg(test)]
@@ -49,7 +75,13 @@ mod tests {
         let other = svc.post_user_message(chat, wid, "and this").unwrap().id;
         // Device B claims at the same time; its claim sorts first.
         let (device_b, key_b) = (Uuid::new_v4(), SigningKeypair::generate().unwrap());
-        let mut claim = svc.draft_signed(chat, wid, SessionEvent::TurnClaimed { trigger_id: trigger, device_id: device_b, epoch: 0, supersedes: None, repo_id: None }).unwrap();
+        let mut claim = svc
+            .draft_signed(
+                chat,
+                wid,
+                SessionEvent::TurnClaimed { trigger_id: trigger, device_id: device_b, epoch: 0, supersedes: None, repo_id: None },
+            )
+            .unwrap();
         claim.event_id = Uuid::from_u128(1);
         ligus_core::crypto::sign_envelope(&mut claim, device_b, &key_b);
         fn live(_: Uuid) -> bool {

@@ -138,6 +138,24 @@ sequenceDiagram
   Note over C: reply mentions another @agent → cascade (bounded);<br/>reply @you-mentions its requester → native notification (requester only)
 ```
 
+### Turns on an always-on host
+
+`ligus worker` runs its whole loop on the host runtime
+(`ligus-runtime/src/host_runtime.rs`). Each round it beats, syncs, runs the
+post-sync hooks (replies whose completion failed earlier, admissions, blob
+renewals, apply requests), then a dispatch pass: it finds the turns for the
+agents placed on it, gates them, claims them (`ChatService::dispatch_turn`)
+and runs each claimed turn through `turn_engine::run`. While a turn runs it
+keeps syncing, so a Stop pressed on another device, or a claim another
+device won, stops the turn. A shutdown lets the turn in flight finish for a
+grace period, then stops it.
+
+What differs per host is its `HostProfile`: the transport, placement, how
+an agent's runtime resolves, the repo gate, the turn's gates, the MCP
+catalogue and the notification sink. The worker's profile is `BoxProfile`
+(`ligus-cli/src/worker.rs`). `ligus serve` runs the same dispatch pass from
+its own loop; the desktop still has its own turn path.
+
 ---
 
 ## 5. IPC contract & type safety

@@ -11,6 +11,11 @@
 //! back as a review-gated `FileDiff` proposal on the chat, synced like the
 //! desktop's per-turn proposals.
 //!
+//! The loop itself (sync, post-sync hooks, dispatch, claims, stops) is the
+//! host runtime's (`ligus_runtime::host_runtime`); this box supplies its
+//! profile ([`BoxProfile`]): placement, runtime resolution, the repo gate,
+//! the turn's gates and the MCP catalogue.
+//!
 //! The chat service is shared behind a mutex and only locked for short,
 //! synchronous store operations — never across a model call — so an HTTP API
 //! running beside the worker stays responsive while a turn streams.
@@ -19,50 +24,21 @@ use std::collections::HashSet;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, Result};
 use ligus_core::{workspace_config_session_id, ChatSession, ModelProviderKind, WorkspaceAgent, WorkspaceRuntime};
+use ligus_runtime::host_runtime::{told, GatedRepo, HostProfile, Placement, PreparedTurn};
 use ligus_runtime::ligus_mcp::{LigusHost, LigusMcp};
-use ligus_runtime::{pending_turns, resolve_workspace_credential, turns_for, ChatService, PendingMention, ResolvedRuntime};
+use ligus_runtime::{resolve_workspace_credential, turns_for, ChatService, McpServerSpec, PendingMention, ResolvedRuntime};
 use uuid::Uuid;
 
 use crate::reply::{self, ToolSettings};
-use ligus_runtime::turn_engine::{self, Checkout, EngineOptions, Responder, ToolOptions, TurnHost, TurnInput};
+use ligus_runtime::turn_engine::{Checkout, EngineOptions, Responder, ToolOptions, TurnInput};
 use crate::repos::{repos_dir, RepoBindings};
 use crate::Config;
 
-/// Lifecycle of one agent turn, as reported to a [`TurnSink`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TurnState {
-    Queued,
-    Running,
-    Done,
-    Error,
-}
-
-impl TurnState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            TurnState::Queued => "queued",
-            TurnState::Running => "running",
-            TurnState::Done => "done",
-            TurnState::Error => "error",
-        }
-    }
-}
-
-/// Live observer of the worker's turns. Every method defaults to a no-op.
-pub trait TurnSink: Send + Sync {
-    /// A turn changed state.
-    fn status(&self, _chat: Uuid, _agent: Uuid, _state: TurnState, _detail: Option<&str>) {}
-    /// A streamed reply fragment for message `message` in `chat`.
-    fn delta(&self, _chat: Uuid, _message: Uuid, _text: &str) {}
-    /// The store changed (a reply began or completed, a proposal was filed).
-    fn changed(&self) {}
-}
-
-/// The silent sink `ligus worker` uses.
-pub struct NoSink;
-impl TurnSink for NoSink {}
+/// The turn lifecycle, its sink and the dispatch state live in the host
+/// runtime; serve reaches them through here.
+pub use ligus_runtime::host_runtime::{DrainState, NoSink, TurnSink, TurnState};
 
 /// Everything a drain pass needs besides the service.
 pub struct WorkerCtx<'a> {
@@ -83,15 +59,6 @@ pub struct WorkerCtx<'a> {
     /// serve` stops them when a shutdown's grace runs out). `None`: turns
     /// can't be stopped.
     pub stops: Option<std::sync::Arc<ligus_runtime::turn_engine::TurnStops>>,
-}
-
-/// What the drain loop remembers between ticks.
-#[derive(Default)]
-pub struct DrainState {
-    /// Turns (mention, agent) that hard-failed here (not retried). Keyed
-    /// by agent too: "@coder @reviewer …" is two turns, and one failing
-    /// doesn't drop the other.
-    pub failed: HashSet<(Uuid, Uuid)>,
 }
 
 /// Where a headless host's chat service lives, for its Ligus MCP server.
@@ -446,155 +413,146 @@ pub fn agent_workspace_runtime(
     Ok((rt, wr.id.clone()))
 }
 
-/// One drain pass: answer every queued mention for an agent this worker hosts
-/// that another device hasn't already claimed. Returns `Err` only on a
-/// tick-fatal store error (the caller logs and retries) — per-mention failures
-/// are isolated so one bad mention can't abort the whole pass.
+/// This box as a host runtime profile: `ligus worker` runs its whole loop
+/// on it ([`ligus_runtime::host_runtime::HostRuntime`]); `ligus serve`
+/// runs only its dispatch pass ([`drain_tick`]) from its own loop.
+pub struct BoxProfile<'a> {
+    pub ctx: &'a WorkerCtx<'a>,
+    pub svc: &'a Mutex<ChatService>,
+    pub sink: &'a dyn TurnSink,
+    /// The service again, owned, for the presence beat's off-loop host
+    /// refresh. `None`: no beat (serve beats from its own loop).
+    pub beat: Option<std::sync::Arc<Mutex<ChatService>>>,
+}
+
+impl HostProfile for BoxProfile<'_> {
+    fn name(&self) -> &str {
+        "worker"
+    }
+    fn workspace(&self) -> Uuid {
+        self.ctx.ws
+    }
+    fn service(&self) -> &Mutex<ChatService> {
+        self.svc
+    }
+    fn stops(&self) -> Option<&std::sync::Arc<ligus_runtime::turn_engine::TurnStops>> {
+        self.ctx.stops.as_ref()
+    }
+    fn ligus(&self) -> Option<std::sync::Arc<LigusMcp>> {
+        self.ctx.ligus.clone()
+    }
+    fn sink(&self) -> &dyn TurnSink {
+        self.sink
+    }
+
+    fn syncs(&self) -> bool {
+        self.ctx.cfg.relay_url.is_some()
+    }
+    async fn sync_round(&self) -> Result<()> {
+        crate::sync_once(self.ctx.cfg).await.map(|_| ())
+    }
+    async fn beat(&self) {
+        let Some(svc) = &self.beat else { return };
+        // Readiness and offers (workspace model v3, 5.1), off the loop.
+        let (sv, ws, id) = (svc.clone(), self.ctx.ws, self.ctx.my_host.to_string());
+        drop(tokio::task::spawn_blocking(move || crate::refresh_own_host(&sv, ws, &id)));
+        let beat = lock(svc).signed_beat(ws, Vec::new());
+        crate::publish_beat(self.ctx.cfg, &beat).await;
+    }
+    fn apply_requests(&self) {
+        apply_tick(self.ctx, self.svc);
+    }
+
+    fn placement(&self, svc: &mut ChatService) -> Result<Placement> {
+        let ws = self.ctx.ws;
+        // Liveness is published to the relay's presence channel by the
+        // host's own loop, not the log.
+        let config = svc.load_in(ws, workspace_config_session_id(ws))?;
+        let rules4 = config.as_ref().is_some_and(|c| c.authz.rules >= ligus_core::authz::RULES_V4);
+        let offers = if rules4 { ligus_runtime::host_offers::offers_now(ligus_runtime::host_offers::HostRole::Box, Some(ws)) } else { Vec::new() };
+        let placed: Vec<WorkspaceAgent> = config
+            .map(|s| s.workspace_agents)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|a| placed_here(a, self.ctx.my_host, rules4, &offers))
+            .collect();
+        let mut runtimes = svc.list_workspace_runtimes(ws)?;
+        runtimes.extend(local_runtimes(&self.ctx.cfg.data_dir));
+        // Rules 4: an agent's own run spec resolves through this host's own
+        // offers, never the catch-all.
+        if rules4 {
+            runtimes.extend(spec_runtimes(ws, &placed, &offers));
+        }
+        // Never a silent substitute (workspace model v3, 5.4): an agent this
+        // host can't resolve is refused before any claim, and the beat says
+        // why, so the sender's chat shows "can't run" with the reason.
+        let refusals: Vec<ligus_core::outcome::AgentRefusal> = placed.iter().filter_map(|a| refusal_for(ws, &runtimes, a)).collect();
+        let refused_ids: HashSet<Uuid> = refusals.iter().map(|r| r.agent_id).collect();
+        ligus_runtime::host_offers::set_refused_agents(ws, refusals);
+        let hosted: HashSet<Uuid> = placed.iter().map(|a| a.id).filter(|id| !refused_ids.contains(id)).collect();
+        // A pool agent is placed on every host that offers its source: its
+        // turns are contested, so a claim runs only once it has settled
+        // over the relay (never two hosts at once).
+        let pooled: HashSet<Uuid> = placed.iter().filter(|a| matches!(a.placement, Some(ligus_core::agent_run::Placement::Pool))).map(|a| a.id).collect();
+        Ok(Placement { hosted, pooled, runtimes })
+    }
+    fn live_hosts(&self, svc: &ChatService) -> Option<HashSet<Uuid>> {
+        let p = self.ctx.presence?;
+        let now = ligus_core::Timestamp::now();
+        Some(svc.list_hosts(self.ctx.ws).unwrap_or_default().iter().filter(|h| p.is_online(h, &now)).filter_map(|h| Uuid::parse_str(&h.id).ok()).collect())
+    }
+
+    fn resolve_runtime(&self, s: &ChatSession, agent: &WorkspaceAgent, placement: &Placement) -> Result<(ResolvedRuntime, String)> {
+        // Never silently on another model: the chat says when the catch-all
+        // stands in (once per chat). A turn with no runtime here was refused
+        // before its claim, and the beat says why (workspace model v3, 5.4).
+        let found = runtime_for(&placement.runtimes, agent);
+        if let Some(note) = runtime_note(agent, found).filter(|_| found.is_some() && catch_all_first_time(s.id, agent)) {
+            let _ = lock(self.svc).post_system_note(s.id, s.workspace_id, note);
+            self.sink.changed();
+        }
+        if found.is_none() {
+            // The mention goes to the failed set; nothing is written.
+            return Err(told(format!("refused: this host doesn't have runtime '{}'", agent.runtime_id)));
+        }
+        agent_workspace_runtime(s.workspace_id, &placement.runtimes, agent)
+    }
+    async fn repo_gate(&self, s: &ChatSession) -> std::result::Result<GatedRepo, String> {
+        let r = crate::repos_cmd::repo_for_turn(&self.ctx.cfg.data_dir, self.svc, s, self.ctx.host_label).await?;
+        Ok(GatedRepo {
+            context: r.context,
+            // Only a bound checkout is ever a turn's directory: never the
+            // service's own cwd. A read-only turn with no worktree runs in a
+            // fresh per-turn scratch dir (`executor::prepare`).
+            checkout: Checkout { context: String::new(), workspace_root: None, repo_root: r.repo_root, base: r.base.map(|(_, tip, base)| (tip, base)) },
+        })
+    }
+    async fn prepare_turn(
+        &self,
+        s: &ChatSession,
+        agent: &WorkspaceAgent,
+        pm: &PendingMention,
+        runtime: (ResolvedRuntime, String),
+        repo: &GatedRepo,
+    ) -> Result<PreparedTurn> {
+        prepare_turn(self, s, agent, pm, runtime, repo).await
+    }
+    fn mcp_catalogue(&self) -> Result<Vec<McpServerSpec>> {
+        crate::mcp_config::load_from_env()
+    }
+}
+
+/// One dispatch pass of `ligus serve`'s worker: answer every queued mention
+/// for an agent this box hosts that another device hasn't already claimed
+/// (see [`ligus_runtime::host_runtime::dispatch_pass`]). Returns `Err` only on
+/// a pass-fatal store error (the caller logs and retries).
 pub async fn drain_tick(
     ctx: &WorkerCtx<'_>,
     svc: &Mutex<ChatService>,
     drain: &mut DrainState,
     sink: &dyn TurnSink,
 ) -> Result<()> {
-    let failed = &mut drain.failed;
-    // Bound the hard-failed set over a long uptime — past a generous cap,
-    // drop it so transiently-failed mentions get another chance and memory
-    // can't creep unbounded.
-    if failed.len() >= 8192 {
-        failed.clear();
-    }
-    let (work, runtimes, refused) = {
-        let mut svc = lock(svc);
-        // A box that can't write (revoked, or awaiting its owner's approval)
-        // can't claim or answer anything either.
-        if svc.write_block().is_some() {
-            return Ok(());
-        }
-        // Liveness is published to the relay's presence channel by the caller
-        // (`ligus serve`'s presence loop, `ligus worker`'s loop), not the log.
-        let config = svc.load_in(ctx.ws, workspace_config_session_id(ctx.ws))?;
-        let rules4 = config.as_ref().is_some_and(|c| c.authz.rules >= ligus_core::authz::RULES_V4);
-        let offers = if rules4 { ligus_runtime::host_offers::offers_now(ligus_runtime::host_offers::HostRole::Box, Some(ctx.ws)) } else { Vec::new() };
-        let placed: Vec<WorkspaceAgent> = config
-            .map(|s| s.workspace_agents)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|a| placed_here(a, ctx.my_host, rules4, &offers))
-            .collect();
-        let mut runtimes = svc.list_workspace_runtimes(ctx.ws)?;
-        runtimes.extend(local_runtimes(&ctx.cfg.data_dir));
-        // Rules 4: an agent's own run spec resolves through this host's own
-        // offers, never the catch-all.
-        if rules4 {
-            runtimes.extend(spec_runtimes(ctx.ws, &placed, &offers));
-        }
-        // Never a silent substitute (workspace model v3, 5.4): an agent this
-        // host can't resolve is refused before any claim, and the beat says
-        // why, so the sender's chat shows "can't run" with the reason.
-        let refusals: Vec<ligus_core::outcome::AgentRefusal> = placed.iter().filter_map(|a| refusal_for(ctx.ws, &runtimes, a)).collect();
-        let refused_ids: HashSet<Uuid> = refusals.iter().map(|r| r.agent_id).collect();
-        ligus_runtime::host_offers::set_refused_agents(ctx.ws, refusals);
-        let hosted: HashSet<Uuid> = placed.iter().map(|a| a.id).filter(|id| !refused_ids.contains(id)).collect();
-        // A pool agent is placed on every host that offers its source: its
-        // turns are contested, so a claim runs only once it has settled
-        // over the relay (never two hosts at once).
-        let pooled: HashSet<Uuid> = placed.iter().filter(|a| matches!(a.placement, Some(ligus_core::agent_run::Placement::Pool))).map(|a| a.id).collect();
-        let mut candidates: Vec<PendingMention> = Vec::new();
-        // This workspace's chats, each read as (workspace, chat).
-        for id in svc.store().sessions_of_workspace(ctx.ws)? {
-            // Skip a session that fails to load rather than aborting the whole tick.
-            let s = match svc.load_in(ctx.ws, id) {
-                Ok(Some(s)) => s,
-                Ok(None) => continue,
-                Err(e) => {
-                    eprintln!("worker: load {id} failed: {e}");
-                    continue;
-                }
-            };
-            // Only this workspace's chats: the store may still hold another
-            // workspace's events (an older client pushed them into the room).
-            if s.workspace_id != ctx.ws || id == workspace_config_session_id(s.workspace_id) {
-                continue;
-            }
-            // Mentions, @mention cascades and Ligus hand-offs (D.4.1).
-            candidates.extend(
-                pending_turns(&s)
-                    .into_iter()
-                    .filter(|pm| hosted.contains(&pm.agent_id) && !failed.contains(&(pm.message_id, pm.agent_id))),
-            );
-        }
-        // The device-keyed dispatcher (design repos-and-checkouts 11): this
-        // host is eligible for every mention of an agent it hosts. It claims
-        // with its signed coverage of the chat's repo (the repo gate's own
-        // check, read-only, before claiming: review F8), waits while a
-        // covering host goes first, and hands over a turn whose holder went
-        // silent. Back off when another device holds it.
-        let roster = svc.workspace_roster(ctx.ws).ok();
-        let online: HashSet<Uuid> = match ctx.presence {
-            Some(p) => {
-                let now = ligus_core::Timestamp::now();
-                svc.list_hosts(ctx.ws).unwrap_or_default().iter().filter(|h| p.is_online(h, &now)).filter_map(|h| Uuid::parse_str(&h.id).ok()).collect()
-            }
-            None => HashSet::new(),
-        };
-        let live = |d: Uuid| ctx.presence.is_none() || online.contains(&d);
-        let mut work = Vec::new();
-        let mut refused = false;
-        for pm in candidates {
-            let Some(s) = svc.load_in(ctx.ws, pm.session_id)? else { continue };
-            // Agent access controls: this host runs the agent on its own
-            // credentials, so who may use it (and its daily budgets) is
-            // decided here, before claiming. A refused turn is answered with
-            // a short note and drops out of the queue.
-            match svc.gate_agent_turn(pm.session_id, s.workspace_id, pm.message_id, pm.agent_id) {
-                Ok(Ok(_)) => {}
-                Ok(Err(note)) => {
-                    eprintln!("worker: @{} in {} refused: {note}", pm.agent_name, pm.session_id);
-                    // Told after the service is released (the sink reads it).
-                    refused = true;
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("worker: access check for {} failed: {e}", pm.message_id);
-                    continue;
-                }
-            }
-            let coverage = match roster.as_ref() {
-                Some(r) => ligus_runtime::repos::dispatch_coverage(svc.store(), svc.device_id(), &s, r, &ligus_runtime::repos::cloning()),
-                None => ligus_core::dispatch::Coverage::NoRepo,
-            };
-            // The same claim key the desktop uses (a hand-off is keyed by
-            // its receiver), and the service's own wait clock per holder.
-            let receiver = ligus_runtime::claim_receiver(&s, &pm);
-            let contested = ctx.cfg.relay_url.is_some() && pooled.contains(&pm.agent_id);
-            let dctx = ligus_runtime::DispatchCtx { eligible: true, coverage, waited: std::time::Duration::ZERO, holder_live: &live, contested };
-            match svc.dispatch_turn(pm.session_id, s.workspace_id, pm.message_id, receiver, dctx) {
-                Ok(ligus_core::dispatch::Step::Run) => work.push(pm),
-                Ok(_) => {}
-                Err(e) => eprintln!("worker: claim {} failed: {e}", pm.message_id),
-            }
-        }
-        (work, runtimes, refused)
-    };
-    if refused {
-        sink.changed();
-    }
-    for pm in &work {
-        sink.status(pm.session_id, pm.agent_id, TurnState::Queued, None);
-    }
-    for pm in work {
-        // Shutting down: the rest waits for the next start.
-        if ctx.stops.as_ref().is_some_and(|s| s.is_closed()) {
-            sink.status(pm.session_id, pm.agent_id, TurnState::Done, Some("the host is shutting down"));
-            continue;
-        }
-        if let Err(e) = run_turn(ctx, svc, &runtimes, &pm, sink).await {
-            eprintln!("worker: @{} in {} failed: {e:#}", pm.agent_name, pm.session_id);
-            failed.insert((pm.message_id, pm.agent_id));
-            sink.status(pm.session_id, pm.agent_id, TurnState::Error, Some(&e.to_string()));
-        }
-    }
-    Ok(())
+    ligus_runtime::host_runtime::dispatch_pass(&BoxProfile { ctx, svc, sink, beat: None }, drain).await
 }
 
 /// Apply every open request that names this host (Phase B, "Apply on
@@ -699,127 +657,34 @@ pub(crate) fn through_trigger(s: &ChatSession, trigger: Uuid) -> ChatSession {
     s
 }
 
-async fn run_turn(
-    ctx: &WorkerCtx<'_>,
-    svc: &Mutex<ChatService>,
-    runtimes: &[WorkspaceRuntime],
+/// Build a claimed turn on this box: the transcript through its trigger,
+/// the system prompt, the author, shell and sandbox gates, and the turn's
+/// sandbox policy. A refusal posts its note and is a told error.
+async fn prepare_turn(
+    p: &BoxProfile<'_>,
+    s: &ChatSession,
+    agent: &WorkspaceAgent,
     pm: &PendingMention,
-    sink: &dyn TurnSink,
-) -> Result<()> {
-    let result = run_claimed_turn(ctx, svc, runtimes, pm, sink).await;
-    if let Err(e) = &result {
-        if note_untold_failure(svc, ctx.ws, pm, e) {
-            sink.changed();
-        }
-    }
-    result
-}
-
-/// A turn failure the chat already shows (a gate's note, the reply's own
-/// error, a shutdown), so [`run_turn`] posts nothing more.
-#[derive(Debug)]
-struct Told(String);
-
-impl std::fmt::Display for Told {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Told {}
-
-fn told(why: impl Into<String>) -> anyhow::Error {
-    anyhow::Error::new(Told(why.into()))
-}
-
-/// A claimed turn that failed before its reply existed (its runtime didn't
-/// resolve, the MCP config is broken, the engine failed before the
-/// placeholder): the host's status beat never reaches the relay, so every
-/// device would show it thinking forever. Post "@x did not run: …" in the
-/// chat, unless the failure is already shown there or the agent answered the
-/// trigger after all (an access refusal answers it). The failed set keeps it
-/// from running, and the note from repeating, every tick. Returns whether a
-/// note was posted.
-fn note_untold_failure(svc: &Mutex<ChatService>, ws: Uuid, pm: &PendingMention, e: &anyhow::Error) -> bool {
-    if e.downcast_ref::<Told>().is_some() {
-        return false;
-    }
-    let mut g = lock(svc);
-    let Ok(Some(s)) = g.load_in(ws, pm.session_id) else { return false };
-    if !ligus_runtime::turn_dispatch::turn_still_open_for(&s, pm.message_id, Some(pm.agent_id)) {
-        return false;
-    }
-    // The outermost message only: its causes (a parse error quoting a config
-    // line) stay in the host's log, never in the synced chat.
-    let reason = e.to_string();
-    let reason = reason.trim().trim_end_matches('.');
-    g.post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", pm.agent_name)).is_ok()
-}
-
-async fn run_claimed_turn(
-    ctx: &WorkerCtx<'_>,
-    svc: &Mutex<ChatService>,
-    runtimes: &[WorkspaceRuntime],
-    pm: &PendingMention,
-    sink: &dyn TurnSink,
-) -> Result<()> {
-    // `Queued` was already reported: every exit must end in Done or Error, or
-    // the phone's turn strip waits forever.
-    // The chat of this worker's workspace: its log is (workspace, chat).
-    let Some(s) = lock(svc).load_in(ctx.ws, pm.session_id)? else {
-        sink.status(pm.session_id, pm.agent_id, TurnState::Done, Some("chat no longer exists"));
-        return Ok(());
-    };
-    let Some(agent) = s.workspace_agents.iter().find(|a| a.id == pm.agent_id).cloned() else {
-        sink.status(pm.session_id, pm.agent_id, TurnState::Done, Some("agent no longer exists"));
-        return Ok(());
-    };
-    // Never silently on another model: the chat says when the catch-all
-    // stands in (once per chat). A turn with no runtime here was refused
-    // before its claim, and the beat says why (workspace model v3, 5.4).
-    let found = runtime_for(runtimes, &agent);
-    if let Some(note) = runtime_note(&agent, found).filter(|_| found.is_some() && catch_all_first_time(s.id, &agent)) {
-        let _ = lock(svc).post_system_note(s.id, s.workspace_id, note);
-        sink.changed();
-    }
-    if found.is_none() {
-        // The mention goes to the failed set; nothing is written.
-        return Err(told(format!("refused: this host doesn't have runtime '{}'", agent.runtime_id)));
-    }
-    let (mut rt, rt_label) = agent_workspace_runtime(s.workspace_id, runtimes, &agent)?;
-    // The gateway's attribution (when its operator turned it on) hashes these.
-    if let Some(g) = rt.gateway.as_mut() {
-        g.workspace_id = Some(s.workspace_id);
-        g.agent_id = Some(agent.id);
-    }
-    // The host-side repo gate (repos-and-checkouts 5.3, review F8): a chat
-    // with a repo runs only in this box's confirmed checkout of it, never
-    // in other code; the turn is already claimed, so waiting on a clone is
-    // safe.
-    let repo_turn = match crate::repos_cmd::repo_for_turn(&ctx.cfg.data_dir, svc, &s, ctx.host_label).await {
-        Ok(r) => r,
-        Err(reason) => {
-            let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
-            sink.changed();
-            return Err(told("refused by the repo gate"));
-        }
-    };
-    let mut turns = turns_for(&through_trigger(&s, pm.message_id), Some(agent.id), &agent.name);
+    runtime: (ResolvedRuntime, String),
+    repo: &GatedRepo,
+) -> Result<PreparedTurn> {
+    let (rt, rt_label) = runtime;
+    let mut turns = turns_for(&through_trigger(s, pm.message_id), Some(agent.id), &agent.name);
     let (head, me) = {
-        let g = lock(svc);
+        let g = lock(p.svc);
         (g.attachment_rules(s.workspace_id).unwrap_or_default(), g.author().id.clone())
     };
-    crate::materialize_turns(ctx.cfg, &s, &head, &me, &mut turns).await;
+    crate::materialize_turns(p.ctx.cfg, s, &head, &me, &mut turns).await;
     let system = format!(
         "You are @{}, an agent in a Ligus workspace chat. Reply to the latest message concisely and helpfully.\n\n{}\n\n{}",
         agent.name,
-        ligus_runtime::prompt::runtime_identity_block(&rt, &format!("worker {}", ctx.host_label)),
+        ligus_runtime::prompt::runtime_identity_block(&rt, &format!("worker {}", p.ctx.host_label)),
         // Which checkout (and branch) this turn's files come from, re-read
         // every turn: the phone can switch a chat's repo between turns.
-        repo_turn.context
+        repo.context
     );
     // Who the turn answers (what the reply's `@you` means).
-    let system = match ligus_runtime::prompt::requester_guidance(&s, Some(pm.message_id)) {
+    let system = match ligus_runtime::prompt::requester_guidance(s, Some(pm.message_id)) {
         g if g.is_empty() => system,
         g => format!("{system}\n\n{g}"),
     };
@@ -832,13 +697,13 @@ async fn run_claimed_turn(
     // config roster at its frontier), not today's; an agent's message (a
     // hand-off, an @mention cascade) has none of its own and resolves to the
     // lowest of the humans behind its chain (the rule every host shares).
-    let author_role = lock(svc).trigger_author_role_in(ctx.ws, pm.session_id, pm.message_id).ok().flatten();
+    let author_role = lock(p.svc).trigger_author_role_in(p.ctx.ws, pm.session_id, pm.message_id).ok().flatten();
     // Phase C: the shell is the Owner's (every person behind the turn a
     // workspace Owner), or an Owner granted it to this agent.
-    let shell_role = lock(svc).trigger_shell_role_in(ctx.ws, pm.session_id, pm.message_id).ok().flatten();
+    let shell_role = lock(p.svc).trigger_shell_role_in(p.ctx.ws, pm.session_id, pm.message_id).ok().flatten();
     // The signed grants, when this host applies them (`LIGUS_SANDBOX_GRANTS`;
     // by default only on the workspace Owner's own hosts).
-    let grants = lock(svc).sandbox_grants_here(s.workspace_id, ligus_runtime::sandbox::grants_setting_from_env()).0;
+    let grants = lock(p.svc).sandbox_grants_here(s.workspace_id, ligus_runtime::sandbox::grants_setting_from_env()).0;
     let shell_allowed = ligus_runtime::author_gate::shell_allowed(shell_role, grants.shell_granted(agent.id));
     let mut rt = rt;
     let min_role = reply::mcp_min_role(ligus_runtime::author_gate::turn_writes(rt.provider, &rt.args));
@@ -854,7 +719,7 @@ async fn run_claimed_turn(
             Some(_) => ligus_core::signal::GuardSubject::Nestmate,
             None => ligus_core::signal::GuardSubject::Unknown,
         };
-        let _ = lock(svc).record_signal(
+        let _ = lock(p.svc).record_signal(
             s.workspace_id,
             Some(s.id),
             &ligus_core::signal::GuardSignal::GuardDecision {
@@ -869,58 +734,53 @@ async fn run_claimed_turn(
 
     // The workspace's sandbox envelope (dearth mode, a chat lockdown): enforce
     // it for this runtime or refuse the turn, exactly as the desktop does.
-    let envelope = ligus_core::sandbox::envelope_for_session(&s);
+    let envelope = ligus_core::sandbox::envelope_for_session(s);
     let enforcement = ligus_runtime::sandbox::enforce(rt.provider, &envelope, &Vec::new());
     if let Some(reason) = enforcement.refuse {
-        let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
-        sink.changed();
+        let _ = lock(p.svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
+        p.sink.changed();
         // An error puts the mention in the failed set, so it isn't retried
         // (and the note re-posted) every tick.
         return Err(told("refused by the workspace sandbox"));
     }
     if let ligus_runtime::author_gate::GatePlan::Refuse(reason) = &gate_plan {
-        let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
-        sink.changed();
+        let _ = lock(p.svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
+        p.sink.changed();
         return Err(told("refused by the tool role gate"));
     }
     // This box's person may have turned the sandbox off for their own
     // turns (`ligus sandbox off`): only this agent's owner's turns that only
     // they started, where the workspace allows it (`sandbox_off::decide`).
-    let off = lock(svc).unsandboxed_turn(ctx.ws, pm.session_id, Some(pm.message_id), Some(agent.id));
+    let off = lock(p.svc).unsandboxed_turn(p.ctx.ws, pm.session_id, Some(pm.message_id), Some(agent.id));
     if let ligus_runtime::sandbox_off::Decision::SandboxBack(note) = &off {
         if ligus_runtime::sandbox_off::note_once(s.id) {
-            let _ = lock(svc).post_system_note(s.id, s.workspace_id, note.clone());
+            let _ = lock(p.svc).post_system_note(s.id, s.workspace_id, note.clone());
         }
     }
     let unsandboxed = off.guard();
     // No OS sandbox on this box: a CLI agent turn is refused at any tier
     // (unless its person cleared it to run without one, above).
     if let Err(reason) = ligus_runtime::executor::turn_allowed_for(rt.provider, unsandboxed) {
-        let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
-        sink.changed();
+        let _ = lock(p.svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
+        p.sink.changed();
         return Err(told("refused: no agent sandbox on this host"));
     }
     // Without the shell the CLI runs without its shell tool; one that can't
     // drop it is refused.
     if let Err(reason) = ligus_runtime::author_gate::gate_shell(rt.provider, &mut rt.args, shell_allowed) {
-        let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
-        sink.changed();
+        let _ = lock(p.svc).post_system_note(s.id, s.workspace_id, format!("@{} did not run: {reason}", agent.name));
+        p.sink.changed();
         return Err(told("refused: no shell for this turn"));
     }
     rt.args.extend(enforcement.extra_args);
-    let mut tool_settings = ctx.settings.clone();
+    let mut tool_settings = p.ctx.settings.clone();
     tool_settings.run_command &= enforcement.allow_run_command && shell_allowed;
 
     // The MCP servers this turn may reach (`LIGUS_MCP_CONFIG`, narrowed by
-    // the envelope), read only for a runtime that lists them (the Anthropic
-    // tool loop, an HTTP runtime that runs the tool loop): a broken config
-    // fails such a turn, as before, and never a CLI agent's.
+    // the envelope) are read only for a runtime that lists them (the
+    // Anthropic tool loop, an HTTP runtime that runs the tool loop).
     let lists_mcp = (rt.provider == ModelProviderKind::Anthropic && rt.api_key.is_some()) || rt.runs_agent_tools();
-    let mcp_servers: Vec<_> = if allow_tools && lists_mcp {
-        crate::mcp_config::load_from_env().context("this host's MCP server config couldn't be loaded (see its log)")?.into_iter().filter(|s| envelope.egress.allows_mcp(&s.id)).collect()
-    } else {
-        Vec::new()
-    };
+    let wants_mcp = allow_tools && lists_mcp;
 
     // A file-mutating subprocess agent runs in an eagerly cut worktree (like
     // the desktop) so its edits return as a review-gated proposal. Only turns
@@ -941,32 +801,10 @@ async fn run_claimed_turn(
     // the turn engine keeps it only for turns every person behind is a
     // workspace Owner, under an open envelope.
     policy.github_login = ligus_runtime::executor::host_paths().github_login;
-
-    sink.status(s.id, agent.id, TurnState::Running, None);
-    println!("↳ @{} replying in {} …", ligus_runtime::display::shown(&agent.name), s.id);
-    let host = WorkerHost {
-        svc,
-        sink,
-        chat: s.id,
-        ligus: ctx.ligus.clone(),
-        mcp_servers,
-        // Only a bound checkout is ever a turn's directory: never the
-        // service's own cwd. A read-only turn with no worktree runs in a
-        // fresh per-turn scratch dir (`executor::prepare`).
-        checkout: Checkout {
-            context: String::new(),
-            workspace_root: None,
-            repo_root: repo_turn.repo_root.clone(),
-            base: repo_turn.base.as_ref().map(|(_, tip, base)| (tip.clone(), base.clone())),
-        },
-        agent_name: agent.name.clone(),
-    };
-    // This turn's own stop signal, registered while it runs.
-    let stop_guard = ctx.stops.as_ref().map(|t| t.register(s.id));
     let input = TurnInput {
         workspace_id: s.workspace_id,
         chat_id: s.id,
-        session: through_trigger(&s, pm.message_id),
+        session: through_trigger(s, pm.message_id),
         // Stamp the mention this reply answers, so pending_mentions correlates
         // it precisely even when several tasks target the same agent.
         reply_to: Some(pm.message_id),
@@ -996,96 +834,16 @@ async fn run_claimed_turn(
         // Never run a writing agent in place: on the always-on box that
         // would be the bound checkout itself, or the service's home.
         require_isolation: true,
-        stop: stop_guard.as_ref().map(|g| g.signal()),
+        // The runtime registers the turn's stop signal.
+        stop: None,
         timeout: turn_timeout(),
         options: EngineOptions { empty_reply_notice: true, warm_context_probe: true, ..Default::default() },
     };
-    // On the heap: the engine's future is large, and the serve worker's
-    // thread (a current-thread runtime) would carry it on its own stack,
-    // which overflowed on Windows.
-    let result = Box::pin(turn_engine::run(&host, input)).await;
-    drop(stop_guard);
-    match result {
-        Ok(outcome) => {
-            sink.changed();
-            if outcome.empty {
-                sink.status(s.id, agent.id, TurnState::Error, Some("the model returned an empty reply"));
-                println!("   @{} returned an empty reply", ligus_runtime::display::shown(&agent.name));
-            } else {
-                sink.status(s.id, agent.id, TurnState::Done, None);
-                println!("   @{} done", ligus_runtime::display::shown(&agent.name));
-            }
-            Ok(())
-        }
-        Err(e) if e.stopped => {
-            // A shutdown, or a person's Stop (a synced stop request): only
-            // a shutdown needs saying, so the asker knows to ask again.
-            let shutdown = ctx.stops.as_ref().is_some_and(|s| s.is_closed());
-            if e.message_id.is_some() && shutdown {
-                let _ = lock(svc).post_system_note(s.id, s.workspace_id, format!("@{} stopped: the host is shutting down. Ask again to retry.", agent.name));
-            }
-            sink.changed();
-            Err(told(e.message))
-        }
-        // The placeholder carries the error.
-        Err(e) if e.message_id.is_some() => {
-            sink.changed();
-            Err(told(e.message))
-        }
-        Err(e) => {
-            sink.changed();
-            Err(anyhow!("{}", e.message))
-        }
-    }
+    Ok(PreparedTurn { input, wants_mcp })
 }
 
-/// `ligus worker` / `ligus serve` as the turn engine's host.
-struct WorkerHost<'a> {
-    svc: &'a Mutex<ChatService>,
-    sink: &'a dyn TurnSink,
-    chat: Uuid,
-    ligus: Option<std::sync::Arc<LigusMcp>>,
-    mcp_servers: Vec<ligus_runtime::McpServerSpec>,
-    checkout: Checkout,
-    agent_name: String,
-}
-
-impl TurnHost for WorkerHost<'_> {
-    fn service(&self) -> &Mutex<ChatService> {
-        self.svc
-    }
-    fn mcp_servers(&self, _egress: &ligus_core::sandbox::EgressPolicy, _shell: bool) -> impl std::future::Future<Output = Vec<ligus_runtime::McpServerSpec>> + Send {
-        let servers = self.mcp_servers.clone();
-        async move { servers }
-    }
-    fn ligus(&self) -> Option<std::sync::Arc<LigusMcp>> {
-        self.ligus.clone()
-    }
-    fn checkout(&self, _session: &ChatSession, _message_id: Uuid) -> impl std::future::Future<Output = std::result::Result<Checkout, String>> + Send {
-        // The box's repo gate ran before the turn was posted.
-        let c = self.checkout.clone();
-        async move { Ok(c) }
-    }
-    fn isolation_refusal(&self, _author: &str) -> String {
-        format!(
-            "[error] @{} can edit files, so it only runs in an isolated worktree of a repository bound on this host \
-             (`ligus bind-repo`), and none could be cut for this chat",
-            self.agent_name
-        )
-    }
-    fn delta(&self, message_id: Uuid, text: &str) {
-        self.sink.delta(self.chat, message_id, text);
-    }
-    fn changed(&self) {
-        self.sink.changed();
-    }
-    fn error_text(&self, error: &str) -> String {
-        format!("provider: {error}")
-    }
-    fn timeout_text(&self, secs: u64) -> String {
-        format!("runtime timed out after {secs}s")
-    }
-}
+#[cfg(test)]
+use ligus_runtime::host_runtime::note_untold_failure;
 
 #[cfg(test)]
 mod tests {
