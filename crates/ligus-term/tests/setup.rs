@@ -51,6 +51,7 @@ async fn demo() -> Harness {
 /// `u`, then the flow's row.
 async fn open(h: &mut Harness, row: usize) {
     h.key(KeyCode::Char('u')).await;
+    h.setup_loaded().await;
     for _ in 0..row {
         h.key(KeyCode::Down).await;
     }
@@ -61,28 +62,20 @@ async fn open(h: &mut Harness, row: usize) {
 /// Wait for the flow's form (a slow machine answers after the harness's
 /// quiet spell).
 async fn formed(h: &mut Harness) {
-    for _ in 0..100 {
-        if matches!(&h.state.overlay, Some(Overlay::SetupFlow(w)) if w.form.is_some()) {
-            return;
-        }
-        h.settle().await;
-    }
+    // (A row that opens another screen has no form to wait for.)
+    h.until("the flow's form", |s| !matches!(&s.overlay, Some(Overlay::SetupFlow(w)) if w.form.is_none())).await;
 }
 
 /// Wait for a run to finish.
 async fn finished(h: &mut Harness) {
-    for _ in 0..100 {
-        if !matches!(&h.state.overlay, Some(Overlay::SetupFlow(w)) if matches!(w.stage, Stage::Running)) {
-            return;
-        }
-        h.settle().await;
-    }
+    h.until("the run to finish", |s| !matches!(&s.overlay, Some(Overlay::SetupFlow(w)) if matches!(w.stage, Stage::Running))).await;
 }
 
 #[tokio::test]
 async fn the_list_shows_each_flow_and_what_is_done() {
     let mut h = demo().await;
     h.key(KeyCode::Char('u')).await;
+    h.setup_loaded().await;
     let s = h.screen(W, H);
     for t in ["Add an agent", "Connect a tool", "Add a code folder", "Add a box", "Add a phone", "Invite a person", "Set up a relay"] {
         assert!(s.contains(t), "{t}\n{s}");
@@ -120,12 +113,7 @@ async fn the_list_leads_with_the_set_up_ligus_rows() {
 }
 
 async fn loaded(h: &mut Harness) {
-    for _ in 0..50 {
-        if h.state.setup_checklist.is_some() {
-            return;
-        }
-        h.settle().await;
-    }
+    h.setup_loaded().await;
 }
 
 /// Clean up: Remove from view writes its key only after the confirm; a
@@ -222,6 +210,7 @@ async fn an_agent_step_by_step() {
     assert!(h.screen(W, H).contains("enter Add @helper"), "the one button's words");
     snap(&h, "setup_agent_review", "Add an agent: ready to run");
     h.key(KeyCode::Enter).await;
+    finished(&mut h).await;
     let Stage::Done(o) = &wizard(&h).stage else { panic!("{:?}", wizard(&h).stage) };
     assert_eq!(o.exit, 0, "{o:?}");
     snap(&h, "setup_agent_done", "Add an agent: done");
@@ -301,6 +290,7 @@ async fn a_failed_check_shows_its_fix() {
     h.key(KeyCode::Enter).await;
     h.key(KeyCode::Enter).await;
     h.key(KeyCode::Enter).await;
+    finished(&mut h).await;
     let Stage::Done(o) = &wizard(&h).stage else { panic!("{:?}", wizard(&h).stage) };
     assert_eq!(o.exit, 3);
     let s = h.screen(W, H);
@@ -344,6 +334,7 @@ async fn a_tool_token_is_masked_and_never_shown() {
     let fx = format!("{:?}", probe.take_secrets());
     assert!(fx.contains("***") && !fx.contains("canary"), "{fx}");
     h.key(KeyCode::Enter).await;
+    finished(&mut h).await;
     let Stage::Done(o) = &wizard(&h).stage else { panic!("{:?}", wizard(&h).stage) };
     assert_eq!(o.exit, 0, "{o:?}");
     assert!(!o.json.to_string().contains("canary") && !format!("{o:?}").contains("canary"));
@@ -363,6 +354,7 @@ async fn an_invite_hands_off_to_a_person() {
     assert!(s.contains("A person does this"), "{s}");
     h.key(KeyCode::Enter).await;
     h.key(KeyCode::Enter).await;
+    finished(&mut h).await;
     let Stage::Done(o) = &wizard(&h).stage else { panic!("{:?}", wizard(&h).stage) };
     assert_eq!(o.exit, 4);
     let s = h.screen(W, H);
@@ -380,6 +372,7 @@ async fn a_phone_pairs_in_your_own_terminal() {
     open(&mut h, 4).await;
     h.key(KeyCode::Enter).await;
     h.key(KeyCode::Enter).await;
+    finished(&mut h).await;
     let Stage::Done(o) = &wizard(&h).stage else { panic!("{:?}", wizard(&h).stage) };
     assert_eq!(o.exit, 4);
     assert!(h.screen(W, H).contains("ligus pair"));
@@ -477,6 +470,7 @@ async fn a_dry_run_writes_nothing() {
     }
     h.key(KeyCode::Char('d')).await;
     h.key(KeyCode::Enter).await;
+    finished(&mut h).await;
     let Stage::Done(o) = &wizard(&h).stage else { panic!() };
     assert!(o.dry_run && o.exit == 0, "{o:?}");
     assert!(h.screen(W, H).contains("Dry run: nothing was written"));

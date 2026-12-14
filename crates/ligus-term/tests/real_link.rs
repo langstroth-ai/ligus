@@ -763,9 +763,12 @@ async fn a_linked_install_posts_after_its_old_member_is_removed() {
     assert_eq!(lt.b.linked_person().as_deref(), Some("Ana"));
     assert_eq!(lt.b.settings().await.unwrap().linked_to.as_deref(), Some("Ana"));
 
-    // The desktop removes the old member.
-    let zaz = a.b.members(&ws).await.unwrap().into_iter().find(|m| m.name == "zaz").unwrap();
-    a.b.remove_member(&ws, &zaz.id).await.unwrap();
+    // The redeem retires the old member into Ana (rules 3, identity model
+    // v2 8.3), and her desktop may have synced that already; where it
+    // hasn't, the desktop removes it.
+    if let Some(zaz) = a.b.members(&ws).await.unwrap().into_iter().find(|m| m.name == "zaz") {
+        let _ = a.b.remove_member(&ws, &zaz.id).await;
+    }
     until("lt to see zaz removed", || async { (!lt.b.members(&ws).await.unwrap().iter().any(|m| m.name == "zaz")).then_some(()) }).await;
 
     until("lt to see the desktop's chat", || async { lt.b.chats(&ws).await.unwrap().iter().any(|c| c.id == desk_chat.id).then_some(()) })
@@ -992,7 +995,12 @@ async fn the_linked_computer_follows_a_rename_and_cant_leave_for_its_person() {
     until("the laptop to take the name", || async { (laptop.b.device().device_name == "Ana's work laptop").then_some(()) }).await;
     let kept = tmp.path().join("laptop").join(ligus_term::backend::real::label::LABEL_FILE);
     assert_eq!(std::fs::read_to_string(&kept).unwrap().trim(), "Ana's work laptop");
-    assert!(laptop.saw(|e| matches!(e, ligus_term::backend::Event::DeviceRenamed { name } if name == "Ana's work laptop")));
+    // The toast's event follows the name (after the other workspaces get
+    // it) and reaches the test through its event task.
+    until("the rename event", || async {
+        laptop.saw(|e| matches!(e, ligus_term::backend::Event::DeviceRenamed { name } if name == "Ana's work laptop")).then_some(())
+    })
+    .await;
 
     // Its own rename afterwards is newer: it is not taken back.
     assert_eq!(laptop.b.rename_this_device("Laptop").await.unwrap(), "Laptop");

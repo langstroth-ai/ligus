@@ -108,6 +108,27 @@ impl Harness {
         }
     }
 
+    /// Feed effect results and backend events until `done` holds of the
+    /// state, then settle. Woken by each message, not a quiet spell: a slow
+    /// effect (a loaded runner) is waited for, however long it takes, up to
+    /// a bound only a hung test reaches.
+    pub async fn until(&mut self, what: &str, done: impl Fn(&State) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while !done(&self.state) {
+            tokio::select! {
+                Some(m) = self.rx.recv() => self.apply(m),
+                Some(e) = self.events.next() => self.apply(Msg::Event(e)),
+                _ = tokio::time::sleep_until(deadline) => panic!("timed out waiting for {what}"),
+            }
+        }
+        self.settle().await;
+    }
+
+    /// The Set up list's rows and its Set up Ligus checklist, both loaded.
+    pub async fn setup_loaded(&mut self) {
+        self.until("the Set up list", |s| s.setup_rows.is_some() && s.setup_checklist.is_some()).await;
+    }
+
     pub async fn key(&mut self, code: KeyCode) {
         self.send(Msg::Key(KeyEvent::new(code, KeyModifiers::NONE))).await;
     }
