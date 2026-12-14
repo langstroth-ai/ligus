@@ -233,6 +233,12 @@ jobs:
       - name: Doctests
         run: cargo test --locked --workspace --doc
 
+      # The benches still build (in the test profile, reusing the test
+      # build's artifacts); nothing else compiles them.
+      - name: Benches compile
+        if: runner.os == 'Linux'
+        run: cargo test --locked --workspace --benches --no-run
+
       # lt (ligus-term) keeps the gates it had as its own repository:
       # formatting, clippy with warnings denied (which also builds
       # examples/screenshots.rs), and a dependency-age check scoped to its
