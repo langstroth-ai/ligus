@@ -2,11 +2,11 @@ import type { ReactNode } from "react";
 import { waitsForHost } from "@/lib/sessionState";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAgents, useHasIssuerKey, useMcpServers, useMembers, useMyDevices, useMyProfile, usePresence, useProposals, useQueuedWork, useRules4Status, useRuntimes, useSkills, useSyncStatus, useVaults, useWorkspaceHosts, useWorkspaces } from "@/lib/queries";
 import { SetupAction } from "@/components/setup/SetupAction";
 import {
   listMembershipAudit,
   workspaceInvite,
-  listWorkspaces,
   removeMember,
   removeAndRevoke,
   setMemberRole,
@@ -17,7 +17,6 @@ import {
   workspaceListInvites,
   workspaceCreateInvite,
   workspaceRevokeInvite,
-  hasIssuerKey,
   generateAgentBootstrap,
   type InviteEntry,
   addVault,
@@ -29,18 +28,6 @@ import {
   withdrawApplyRequest,
   installMcpServer,
   installSkill,
-  listAgents,
-  listMcpServers,
-  listMembers,
-  myProfile,
-  presenceList,
-  listProposals,
-  listQueuedWork,
-  listRuntimes,
-  listSkills,
-  listVaults,
-  listWorkspaceHosts,
-  listMyDevices,
   previewVault,
   removeAgent,
   setAgentAvatar,
@@ -50,7 +37,6 @@ import {
   removeVault,
   setChatRuntime,
   setMcpEnabled,
-  syncStatus,
   onChatStream,
   voteProposal,
   refineProposal,
@@ -65,7 +51,6 @@ import {
   type WorkspaceHostDto,
   type WorkspaceAgentDto,
   deleteMemberAttachments,
-  workspaceRules4Status,
   runtimeEndpointMove,
   type EndpointRuntimeDto,
 } from "@/lib/ipc";
@@ -182,11 +167,7 @@ export function RightRail({
 
   // Badge the Review icon with proposals/gates awaiting a decision, so the
   // pending count is visible even from the collapsed-sidebar icon rail.
-  const railProposals = useQuery({
-    queryKey: ["proposals", sessionId],
-    queryFn: () => listProposals(sessionId),
-    enabled: Boolean(sessionId),
-  });
+  const railProposals = useProposals(sessionId, { enabled: Boolean(sessionId) });
   const paneBadges: Partial<Record<UtilityPane, number>> = {
     review: groupProposals(railProposals.data ?? []).active.length,
   };
@@ -381,14 +362,14 @@ export function ToolsPane({
   activeRuntimeId: string;
 }) {
   const qc = useQueryClient();
-  const runtimes = useQuery({ queryKey: ["runtimes"], queryFn: listRuntimes });
-  const agents = useQuery({ queryKey: ["agents", sessionId], queryFn: () => listAgents(sessionId) });
-  const mcp = useQuery({ queryKey: ["mcp"], queryFn: listMcpServers });
-  const hosts = useQuery({ queryKey: ["workspace-hosts"], queryFn: listWorkspaceHosts });
+  const runtimes = useRuntimes();
+  const agents = useAgents(sessionId);
+  const mcp = useMcpServers();
+  const hosts = useWorkspaceHosts();
   const hostList = hosts.data ?? [];
   // Model server addresses on the workspace (rules 4 keeps them on hosts):
   // one quiet line under each agent that uses one.
-  const rules4 = useQuery({ queryKey: ["rules4-status"], queryFn: workspaceRules4Status, staleTime: 60_000 });
+  const rules4 = useRules4Status({ staleTime: 60_000 });
   const endpointOf = (agentId: string) => rules4.data?.endpointRuntimes.find((r) => r.agents.some((a) => a.id === agentId));
   const [mcpSource, setMcpSource] = useState("");
   const [mcpError, setMcpError] = useState<string | null>(null);
@@ -1038,8 +1019,8 @@ function QueuedWorkRow({
 /// agents.
 function QueuedWorkSection() {
   const qc = useQueryClient();
-  const queued = useQuery({ queryKey: ["queued-work"], queryFn: listQueuedWork });
-  const hosts = useQuery({ queryKey: ["workspace-hosts"], queryFn: listWorkspaceHosts });
+  const queued = useQueuedWork();
+  const hosts = useWorkspaceHosts();
   const workers = (hosts.data ?? []).filter((h) => h.kind === "worker" && h.online);
 
   const reassign = useMutation({
@@ -1232,15 +1213,11 @@ function ProposalCard({
   const [expanded, setExpanded] = useState(defaultOpen ?? !settled);
   const hasDetail = Boolean(proposal.body) || Boolean(proposal.diff) || Boolean(proposal.workflow);
   // Who "you" are, to show your own vote (shares the People pane's cache).
-  const members = useQuery({ queryKey: ["members", sessionId], queryFn: () => listMembers(sessionId) });
+  const members = useMembers(sessionId);
   const selfActorId = members.data?.find((m) => m.isSelf)?.actorId;
   const mine = myVote(proposal, selfActorId);
   // A workflow proposal renders its stages; they name agents by id.
-  const agents = useQuery({
-    queryKey: ["agents", sessionId],
-    queryFn: () => listAgents(sessionId),
-    enabled: Boolean(proposal.workflow),
-  });
+  const agents = useAgents(sessionId, { enabled: Boolean(proposal.workflow) });
 
   // Write the freshly-projected proposal straight into the cache so the card
   // reflects the new status/approvals the instant the vote returns — the old code
@@ -1292,11 +1269,7 @@ function ProposalCard({
   });
   // Apply on a host (Phase B): one named host applies it, once.
   const openRequest = proposal.applyRequests?.find((r) => r.state === "open");
-  const hosts = useQuery({
-    queryKey: ["workspace-hosts"],
-    queryFn: listWorkspaceHosts,
-    enabled: Boolean(proposal.canRequestApply),
-  });
+  const hosts = useWorkspaceHosts({ enabled: Boolean(proposal.canRequestApply) });
   const applyHosts = (hosts.data ?? []).filter((h) => UUID_RE.test(h.id));
   const requestApply = useMutation({
     mutationFn: (hostId: string) => requestApplyOnHost(sessionId, proposal.id, hostId),
@@ -1815,10 +1788,7 @@ function StatusPill({ status }: { status: string }) {
 
 function ReviewPane({ sessionId }: { sessionId: string }) {
   const qc = useQueryClient();
-  const proposals = useQuery({
-    queryKey: ["proposals", sessionId],
-    queryFn: () => listProposals(sessionId),
-  });
+  const proposals = useProposals(sessionId);
   // Settled work is history, so it starts collapsed. Archived and hidden
   // proposals leave the pane for the Archived proposals view (⋯); nothing is
   // deleted.
@@ -1948,15 +1918,13 @@ const MEMBER_ROLES = ["owner", "admin", "contributor", "viewer"];
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function PeoplePane({ sessionId }: { sessionId: string }) {
-  const profile = useQuery({ queryKey: ["my-profile"], queryFn: myProfile });
+  const profile = useMyProfile();
   const qc = useQueryClient();
-  const members = useQuery({ queryKey: ["members", sessionId], queryFn: () => listMembers(sessionId) });
+  const members = useMembers(sessionId);
   // Presence only exists with a relay; skip the poll entirely when solo so we
   // don't burn IPC round-trips (helps the Windows shell stay responsive).
-  const sync = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus });
-  const presence = useQuery({
-    queryKey: ["presence", sessionId],
-    queryFn: presenceList,
+  const sync = useSyncStatus();
+  const presence = usePresence(sessionId, {
     enabled: Boolean(sync.data?.relayConfigured),
     refetchInterval: sync.data?.relayConfigured ? 5000 : false,
   });
@@ -1965,14 +1933,10 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
   // cache with the queue's "run on worker" menu. Poll on the same cadence as
   // member presence so online/offline + "last seen" stay live (only with a
   // relay — solo has no remote hosts to refresh).
-  const hosts = useQuery({
-    queryKey: ["workspace-hosts"],
-    queryFn: listWorkspaceHosts,
-    refetchInterval: sync.data?.relayConfigured ? 5000 : false,
-  });
+  const hosts = useWorkspaceHosts({ refetchInterval: sync.data?.relayConfigured ? 5000 : false });
   // Your devices (nested under You) and the agents each host runs.
-  const myDevices = useQuery({ queryKey: ["my-devices"], queryFn: listMyDevices, refetchInterval: 15_000 });
-  const agentsQ = useQuery({ queryKey: ["agents", sessionId], queryFn: () => listAgents(sessionId) });
+  const myDevices = useMyDevices({ refetchInterval: 15_000 });
+  const agentsQ = useAgents(sessionId);
 
   // The People list shows *collaborators*, never yourself: you're in the
   // identity card, and a self row would offer Remove / Remove & revoke on
@@ -2013,7 +1977,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
   const [inviteOptions, setInviteOptions] = useState(false);
   const [sheet, setSheet] = useState<"history" | "agent" | null>(null);
   const [inviteLink, setInviteLink] = useState<string | null>(null);
-  const workspacesQ = useQuery({ queryKey: ["workspaces"], queryFn: listWorkspaces });
+  const workspacesQ = useWorkspaces();
   const activeRoom = (workspacesQ.data ?? []).find((w) => w.active && w.kind === "room");
   const refresh = () => qc.invalidateQueries({ queryKey: ["members", sessionId] });
 
@@ -2173,7 +2137,7 @@ function PeoplePane({ sessionId }: { sessionId: string }) {
     onError: (e) => toast.error(`Couldn't revoke: ${errMsg(e)}`),
   });
   // Remote-agent bootstrap generator (relay admins with an issuer key).
-  const issuerKey = useQuery({ queryKey: ["has-issuer-key"], queryFn: hasIssuerKey, enabled: relayOn });
+  const issuerKey = useHasIssuerKey({ enabled: relayOn });
   const [agentRole, setAgentRole] = useState("contributor");
   const [agentLabel, setAgentLabel] = useState("");
   const [agentBlock, setAgentBlock] = useState<string | null>(null);
@@ -3069,8 +3033,8 @@ function AgentTargetPicker({
 
 function VaultsPane({ sessionId }: { sessionId: string }) {
   const qc = useQueryClient();
-  const vaults = useQuery({ queryKey: ["vaults", sessionId], queryFn: () => listVaults(sessionId) });
-  const agents = useQuery({ queryKey: ["agents", sessionId], queryFn: () => listAgents(sessionId) });
+  const vaults = useVaults(sessionId);
+  const agents = useAgents(sessionId);
   const [kind, setKind] = useState("github");
   const [reference, setReference] = useState("");
   const [targetIds, setTargetIds] = useState<string[]>([]);
@@ -3183,8 +3147,8 @@ function VaultsPane({ sessionId }: { sessionId: string }) {
 function SkillsPane({ sessionId }: { sessionId: string }) {
   const [openSkill, setOpenSkill] = useState<string | null>(null);
   const qc = useQueryClient();
-  const skills = useQuery({ queryKey: ["skills", sessionId], queryFn: () => listSkills(sessionId) });
-  const agents = useQuery({ queryKey: ["agents", sessionId], queryFn: () => listAgents(sessionId) });
+  const skills = useSkills(sessionId);
+  const agents = useAgents(sessionId);
   const [name, setName] = useState("");
   const [source, setSource] = useState("");
   const [targetIds, setTargetIds] = useState<string[]>([]);
@@ -3315,7 +3279,7 @@ function runtimePickerLabel(runtime: RuntimeSummaryDto) {
   return runtime.label.trim() || runtime.name.trim() || "runtime";
 }
 
-function ContextPane({
+export function ContextPane({
   sessionId,
   activeRuntimeId,
 }: {
@@ -3327,12 +3291,15 @@ function ContextPane({
     queryKey: ["context-telemetry", sessionId, activeRuntimeId],
     queryFn: () => getContextTelemetry(sessionId),
   });
-  const skills = useQuery({ queryKey: ["skills", sessionId], queryFn: () => listSkills(sessionId) });
-  const vaults = useQuery({ queryKey: ["vaults", sessionId], queryFn: () => listVaults(sessionId) });
+  const skills = useSkills(sessionId);
+  const vaults = useVaults(sessionId);
 
   useEffect(() => {
     const unlisten = onChatStream((event) => {
       if (event.sessionId !== sessionId) return;
+      // Refetch when a turn lands, never per streamed delta: each refetch
+      // reads the whole chat on the desktop side.
+      if (event.phase === "delta") return;
       qc.invalidateQueries({ queryKey: ["context-telemetry", sessionId] });
     });
     return () => {

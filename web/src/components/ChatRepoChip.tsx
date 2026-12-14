@@ -1,11 +1,8 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useAppSettings, useChatGitStatus, useChatRepo, useWorkspaceRepos } from "@/lib/queries";
 import {
-  chatWorkspaceRepo,
   createScratchRepo,
-  getAppSettings,
-  getGitStatus,
-  listWorkspaceRepos,
   repinChatBase,
   setChatWorkspaceRepo,
   type ChatWorkspaceRepoDto,
@@ -14,7 +11,6 @@ import {
 } from "@/lib/ipc";
 import { runtimeLabelWithModel, useChatModel } from "@/components/ModelPicker";
 import { toast, errMsg } from "@/components/Toast";
-import { REPOS_KEY } from "@/components/settings/RepositoriesSection";
 import { KeepScratchDialog, ScratchNotice, ScratchTag, refreshScratch } from "@/components/ScratchRepo";
 import { IconBranch, IconChevronDown } from "@/lib/icons";
 
@@ -38,8 +34,8 @@ export function repoWarning(r: ChatWorkspaceRepoDto | null | undefined, hostLabe
 /// names none, unless this person can start a scratch repo (an Admin).
 export function ChatRepoChip({ sessionId, variant = "chip" }: { sessionId: string; variant?: "chip" | "row" }) {
   const qc = useQueryClient();
-  const repos = useQuery({ queryKey: REPOS_KEY, queryFn: listWorkspaceRepos });
-  const mine = useQuery({ queryKey: ["chat-repo", sessionId], queryFn: () => chatWorkspaceRepo(sessionId) });
+  const repos = useWorkspaceRepos();
+  const mine = useChatRepo(sessionId);
   const [open, setOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [scratchErr, setScratchErr] = useState<string | null>(null);
@@ -203,9 +199,10 @@ export function PinnedHostWarning({
   sessionId: string;
   routeHandle: string;
   runHere: boolean;
-  onRunHere: (on: boolean) => void;
+  /// The agent whose turn runs here (its id), or `null` to undo.
+  onRunHere: (agentId: string | null) => void;
 }) {
-  const mine = useQuery({ queryKey: ["chat-repo", sessionId], queryFn: () => chatWorkspaceRepo(sessionId) });
+  const mine = useChatRepo(sessionId);
   const [howTo, setHowTo] = useState(false);
   const r = mine.data ?? null;
   const p = pinnedWarning(r, routeHandle);
@@ -217,7 +214,7 @@ export function PinnedHostWarning({
         <span>
           {p.agentName} runs here this time, in this device&rsquo;s {repo}.
         </span>
-        <button type="button" className="underline" onClick={() => onRunHere(false)}>
+        <button type="button" className="underline" onClick={() => onRunHere(null)}>
           Undo
         </button>
       </div>
@@ -241,7 +238,7 @@ export function PinnedHostWarning({
           className="underline disabled:no-underline disabled:opacity-50"
           disabled={!p.canRunHere}
           data-tip={p.canRunHere ? undefined : `This device needs ${repo} checked out and ${p.agentName}'s runtime, and ${p.agentName} must be yours`}
-          onClick={() => onRunHere(true)}
+          onClick={() => onRunHere(p.agentId)}
         >
           Run here this time
         </button>
@@ -288,15 +285,13 @@ export function ChatRunsOn({
   /// The chat's runtime: its label then shows this device's model choice.
   runtimeDto?: RuntimeSummaryDto | null;
 }) {
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const settings = useAppSettings();
   const chatModel = useChatModel(sessionId);
   const runtime = runtimeDto ? runtimeLabelWithModel(runtimeDto, chatModel.data?.choices?.[runtimeDto.id]) : runtimeText;
   // The backend points git at the open chat's worktree; keying on that root
   // refetches once the switch lands instead of showing the last chat's branch.
   const root = settings.data?.workspaceRoot ?? "";
-  const git = useQuery({
-    queryKey: ["git-status", "chat", sessionId, root],
-    queryFn: getGitStatus,
+  const git = useChatGitStatus(sessionId, root, {
     enabled: root.trim().length > 0,
     staleTime: 15_000,
   });

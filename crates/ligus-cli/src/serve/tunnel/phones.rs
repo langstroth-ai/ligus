@@ -69,8 +69,9 @@ pub struct PhoneRecord {
     pub session_psk: bool,
 }
 
-/// The HKDF label of the tunnel session PSK (a wire id).
-pub const SESSION_PSK_INFO: &str = "ligus-tunnel-session-psk-v1";
+/// The HKDF label of the tunnel session PSK (a wire id), shared with the
+/// phone apps.
+pub use ligus_core::tunnel::push::SESSION_PSK_INFO;
 
 impl PhoneRecord {
     /// The session PSK: `HKDF(push_key, "ligus-tunnel-session-psk-v1", 32)`
@@ -79,8 +80,7 @@ impl PhoneRecord {
     /// network. `None` for a record without a push key.
     pub fn session_psk_key(&self) -> Option<zeroize::Zeroizing<[u8; 32]>> {
         let push = zeroize::Zeroizing::new(b64u_fixed::<32>(&self.push_key).ok()?);
-        let k: [u8; 32] = super::hkdf(&push[..], SESSION_PSK_INFO, 32).try_into().ok()?;
-        Some(zeroize::Zeroizing::new(k))
+        Some(ligus_core::tunnel::push::session_psk(&push))
     }
 }
 

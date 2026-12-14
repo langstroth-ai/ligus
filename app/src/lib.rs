@@ -70,6 +70,8 @@ mod link_code_ui;
 mod link_request_ui;
 mod link_more;
 mod revoke_everywhere_ui;
+mod stream_coalesce;
+mod change_events;
 mod turn_host;
 mod attention;
 mod notices;
@@ -77,6 +79,7 @@ mod chat_models;
 mod dispatch_outcome;
 mod local_tables_ui;
 mod plain_text;
+mod sync_loop_policy;
 /// In-app live test support (see `tests/app_live.rs`); not in release builds.
 #[cfg(feature = "e2e")]
 #[doc(hidden)]
@@ -2874,13 +2877,23 @@ fn archive_fields(dto: &mut ProposalDto, p: &ActionProposal, s: &ChatSession, hi
 }
 
 fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
-    // A duplicate answer the dispatcher fenced (`superseded`) isn't shown.
+    // A duplicate answer the dispatcher fenced (`superseded`) isn't shown,
+    // except to the device that wrote it: there it was this device's own
+    // turn, which another device's claim won, so it reads "Answered on
+    // <device>" in its place instead of vanishing.
     // Drawn where each was posted: a reply where it finished, a reply
     // still streaming as the live row at the end (8.1, D7).
-    let rows: Vec<&ChatMessage> = s.transcript().into_iter().filter(|m| !m.superseded).collect();
+    let rows: Vec<(&ChatMessage, Option<ChatMessage>)> = s
+        .transcript()
+        .into_iter()
+        .filter_map(|m| match m.superseded {
+            false => Some((m, None)),
+            true => answered_on_note(s, m, viewer).map(|note| (m, Some(note))),
+        })
+        .collect();
     // Each shown no earlier than the row above it, so the times read in the
     // order the rows are drawn.
-    let shown = s.shown_at(&rows);
+    let shown = s.shown_at(&rows.iter().map(|(m, _)| *m).collect::<Vec<_>>());
     ChatSessionDto {
         id: s.id.to_string(),
         title: s.title.clone(),
@@ -2888,13 +2901,38 @@ fn session_dto(s: &ChatSession, viewer: Viewer, me: &str) -> ChatSessionDto {
         messages: rows
             .into_iter()
             .zip(shown)
-            .map(|(m, at)| {
-                let mut dto = message_dto_in(s, m, viewer, me);
+            .map(|((m, note), at)| {
+                let mut dto = message_dto_in(s, note.as_ref().unwrap_or(m), viewer, me);
                 dto.created_at = rfc3339(at);
                 dto
             })
             .collect(),
     }
+}
+
+/// The note shown in place of `m`, this device's own reply that the
+/// dispatcher fenced because another device answers its turn: "Answered on
+/// <device>", as a system row under `m`'s id. `None` for anyone else's
+/// fenced duplicate (hidden, as before).
+fn answered_on_note(s: &ChatSession, m: &ChatMessage, viewer: Viewer) -> Option<ChatMessage> {
+    if viewer.device.is_none() || m.origin_device_id != viewer.device {
+        return None;
+    }
+    let device = ligus_core::dispatch::answered_instead(s, m)?;
+    let id = device.to_string();
+    let label = s
+        .workspace_hosts
+        .iter()
+        .find(|h| h.id == id)
+        .map(|h| shown(&h.label))
+        .or_else(|| s.device_labels.get(&device).and_then(|by| by.values().next()).map(|l| shown(l)))
+        .filter(|l| !l.trim().is_empty())
+        .unwrap_or_else(|| "another device".to_string());
+    let mut note = ChatMessage::new(MessageRole::System, "Ligus", format!("Answered on {label}"));
+    note.id = m.id;
+    note.created_at = m.created_at;
+    note.reply_to_message_id = m.reply_to_message_id;
+    Some(note)
 }
 
 fn agent_dto(a: &WorkspaceAgent) -> WorkspaceAgentDto {
@@ -10230,6 +10268,7 @@ async fn run_prepared_turn_inner(
             base: scope.repo.as_ref().map(|r| (r.tip.clone(), r.base_branch.clone())),
         },
         primed,
+        stream: crate::turn_host::stream_for(app, session_id),
     };
     let input = ligus_runtime::turn_engine::TurnInput {
         workspace_id,
@@ -10613,30 +10652,116 @@ pub(crate) fn dispatch_here(
     eligible: bool,
     waited: std::time::Duration,
 ) -> Result<ligus_core::dispatch::Step, String> {
-    dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, eligible, waited, false)
+    Ok(match dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, eligible, waited, false)? {
+        ligus_runtime::Contested::Step(step) => step,
+        // Uncontested: never waits to settle.
+        ligus_runtime::Contested::Unconfirmed => ligus_core::dispatch::Step::Run,
+    })
+}
+
+/// What [`dispatch_here_settled`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Settled {
+    /// The dispatcher's step: `Run` once this device's claim settled.
+    Step(ligus_core::dispatch::Step),
+    /// This device holds the claim, but no relay round trip confirmed that
+    /// no other host claimed it first (the relay was unreachable for
+    /// `dispatch::SETTLE_TIMEOUT`). Not run: the person is asked ("Run
+    /// anyway"), and only their second word runs it.
+    Unconfirmed,
+    /// Stop was pressed while it waited: not run, the wait dropped.
+    Stopped,
 }
 
 /// [`dispatch_here`] for a turn another host may claim at the same time
 /// ("Run here this time" while the agent's host may hold an unsynced
 /// claim): the claim runs only once it has settled over the relay, so the
 /// fold's first claim is the one that runs. Waits for that here (at most
-/// `dispatch::SETTLE_TIMEOUT`). A local-only workspace has nobody to race
-/// and runs at once.
+/// `dispatch::SETTLE_TIMEOUT`), and says [`Settled::Unconfirmed`] when it
+/// didn't settle. `stop` is checked on every look: a Stop drops the wait. A
+/// local-only workspace has nobody to race and runs at once.
 pub(crate) async fn dispatch_here_settled(
     state: &AppState,
     session_id: Uuid,
     workspace_id: Uuid,
     trigger_id: Uuid,
     agent: Option<Uuid>,
-) -> Result<ligus_core::dispatch::Step, String> {
+    stop: &ligus_runtime::turn_engine::StopSignal,
+) -> Result<Settled, String> {
     let contested = !state.is_local_only_ws(workspace_id);
-    loop {
+    let look = || {
         let step = dispatch_here_with(state, session_id, workspace_id, trigger_id, agent, true, std::time::Duration::ZERO, contested)?;
-        let settling = state.service.lock().unwrap().settling(trigger_id, agent);
-        match step {
-            ligus_core::dispatch::Step::Wait(d) if settling => tokio::time::sleep(d).await,
-            other => return Ok(other),
+        Ok((step, state.service.lock().unwrap().settling(trigger_id, agent)))
+    };
+    settle_loop(stop, look, || state.service.lock().unwrap().abandon_settling(trigger_id, agent)).await
+}
+
+/// [`dispatch_here_settled`]'s loop: `look` dispatches once and says whether
+/// the claim is still settling; `abandon` drops the wait on Stop. Stop is
+/// checked before every look and wakes the wait between looks.
+async fn settle_loop(
+    stop: &ligus_runtime::turn_engine::StopSignal,
+    mut look: impl FnMut() -> Result<(ligus_runtime::Contested, bool), String>,
+    abandon: impl FnOnce(),
+) -> Result<Settled, String> {
+    loop {
+        if stop.is_stopped() {
+            abandon();
+            return Ok(Settled::Stopped);
         }
+        match look()? {
+            (ligus_runtime::Contested::Step(ligus_core::dispatch::Step::Wait(d)), true) => {
+                tokio::select! {
+                    biased;
+                    _ = stop.stopped() => {}
+                    _ = tokio::time::sleep(d) => {}
+                }
+            }
+            (ligus_runtime::Contested::Step(other), _) => return Ok(Settled::Step(other)),
+            (ligus_runtime::Contested::Unconfirmed, _) => return Ok(Settled::Unconfirmed),
+        }
+    }
+}
+
+#[cfg(test)]
+mod settle_loop_tests {
+    use super::*;
+    use ligus_core::dispatch::Step;
+    use ligus_runtime::Contested;
+
+    /// Stop pressed while a "Run here this time" waits for its claim to
+    /// settle: the wait ends at once, dropped, and nothing runs.
+    #[tokio::test]
+    async fn stop_during_the_settle_wait_abandons_it() {
+        let stop = ligus_runtime::turn_engine::StopSignal::new();
+        let (looks, abandoned) = (std::cell::Cell::new(0), std::cell::Cell::new(false));
+        let s2 = stop.clone();
+        let look = || {
+            looks.set(looks.get() + 1);
+            // Stop lands while it waits (a long poll, so only Stop wakes it).
+            s2.stop();
+            Ok((Contested::Step(Step::Wait(std::time::Duration::from_secs(3600))), true))
+        };
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), settle_loop(&stop, look, || abandoned.set(true))).await.expect("Stop wakes the wait");
+        assert_eq!(r.unwrap(), Settled::Stopped);
+        assert_eq!(looks.get(), 1);
+        assert!(abandoned.get());
+    }
+
+    /// A claim that didn't settle is Unconfirmed (never a silent run); one
+    /// that settled runs; a wait that isn't settling (another device holds
+    /// it) is returned as is.
+    #[tokio::test]
+    async fn an_unsettled_claim_is_unconfirmed() {
+        let stop = ligus_runtime::turn_engine::StopSignal::new();
+        let mut steps = vec![(Contested::Unconfirmed, false), (Contested::Step(Step::Wait(std::time::Duration::from_millis(1))), true)];
+        let r = settle_loop(&stop, || Ok(steps.pop().unwrap()), || panic!("not stopped")).await.unwrap();
+        assert_eq!(r, Settled::Unconfirmed);
+        let r = settle_loop(&stop, || Ok((Contested::Step(Step::Run), false)), || ()).await.unwrap();
+        assert_eq!(r, Settled::Step(Step::Run));
+        let held = Step::Wait(std::time::Duration::from_secs(5));
+        let r = settle_loop(&stop, || Ok((Contested::Step(held), false)), || ()).await.unwrap();
+        assert_eq!(r, Settled::Step(held));
     }
 }
 
@@ -10650,7 +10775,7 @@ fn dispatch_here_with(
     eligible: bool,
     waited: std::time::Duration,
     contested: bool,
-) -> Result<ligus_core::dispatch::Step, String> {
+) -> Result<ligus_runtime::Contested, String> {
     let has_repo = {
         let svc = state.service.lock().unwrap();
         svc.load_in(workspace_id, session_id).ok().flatten().is_some_and(|s| s.repo.as_ref().and_then(|r| r.repo_id).is_some())
@@ -10675,7 +10800,7 @@ fn dispatch_here_with(
     };
     let live = |d: Uuid| online.contains(&d);
     let ctx = ligus_runtime::DispatchCtx { eligible, coverage, waited, holder_live: &live, contested };
-    svc.dispatch_turn(session_id, workspace_id, trigger_id, agent, ctx).map_err(map_err)
+    svc.dispatch_contested(session_id, workspace_id, trigger_id, agent, ctx).map_err(map_err)
 }
 
 /// Agent access controls on the desktop, before this device claims or runs
@@ -10878,8 +11003,12 @@ async fn send_message(
     session_id: String,
     body: String,
     run_here: Option<bool>,
+    run_here_agent: Option<String>,
 ) -> Result<(), String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
+    // "Run here this time" names the agent whose host lacks the repo: only
+    // that agent's turn runs here, never every agent the message mentions.
+    let run_here_agent = run_here_agent.as_deref().map(Uuid::parse_str).transpose().map_err(map_err)?;
     let local_actor_id = state.local_actor_id();
     // The cascade's stop signal: the chat's Stop button fires it (with each
     // turn's own), breaking the cascade loop below.
@@ -10934,7 +11063,8 @@ async fn send_message(
     // no-revisit rule is read from the transcript (`cascade_target`), so a
     // sync-triggered turn applies it too.
     let mut first_reply: Option<String> = None;
-    for target in targets {
+    let several = targets.len() > 1;
+    for (nth, target) in targets.into_iter().enumerate() {
         let mut next_target = Some(target);
         // Turn loop: a reply that mentions another (distinct) agent cascades a
         // follow-up turn, bounded by MAX_CASCADE_DEPTH and a visited set.
@@ -10990,7 +11120,7 @@ async fn send_message(
             // the host backs off when it sees it. Refused (and left to the host)
             // unless this device has the repo, can run the agent's runtime, and
             // the agent is this person's.
-            if depth == 0 && run_here == Some(true) && binding == HostBinding::Elsewhere {
+            if depth == 0 && run_here == Some(true) && binding == HostBinding::Elsewhere && run_here_names(run_here_agent, nth, responder.agent_id) {
                 let delegated = run_here_once(&state, &session, agent.as_ref(), &local_actor_id).and_then(|()| match responder.agent_id {
                     // Rules 4: a signed one-turn delegation (G14).
                     Some(aid) => state.service.lock().unwrap().delegate_turn(sid, workspace_id, trigger_id, aid).map(|_| ()).map_err(map_err),
@@ -11057,7 +11187,18 @@ async fn send_message(
             // Run here this time: the host may hold a claim that hasn't
             // synced yet, so this claim runs once it has settled.
             let step = if depth == 0 && run_here_delegated {
-                dispatch_here_settled(&state, sid, workspace_id, trigger_here, receiver).await?
+                match dispatch_here_settled(&state, sid, workspace_id, trigger_here, receiver, &stop).await? {
+                    Settled::Step(step) => step,
+                    Settled::Stopped => break,
+                    // No relay round trip confirmed the host hasn't claimed
+                    // it: not run. The message's row asks "Run anyway".
+                    Settled::Unconfirmed => {
+                        let agent = responder.agent_id;
+                        crate::dispatch_outcome::note_unconfirmed(sid, trigger_here, crate::dispatch_outcome::Unconfirmed { agent, receiver, use_claude_code: false });
+                        let _ = app.emit("workspace://synced", 0);
+                        break;
+                    }
+                }
             } else {
                 dispatch_here(&state, sid, workspace_id, trigger_here, receiver, true, std::time::Duration::ZERO)?
             };
@@ -11096,6 +11237,15 @@ async fn send_message(
                     // completes with it, or as a note when it never began one.
                     Err(e) if depth > 0 => {
                         tracing::warn!(target: "dispatch", responder = %responder.author, "cascade hop failed: {e}");
+                        note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, responder.agent_id, &e);
+                        break;
+                    }
+                    // One of several agents the message mentions failed: the
+                    // rest still run. The failure shows on that agent's own
+                    // reply (the engine completes it with the error), or as
+                    // a plain note when it never began one.
+                    Err(e) if several => {
+                        tracing::warn!(target: "dispatch", responder = %responder.author, "a mentioned agent's turn failed: {e}");
                         note_failed_hop(&mut state.service.lock().unwrap(), workspace_id, sid, trigger_here, &responder.author, responder.agent_id, &e);
                         break;
                     }
@@ -11217,6 +11367,58 @@ fn note_failed_hop(svc: &mut ChatService, workspace_id: Uuid, sid: Uuid, trigger
             tracing::warn!(target: "dispatch", "couldn't note the failed hop: {e}");
             false
         }
+    }
+}
+
+/// Whether "Run here this time" applies to the `nth` agent the message
+/// mentions (`agent`): the one the request names, or, when it names none
+/// (an older caller), the first.
+fn run_here_names(named: Option<Uuid>, nth: usize, agent: Option<Uuid>) -> bool {
+    match named {
+        Some(id) => agent == Some(id),
+        None => nth == 0,
+    }
+}
+
+#[cfg(test)]
+mod mentioned_agents_tests {
+    use super::*;
+
+    /// "Run here this time" applies to the agent it names, not to every
+    /// agent the message mentions; with no name (an older caller), the
+    /// first.
+    #[test]
+    fn run_here_applies_only_to_the_named_agent() {
+        let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
+        assert!(run_here_names(Some(b), 1, Some(b)));
+        assert!(!run_here_names(Some(b), 0, Some(a)), "another mentioned agent stays with its host");
+        assert!(!run_here_names(Some(b), 0, None));
+        assert!(run_here_names(None, 0, Some(a)));
+        assert!(!run_here_names(None, 1, Some(b)));
+    }
+
+    /// One of several mentioned agents failed: the failure is noted for
+    /// that agent (a plain reason, never the error's detail), even though
+    /// another agent already replied to the same message; when its own
+    /// reply carries the failure, no note.
+    #[test]
+    fn a_failed_mentioned_agent_is_noted_on_its_own() {
+        let mut svc = ChatService::new(
+            ligus_runtime::EventStore::open_in_memory().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::SigningKeypair::generate().unwrap(),
+            ligus_core::ActorIdentity::new("u1", "Mara", ligus_core::ActorKind::Human),
+        );
+        let ws = Uuid::new_v4();
+        let sid = svc.create_chat("c", ws, "rt").unwrap().id;
+        let (coder, reviewer) = (Uuid::new_v4(), Uuid::new_v4());
+        let ask = svc.post_user_message(sid, ws, "@coder @reviewer go").unwrap().id;
+        svc.begin_assistant_message(sid, ws, "coder", "rt", Some(coder), Some(ask)).unwrap();
+        assert!(note_failed_hop(&mut svc, ws, sid, ask, "reviewer", Some(reviewer), "boom: /home/mara/secret.txt"), "coder's reply isn't reviewer's");
+        let s = svc.load_in(ws, sid).unwrap().unwrap();
+        assert!(s.messages.iter().any(|m| m.body == "reviewer couldn't answer this time."));
+        assert!(!s.messages.iter().any(|m| m.body.contains("secret.txt")), "the error's detail stays off the synced chat");
+        assert!(!note_failed_hop(&mut svc, ws, sid, ask, "coder", Some(coder), "boom"), "its own reply carries it");
     }
 }
 
@@ -11355,6 +11557,40 @@ mod regenerate_target_tests {
         let (ask_id, done_id) = (ask.id, done.id);
         s.messages = vec![ask, done, live];
         assert_eq!(regenerate_target(&s), Some((done_id, Some(ask_id))));
+    }
+
+    /// This device's own reply, fenced because another device's claim won
+    /// the turn, reads "Answered on <device>" in its place; anyone else's
+    /// fenced duplicate stays hidden.
+    #[test]
+    fn a_fenced_reply_of_this_device_reads_answered_on() {
+        let (here, there) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = ChatSession::new("Demo", Uuid::nil(), "rt");
+        let ask = ChatMessage::new(MessageRole::User, "Alex", "hi");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        s.workspace_hosts.push(ligus_core::WorkspaceHost::new(there.to_string(), ligus_core::HostKind::Worker, "build-1"));
+        ligus_core::dispatch::fold_claim(&mut s, ask_id, ligus_core::dispatch::Claim::first(there));
+        let reply = |origin: Uuid, body: &str| {
+            let mut m = ChatMessage::new(MessageRole::Assistant, "Ligus", body);
+            m.reply_to_message_id = Some(ask_id);
+            m.origin_device_id = Some(origin);
+            m
+        };
+        let (theirs, ours) = (reply(there, "from build-1"), reply(here, "from here"));
+        let (theirs_id, ours_id) = (theirs.id, ours.id);
+        s.messages.push(theirs);
+        ligus_core::dispatch::note_answer(&mut s, theirs_id, there);
+        s.messages.push(ours);
+        ligus_core::dispatch::note_answer(&mut s, ours_id, here);
+        let viewer = Viewer { device: Some(here), account: None };
+        let dto = session_dto(&s, viewer, "alex");
+        let rows: Vec<(&str, &str)> = dto.messages.iter().map(|m| (m.id.as_str(), m.body.as_str())).collect();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2], (ours_id.to_string().as_str(), "Answered on build-1"));
+        // On another device the fenced reply is just hidden.
+        let elsewhere = session_dto(&s, Viewer { device: Some(Uuid::new_v4()), account: None }, "alex");
+        assert_eq!(elsewhere.messages.len(), 2);
     }
 
     /// A reply drawn below a message whose clock ran ahead is shown no
@@ -14615,8 +14851,8 @@ async fn fire_schedule(app: &AppHandle, sched: &ScheduledAgentConfig) -> Result<
 /// sync loop to rebuild its engine / SSE connection: relay URL, room, workspace
 /// key, and the two auth tokens. Compared cheaply while an SSE stream is live so
 /// a Settings edit (connect / reconnect / go local-only) takes effect promptly
-/// without a per-tick network poll. (Remote *key rotations* are picked up on the
-/// heartbeat re-entry, which re-fetches the keyring.)
+/// without a per-tick network poll. (Remote *key rotations* need no re-entry:
+/// every round rebuilds the keyring from the folded config log.)
 type LocalSyncSig = (Option<String>, String, Option<[u8; 32]>, Option<String>);
 
 fn read_local_sync_sig(settings: &Arc<Mutex<LiveSettings>>) -> LocalSyncSig {
@@ -14714,6 +14950,7 @@ async fn sync_pull_once(
             }
             if pulled > 0 {
                 let _ = app.emit("workspace://synced", pulled);
+                change_events::emit_stored_after(app, store, before_row);
                 // Answer what just arrived in ANY chat, not only the open one:
                 // the frontend asks `maybe_respond` for the selected chat only,
                 // so an @ligus in a chat the phone just created (never opened
@@ -14731,6 +14968,16 @@ async fn sync_pull_once(
                     let stopped = state.service.lock().unwrap().honour_stop_requests(&state.turn_stops);
                     if stopped > 0 {
                         tracing::info!(target: "sync", "stopped {stopped} turn(s) on a synced stop request");
+                    }
+                }
+                // A turn running here that another device's claim won (found
+                // out only now): its reply is fenced and would never show, so
+                // stop it. The transcript shows "Answered on ..." in its place.
+                {
+                    let state = app.state::<AppState>();
+                    let fenced = state.service.lock().unwrap().stop_superseded_turns(&state.turn_stops);
+                    if !fenced.is_empty() {
+                        tracing::info!(target: "sync", "stopped {} turn(s) another device answers", fenced.len());
                     }
                 }
                 // Wake every live workflow driver so a stage suspended on a
@@ -14840,13 +15087,59 @@ fn mirror_agent_run_fields(app: &AppHandle, workspace_id: Uuid) {
     }
 }
 
+/// The epoch keys an invite delivered for `room` (part of the engine's key
+/// source, so a change rebuilds the engine).
+fn delivered_keys(settings: &Arc<Mutex<LiveSettings>>, room: &str) -> Vec<ligus_runtime::keyring::DeliveredKey> {
+    let s = settings.lock().unwrap_or_else(|e| e.into_inner());
+    s.workspaces.iter().find(|w| w.room == room).map(|c| c.ek.clone()).unwrap_or_default()
+}
+
+/// Publish this device's key-agreement key on the room's config log once
+/// (B1), so the next rotation seals to it. Tried again on each call until it
+/// lands.
+fn publish_key_agreement_once(app: &AppHandle, room: &str, ka_published: &mut Option<String>) {
+    if !sync_loop_policy::key_agreement_pending(ka_published.as_deref(), room) {
+        return;
+    }
+    let st = app.state::<AppState>();
+    let ka_pub = ka_keypair_from(&st.settings.lock().unwrap_or_else(|e| e.into_inner()), &st.identity);
+    if let Some(ka_pub) = ka_pub {
+        let ws = room_workspace_id(room);
+        let published = st.service.lock().unwrap_or_else(|e| e.into_inner()).publish_key_agreement(ws, &ka_pub);
+        match published {
+            Ok(_) => *ka_published = Some(room.to_string()),
+            Err(e) => tracing::debug!(target: "sync", "key-agreement key not published yet: {e}"),
+        }
+    }
+}
+
+/// The relay push stream the sync loop holds open, with what it was opened
+/// for: it is kept across re-entries until the relay URL, room or access
+/// token changes, or it drops.
+struct LiveStream {
+    stream: ligus_runtime::SseStream,
+    /// (relay URL, room, access token) it was opened with.
+    opened_for: (String, String, Option<String>),
+    connected_at: std::time::Instant,
+    /// It has delivered at least one nudge (see `safety_pull_every`).
+    carries_nudges: bool,
+}
+
+/// Why the live loop handed back to the outer loop.
+enum LiveExit {
+    /// The stream ended or errored: reconnect with backoff.
+    Dropped,
+    /// A local sync setting changed: rebuild what depends on it.
+    ConfigChanged,
+}
+
 async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_path: PathBuf) {
-    // Safety-net poll while an SSE stream is live: a full re-entry (re-fetch the
-    // keyring, pull, reopen the stream) that catches any nudge SSE dropped. This
-    // replaces the old 3s busy-poll — SSE carries the fast path.
-    const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(20);
+    use sync_loop_policy::{
+        key_agreement_pending, nudge_is_news, safety_pull_every, ConfigWatch, PushDebounce, SyncLoopStats, KEY_AGREEMENT_RETRY,
+        LOCAL_WRITES_TICK,
+    };
     // Cheap, network-free check for a local config change while SSE is live, so a
-    // Settings edit isn't stuck behind the 20s heartbeat.
+    // Settings edit takes effect promptly.
     const CONFIG_WATCH: std::time::Duration = std::time::Duration::from_secs(3);
     // Poll cadence when SSE is unavailable (older relay / disconnected / backing
     // off) — the degraded-but-working fallback.
@@ -14854,11 +15147,8 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
     // A stream that stayed up at least this long counts as "healthy", so its drop
     // resets the reconnect backoff; a faster flap keeps escalating it.
     const STABLE_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
-    // While the stream is live, how often to look for local writes (a reply,
-    // its streaming checkpoints, a turn claim) to push. Nothing else wakes the
-    // loop for them, so a phone waiting on this desktop's answer used to wait
-    // for the 20s heartbeat. A max(row_id) read; no network unless it grew.
-    const LOCAL_WRITES: std::time::Duration = std::time::Duration::from_millis(250);
+    // How often the loop's counters are logged (debug level).
+    const STATS_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
     // Off the async workers: opening can wait for another connection's lock,
     // and one still locked past the busy timeout (the first open after an
@@ -14872,7 +15162,9 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
     };
     // The engine is rebuilt whenever the relay url / room / key inputs change,
     // so the Settings UI can connect, reconnect, or go local-only without a
-    // restart. Its keyring follows signed rotations on its own (B1).
+    // restart. Its keyring follows signed rotations on its own (B1): every
+    // round rebuilds it from the folded config log when that changed, and
+    // fetches the relay keyring route at most once a minute when it helps.
     type ConnSig = (String, String, Option<[u8; 32]>, Vec<ligus_runtime::keyring::DeliveredKey>);
     let mut engine: Option<(ligus_runtime::SyncEngine, ConnSig)> = None;
     // Whether this device's key-agreement key was published on the room's
@@ -14889,30 +15181,31 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
     let mut sse_attempt: u32 = 0;
     let mut next_sse_attempt = std::time::Instant::now();
     let mut sse_unsupported: Option<ConnSig> = None;
+    // The open push stream. It stays open until it drops or what it was
+    // opened for changes: nothing reopens it on a timer.
+    let mut live: Option<LiveStream> = None;
+    let mut stats = SyncLoopStats::default();
+    let mut stats_requests_at = ligus_runtime::relay_requests_sent();
     loop {
-        let (relay_url, room, passphrase_key, access_token) = {
-            let s = settings.lock().unwrap();
-            (
-                s.relay_url.clone(),
-                s.sync_room.clone(),
-                s.workspace_key(),
-                ligus_auth_ui::effective(s.relay_url.as_deref(), s.relay_access_token.clone()),
-            )
-        };
+        let entered_sig = read_local_sync_sig(&settings);
+        let (relay_url, room, passphrase_key, access_token) = entered_sig.clone();
         match relay_url {
             Some(url) if !url.is_empty() => {
-                // The workspace keyring (B1): rebuilt each round from the folded
-                // config log, this device's key-agreement key, the passphrase key
+                // The workspace keyring (B1): built from the folded config
+                // log, this device's key-agreement key, the passphrase key
                 // and any epoch keys an invite delivered. Sealing uses only the
                 // newest authorized rotation; a removed member can't open later
                 // rotations, so they never read new traffic.
-                let conn = settings.lock().unwrap().workspaces.iter().find(|w| w.room == room).cloned();
+                let conn = settings.lock().unwrap_or_else(|e| e.into_inner()).workspaces.iter().find(|w| w.room == room).cloned();
                 let sig: ConnSig = (
                     url.clone(),
                     room.clone(),
                     passphrase_key,
                     conn.as_ref().map(|c| c.ek.clone()).unwrap_or_default(),
                 );
+                // What a later Settings change is judged against: the values
+                // read here, before the stream opens and the first pull runs.
+                let watch = ConfigWatch::entered_with(entered_sig, sig.3.clone());
                 let changed = engine.as_ref().map(|(_, s)| s != &sig).unwrap_or(true);
                 if changed {
                     let src = key_source_for(&app.state::<AppState>(), conn.as_ref());
@@ -14921,7 +15214,9 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                         room.clone(),
                     )
                     .with_key_source(src);
-                    let _ = e.refresh_keyring(&store);
+                    if let Err(err) = e.refresh_keyring(&store) {
+                        tracing::warn!(target: "sync", "building the workspace keyring: {err}");
+                    }
                     eprintln!("sync: relay {url} room {room} (encrypted, key version {})", e.keyring().authorized_head());
                     engine = Some((e, sig.clone()));
                 }
@@ -14933,6 +15228,7 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                 // path is the `_ =>` arm below and stays untouched.)
                 if engine.as_ref().is_some_and(|(e, _)| !e.is_encrypted()) {
                     engine = None;
+                    live = None;
                     let msg = "sync paused: this workspace is configured for a relay but \
                                has no end-to-end-encryption key — set a workspace passphrase \
                                (Settings → Team sync) to sync encrypted, or clear the relay URL to \
@@ -14954,35 +15250,33 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                     tokio::time::sleep(FALLBACK_POLL).await;
                     continue;
                 }
-                // Publish this device's key-agreement key on the room's config
-                // log once (B1), so the next rotation seals to it.
-                if ka_published.as_deref() != Some(room.as_str()) {
-                    let st = app.state::<AppState>();
-                    let ka_pub = ka_keypair_from(&st.settings.lock().unwrap(), &st.identity);
-                    if let Some(ka_pub) = ka_pub {
-                        let ws = room_workspace_id(&room);
-                        match st.service.lock().unwrap().publish_key_agreement(ws, &ka_pub) {
-                            Ok(_) => ka_published = Some(room.clone()),
-                            Err(e) => tracing::debug!(target: "sync", "key-agreement key not published yet: {e}"),
-                        }
-                    }
-                }
+                publish_key_agreement_once(&app, &room, &mut ka_published);
 
                 // Fast path: subscribe to the relay's live push stream *first* so
                 // any envelope appended during/after connect produces a queued
                 // nudge — then the immediate pull below closes the connect race
                 // (it sweeps everything up to now; the queued nudge re-pulls). The
                 // attempt is gated by the reconnect backoff (`next_sse_attempt`)
-                // and skipped once a config is known to lack the endpoint.
+                // and skipped once a config is known to lack the endpoint. A
+                // stream already open for this relay, room and token is kept.
+                let opened_for = (url.clone(), room.clone(), access_token.clone());
+                if live.as_ref().is_some_and(|l| l.opened_for != opened_for) {
+                    live = None;
+                }
                 let sse_known_unsupported = sse_unsupported.as_ref() == Some(&sig);
-                let mut stream: Option<ligus_runtime::SseStream> = None;
-                if !sse_known_unsupported && std::time::Instant::now() >= next_sse_attempt {
+                if live.is_none() && !sse_known_unsupported && std::time::Instant::now() >= next_sse_attempt {
                     let client = ligus_runtime::RelayClient::new(&url).with_auth(access_token.clone());
                     match client.open_event_stream(&room).await {
                         Ok(s) => {
                             sse_attempt = 0; // fresh, successful connection
+                            stats.sse_connects += 1;
                             eprintln!("sync: live push stream open (relay {url} room {room})");
-                            stream = Some(s);
+                            live = Some(LiveStream {
+                                stream: s,
+                                opened_for,
+                                connected_at: std::time::Instant::now(),
+                                carries_nudges: false,
+                            });
                         }
                         // Older relay without the endpoint: degrade to polling and
                         // stop re-attempting the stream for this config (graceful).
@@ -15008,101 +15302,154 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
                     }
                 }
 
-                // Immediate pull on every (re-)entry — startup, a config change, a
-                // heartbeat refresh, a reconnect, or the fallback poll tick. Also
-                // sweeps up any nudge missed while the stream was down, so an SSE
-                // gap never loses events. `sync_pull_once` owns the health /
-                // recovery / `workspace://synced` bookkeeping.
+                // Immediate pull on every (re-)entry — startup, a config change,
+                // a reconnect, or the fallback poll tick. Also sweeps up any
+                // nudge missed while the stream was down, so an SSE gap never
+                // loses events. `sync_pull_once` owns the health / recovery /
+                // `workspace://synced` bookkeeping.
                 let mut pushed_through = store.max_row_id().unwrap_or(0);
                 if let Some((eng, _)) = engine.as_mut() {
+                    stats.rounds_other += 1;
                     let _ = sync_pull_once(&app, eng, &mut store, &mut last_sync_err).await;
                 }
 
-                // Live loop while the push stream is up: nudge → pull. Breaks to the
-                // outer loop on the safety-net heartbeat (refresh keys + reopen), on
-                // a local-config change, or on a stream drop (reconnect w/ backoff).
-                if let Some(mut stream) = stream {
-                    let connected_at = std::time::Instant::now();
-                    // Snapshot the local config so a Settings edit while the stream
-                    // is live forces a rebuild without a network poll.
-                    let local_sig = read_local_sync_sig(&settings);
-                    let mut dropped = false;
-                    if let Some((eng, _)) = engine.as_mut() {
-                        // The longer safety-net heartbeat replaces the old 3s
-                        // busy-poll; each beat breaks to the outer loop so the
-                        // keyring is re-fetched, a pull runs, and the stream reopens.
-                        let mut heartbeat = tokio::time::interval(HEARTBEAT);
-                        heartbeat.tick().await; // drop the immediate first tick
-                        let mut cfg = tokio::time::interval(CONFIG_WATCH);
-                        cfg.tick().await;
-                        let mut local = tokio::time::interval(LOCAL_WRITES);
-                        local.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-                        loop {
-                            tokio::select! {
-                                nudge = stream.recv() => match nudge {
-                                    // A nudge ("wake up and pull") → pull now.
-                                    Some(_seq) => {
-                                        pushed_through = store.max_row_id().unwrap_or(pushed_through);
-                                        let _ = sync_pull_once(
-                                            &app, eng, &mut store, &mut last_sync_err,
-                                        )
-                                        .await;
+                // Live loop while the push stream is up: a nudge pulls, local
+                // writes are pushed in short batches, and an idle safety-net
+                // pull catches a lost nudge. The stream stays open; the loop
+                // hands back only on a drop (reconnect with backoff) or a local
+                // config change.
+                if let (Some(l), Some((eng, _))) = (live.as_mut(), engine.as_mut()) {
+                    let mut cfg = tokio::time::interval(CONFIG_WATCH);
+                    cfg.tick().await;
+                    let mut stats_tick = tokio::time::interval(STATS_EVERY);
+                    stats_tick.tick().await;
+                    let mut local = tokio::time::interval(LOCAL_WRITES_TICK);
+                    local.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                    let mut debounce = PushDebounce::default();
+                    // Not reset by rounds, so a busy room doesn't hold the
+                    // key-agreement key back.
+                    let mut ka_retry = tokio::time::interval(KEY_AGREEMENT_RETRY);
+                    ka_retry.tick().await;
+                    let safety = tokio::time::sleep(safety_pull_every(l.carries_nudges));
+                    tokio::pin!(safety);
+                    // One push+pull round; every trigger resets the idle
+                    // safety net and takes the writes waiting to be pushed.
+                    macro_rules! round {
+                        ($counter:ident) => {{
+                            stats.$counter += 1;
+                            debounce.round_started();
+                            pushed_through = store.max_row_id().unwrap_or(pushed_through);
+                            let ok = sync_pull_once(&app, eng, &mut store, &mut last_sync_err).await;
+                            let now = std::time::Instant::now();
+                            // A failed round is tried again after the pause,
+                            // with or without writes waiting.
+                            debounce.round_finished(ok, now);
+                            safety.as_mut().reset(tokio::time::Instant::now() + safety_pull_every(l.carries_nudges));
+                        }};
+                    }
+                    let exit = loop {
+                        tokio::select! {
+                            nudge = l.stream.recv() => match nudge {
+                                // A nudge ("wake up and pull"): fold any queued
+                                // behind it, and pull unless this device has
+                                // already fetched that far (its own push, pulled
+                                // in the same round).
+                                Some(first) => {
+                                    l.carries_nudges = true;
+                                    stats.nudges += 1;
+                                    let mut seq = first;
+                                    let mut unreadable = first == 0;
+                                    while let Some(next) = l.stream.try_recv() {
+                                        stats.nudges += 1;
+                                        unreadable |= next == 0;
+                                        seq = seq.max(next);
                                     }
-                                    // Stream closed/errored → reconnect (backoff).
-                                    None => {
-                                        dropped = true;
-                                        break;
-                                    }
-                                },
-                                // Something was stored since the last round (marked
-                                // before it, so a write during a round still counts):
-                                // push it now. A pull's own rows cost one empty round.
-                                // Also continues a multi-round catch-up (a new
-                                // device downloading a large room) page by page.
-                                _ = local.tick() => {
-                                    let now = store.max_row_id().unwrap_or(pushed_through);
-                                    if now > pushed_through || eng.is_behind() {
-                                        pushed_through = now;
-                                        let _ = sync_pull_once(
-                                            &app, eng, &mut store, &mut last_sync_err,
-                                        )
-                                        .await;
+                                    if nudge_is_news(if unreadable { 0 } else { seq }, eng.cursor()) {
+                                        round!(rounds_nudge);
+                                    } else {
+                                        stats.nudges_skipped += 1;
                                     }
                                 }
-                                // Safety-net heartbeat: refresh at the outer top.
-                                _ = heartbeat.tick() => break,
-                                // Cheap local-config watch: rebuild on a change.
-                                _ = cfg.tick() => {
-                                    if read_local_sync_sig(&settings) != local_sig {
-                                        break;
+                                // Stream closed/errored → reconnect (backoff).
+                                None => break LiveExit::Dropped,
+                            },
+                            // Something this device wrote since the last round
+                            // (rows a pull stored don't count): push it once
+                            // writes go quiet, or at the latest after a second.
+                            // Also continues a multi-round catch-up (a new
+                            // device downloading a large room) page by page.
+                            _ = local.tick() => {
+                                let now_row = store.max_row_id().unwrap_or(pushed_through);
+                                if now_row > pushed_through {
+                                    if eng.has_unpushed(&store).unwrap_or(true) {
+                                        debounce.note_write(std::time::Instant::now());
                                     }
+                                    pushed_through = now_row;
+                                }
+                                if debounce.round_due(std::time::Instant::now(), eng.is_behind()) {
+                                    round!(rounds_local);
                                 }
                             }
+                            // Idle safety net: a pull on the open stream (no
+                            // reconnect), catching a nudge the stream lost.
+                            _ = &mut safety => {
+                                round!(rounds_safety);
+                            }
+                            // The key-agreement key until it lands (the device
+                            // may be confirmed only after the loop started).
+                            _ = ka_retry.tick(), if key_agreement_pending(ka_published.as_deref(), &room) => {
+                                publish_key_agreement_once(&app, &room, &mut ka_published);
+                            }
+                            // Cheap local-config watch: rebuild on a change.
+                            _ = cfg.tick() => {
+                                if watch.changed(&read_local_sync_sig(&settings), &delivered_keys(&settings, &room)) {
+                                    break LiveExit::ConfigChanged;
+                                }
+                            }
+                            _ = stats_tick.tick() => {
+                                let requests = ligus_runtime::relay_requests_sent();
+                                tracing::debug!(
+                                    target: "sync",
+                                    relay_requests = requests - stats_requests_at,
+                                    rounds = stats.rounds(),
+                                    rounds_nudge = stats.rounds_nudge,
+                                    rounds_local = stats.rounds_local,
+                                    rounds_safety = stats.rounds_safety,
+                                    rounds_other = stats.rounds_other,
+                                    nudges = stats.nudges,
+                                    nudges_skipped = stats.nudges_skipped,
+                                    sse_connects = stats.sse_connects,
+                                    sse_drops = stats.sse_drops,
+                                    "sync loop: the last minute"
+                                );
+                                stats_requests_at = requests;
+                                stats = SyncLoopStats::default();
+                            }
                         }
-                    }
-                    if dropped {
-                        // A stream that stayed up long enough was healthy — reset
-                        // the backoff; a fast flap keeps escalating it.
-                        if connected_at.elapsed() >= STABLE_AFTER {
-                            sse_attempt = 0;
-                            next_sse_attempt = std::time::Instant::now();
-                        } else {
-                            let delay = ligus_runtime::next_backoff(sse_attempt);
-                            next_sse_attempt = std::time::Instant::now() + delay;
-                            sse_attempt = sse_attempt.saturating_add(1);
-                            eprintln!(
-                                "sync: push stream dropped — reconnecting in {}s (polling meanwhile)",
-                                delay.as_secs()
-                            );
+                    };
+                    match exit {
+                        LiveExit::Dropped => {
+                            stats.sse_drops += 1;
+                            // A stream that stayed up long enough was healthy — reset
+                            // the backoff; a fast flap keeps escalating it.
+                            if l.connected_at.elapsed() >= STABLE_AFTER {
+                                sse_attempt = 0;
+                                next_sse_attempt = std::time::Instant::now();
+                            } else {
+                                let delay = ligus_runtime::next_backoff(sse_attempt);
+                                next_sse_attempt = std::time::Instant::now() + delay;
+                                sse_attempt = sse_attempt.saturating_add(1);
+                                eprintln!(
+                                    "sync: push stream dropped — reconnecting in {}s (polling meanwhile)",
+                                    delay.as_secs()
+                                );
+                            }
+                            live = None;
+                            // Fall through to the short fallback poll below.
                         }
-                        // Fall through to the short fallback poll below.
-                    } else {
-                        // Clean exit (heartbeat / config change): re-enter
-                        // immediately to refresh keys, pull, and reopen — no
-                        // busy-loop, the heartbeat only fires every 20s.
-                        sse_attempt = 0;
-                        next_sse_attempt = std::time::Instant::now();
-                        continue;
+                        // Re-enter at once: rebuild the engine if its inputs
+                        // changed, and keep the stream if it still fits.
+                        LiveExit::ConfigChanged => continue,
                     }
                 }
                 // Degraded / disconnected fallback: keep pulling on the short poll.
@@ -15111,6 +15458,7 @@ async fn run_sync_loop(app: AppHandle, settings: Arc<Mutex<LiveSettings>>, db_pa
             // No relay configured: idle (local-only) until the UI sets one.
             _ => {
                 engine = None;
+                live = None;
                 *app.state::<AppState>().conn_health.lock().unwrap() = ConnHealth::default();
                 // Reset SSE reconnect state so a later connect starts clean.
                 sse_attempt = 0;
@@ -17322,8 +17670,12 @@ async fn run_peer_sync_session(app: AppHandle, data_dir: PathBuf, db_path: PathB
                     Some((from, data)) => {
                         // Only from a peer this device added: anyone else
                         // who dials the endpoint is dropped unread.
+                        let before = store.max_row_id().unwrap_or(i64::MAX);
                         match sync.apply_from(&mut store, &from, &load_contacts(&data_dir), &data) {
-                            Ok(true) => { let _ = app.emit("workspace://synced", 1); }
+                            Ok(true) => {
+                                let _ = app.emit("workspace://synced", 1);
+                                change_events::emit_stored_after(&app, &store, before);
+                            }
                             Ok(false) => {}
                             Err(e) => eprintln!("p2p: apply: {e}"),
                         }
@@ -17785,6 +18137,11 @@ pub fn run() {
                 let tray = build_tray_icon(&app.handle())?;
                 app.manage(tray);
             }
+
+            // Scoped `workspace://changed` events for what this device
+            // appends (what a pull stores is told by the sync loop).
+            let local_changes = app.state::<AppState>().service.lock().unwrap().subscribe();
+            change_events::spawn_local(app.handle().clone(), local_changes);
 
             // Always run the background sync loop: it idles (local-only) until a
             // relay is configured and reconnects live when Settings change.

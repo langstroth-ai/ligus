@@ -1,0 +1,24 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ 1 2 3 4 Agents 5 6 7 8(1) 9          Northwind API
+┏ Agents ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃@ligus     idle                                           ┃
+┃@coder     busy · build-box                               ┃
+┃@reviewer  idle                                           ┃
+┃@scout     idle · build-box                               ┃
+┃                                                          ┃
+┃                                                          ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+╭ Agent ───────────────────────────────────────────────────╮
+│@ligus  idle                                              │
+│                                                          │
+│Runtime     claude-code                                   │
+│Runs on     This device                                   │
+│Who can use Everyone                                      │
+│Doing       answers untagged messages                     │
+│                                                          │
+│Usage       its owner sees it                             │
+╰──────────────────────────────────────────────────────────╯
+N add agent  . actions  : commands  ? help      peer to peer

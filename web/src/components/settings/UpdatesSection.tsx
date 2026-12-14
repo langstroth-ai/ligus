@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
-import { checkForUpdate, installUpdate, onUpdateProgress, openExternal, getAppInfo } from "@/lib/ipc";
+import { useMutation } from "@tanstack/react-query";
+import { useAppInfo } from "@/lib/queries";
+import { checkForUpdate, installUpdate, onUpdateProgress, openExternal } from "@/lib/ipc";
 import { Button, Section, fieldStyle } from "@/components/ui";
 import { toast, errMsg } from "@/components/Toast";
 
@@ -22,7 +23,7 @@ export function UpdatesSection() {
     };
   }, []);
 
-  const info = useQuery({ queryKey: ["app-info"], queryFn: getAppInfo });
+  const info = useAppInfo();
 
   const check = useMutation({
     mutationFn: checkForUpdate,

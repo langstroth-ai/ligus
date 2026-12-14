@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAgents, useWorkspaceHosts } from "@/lib/queries";
 import {
-  listAgents,
   listWorkflows,
   listWorkflowRuns,
   removeWorkflow,
@@ -12,11 +12,9 @@ import {
   cancelWorkflowRun,
   resumeWorkflowRun,
   handOverWorkflowRun,
-  listWorkspaceHosts,
   voteProposal,
   onWorkflowRun,
   onChatStream,
-  onWorkspaceSynced,
   type WorkflowDefinitionDto,
   type WorkflowNodeDto,
   type WorkflowRunDto,
@@ -138,13 +136,10 @@ export function WorkflowsPane({ sessionId }: { sessionId: string }) {
     queryKey: ["workflow-runs", sessionId],
     queryFn: () => listWorkflowRuns(sessionId),
   });
-  const agents = useQuery({
-    queryKey: ["agents", sessionId],
-    queryFn: () => listAgents(sessionId),
-  });
+  const agents = useAgents(sessionId);
   // Online devices, for the "hand over to" picker on a run whose driver
   // stopped beating.
-  const hosts = useQuery({ queryKey: ["workspace-hosts"], queryFn: listWorkspaceHosts });
+  const hosts = useWorkspaceHosts();
   const agentName = (id: string) => agents.data?.find((a) => a.id === id)?.name;
   const deletes = usePendingDeletes(sessionId);
 
@@ -163,20 +158,15 @@ export function WorkflowsPane({ sessionId }: { sessionId: string }) {
   }, [sessionId, qc]);
 
   // An approved workflow proposal adds a definition (here or on a teammate's
-  // device, arriving via sync), so refresh after turns and syncs.
+  // device), so refresh after turns. Syncs refresh it through the event bridge.
   useEffect(() => {
     const unlistenStream = onChatStream((e) => {
       if (e.sessionId === sessionId && e.phase !== "delta") {
         qc.invalidateQueries({ queryKey: ["workflows", sessionId] });
       }
     });
-    const unlistenSync = onWorkspaceSynced(() => {
-      qc.invalidateQueries({ queryKey: ["workflows", sessionId] });
-      qc.invalidateQueries({ queryKey: ["workflow-runs", sessionId] });
-    });
     return () => {
       unlistenStream.then((fn) => fn());
-      unlistenSync.then((fn) => fn());
     };
   }, [sessionId, qc]);
 

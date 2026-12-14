@@ -5,19 +5,15 @@ import { placeTurnAsks } from "@/lib/askPlacement";
 import { responderBadge } from "@/lib/responderBadge";
 import { Profiler, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAgents, useAppSettings, useAsks, useChat, useMembers, usePresence, useSyncStatus, useWorkspaceHosts } from "@/lib/queries";
 import { HandoffLine } from "@/components/work/HandoffLine";
 import { NoteChatLine, notesByMessage, useWorkspaceNotes } from "@/components/work/WorkspaceNotes";
 import { handoffsByMessage, listHandoffs, routedReplies } from "@/lib/flow";
 import {
   exportChat,
-  getAppSettings,
   getChat,
-  listAgents,
-  listWorkspaceHosts,
-  listMembers,
   onChatStream,
   onChatActivity,
-  presenceList,
   presencePing,
   saveAttachment,
   shareAttachment,
@@ -37,14 +33,12 @@ import {
   chatModelProblem,
   onModelUnavailable,
   type ModelProblemDto,
-  syncStatus,
   founderStatus,
   toggleReaction,
   type ChatMessageDto,
   type ChatSessionDto,
   type RuntimeSummaryDto,
   type WorkspaceAgentDto,
-  listAsks,
   answerAsk,
   type AskDto,
 } from "@/lib/ipc";
@@ -272,9 +266,7 @@ export function ChatView({
   const lastTypingPing = useRef(0);
   const stopTypingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const chat = useQuery({
-    queryKey: ["chat", sessionId],
-    queryFn: () => getChat(sessionId),
+  const chat = useChat(sessionId, {
     // A waiting turn's row changes with time (queued, then the host reads
     // offline), and a recent unanswered message's row may become due: look
     // again now and then.
@@ -305,7 +297,7 @@ export function ChatView({
   // before the asking turn's reply once settled (the reply is posted when
   // the turn ends, after the answer), after it while still waiting, or
   // (while that turn still streams) after the live bubble.
-  const asks = useQuery({ queryKey: ["asks", sessionId], queryFn: () => listAsks(sessionId), enabled: Boolean(sessionId), refetchInterval: 4000 });
+  const asks = useAsks(sessionId, { enabled: Boolean(sessionId), refetchInterval: 4000 });
   const asksByTurn = useMemo(() => {
     const m = new Map<string, AskDto[]>();
     for (const a of [...(asks.data ?? [])].sort((x, y) => x.atMs - y.atMs)) {
@@ -325,14 +317,14 @@ export function ChatView({
   // The local user's display name — the same author the backend stamps on a
   // persisted message. Used to label the optimistic bubble so it doesn't flip
   // from "You" to the display name once the message lands.
-  const appSettings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const appSettings = useAppSettings();
   const selfName = appSettings.data?.displayName?.trim() || "You";
   const selfAvatarUrl = appSettings.data?.avatarUrl ?? undefined;
 
   // Live presence (other users' typing + online), polled while the chat is open
   // — but only when a relay is configured. Solo/relay-less workspaces skip the
   // poll entirely so the IPC bridge isn't churned (Windows responsiveness).
-  const sync = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus });
+  const sync = useSyncStatus();
   // Joined from an invite whose founder's signed founding hasn't synced yet:
   // nothing is sent until it does. Shown as a waiting state, polled briskly
   // until it clears.
@@ -343,9 +335,7 @@ export function ChatView({
   });
   const waitingForFounder = Boolean(founder.data?.waiting);
   const relayConfigured = Boolean(sync.data?.relayConfigured);
-  const presence = useQuery({
-    queryKey: ["presence", sessionId],
-    queryFn: presenceList,
+  const presence = usePresence(sessionId, {
     enabled: relayConfigured,
     refetchInterval: relayConfigured ? 3000 : false,
   });
@@ -656,17 +646,9 @@ export function ChatView({
   }
 
   // --- @-mention autocomplete -------------------------------------------
-  const memberList = useQuery({
-    queryKey: ["members", sessionId],
-    queryFn: () => listMembers(sessionId),
-    enabled: Boolean(sessionId),
-  });
-  const agentList = useQuery({
-    queryKey: ["agents", sessionId],
-    queryFn: () => listAgents(sessionId),
-    enabled: Boolean(sessionId),
-  });
-  const workspaceHosts = useQuery({ queryKey: ["workspace-hosts"], queryFn: listWorkspaceHosts, staleTime: 30_000 });
+  const memberList = useMembers(sessionId, { enabled: Boolean(sessionId) });
+  const agentList = useAgents(sessionId, { enabled: Boolean(sessionId) });
+  const workspaceHosts = useWorkspaceHosts({ staleTime: 30_000 });
   // The route menu's "Send to" choice for this chat (this device only).
   const [sendTo, setSendToState] = useState<string | null>(() => readSendTo(sessionId));
   useEffect(() => setSendToState(readSendTo(sessionId)), [sessionId]);
@@ -906,7 +888,7 @@ export function ChatView({
   }, [slash]);
 
   // Dispatch a fully-built message body as a turn (the actual send).
-  async function sendBody(body: string, sentAttachments: typeof attachments, runHere = false) {
+  async function sendBody(body: string, sentAttachments: typeof attachments, runHere: string | null = null) {
     setStreamError(null);
     setOptimisticUser(body);
     setSentTo(recipientFor(body));
@@ -922,7 +904,7 @@ export function ChatView({
     sendInFlightRef.current += 1;
     setSendsInFlight((n) => n + 1);
     try {
-      await sendMessage(sessionId, body, runHere || undefined);
+      await sendMessage(sessionId, body, runHere ?? undefined);
       sendInFlightRef.current -= 1;
       setSendsInFlight((n) => Math.max(0, n - 1));
     } catch (e) {
@@ -973,8 +955,9 @@ export function ChatView({
 
   // "Run here this time" for the next message to a pinned agent whose host
   // lacks the chat's repository (one message; reset on send or chat switch).
-  const [runHereOnce, setRunHereOnce] = useState(false);
-  useEffect(() => setRunHereOnce(false), [sessionId]);
+  // The agent (its id) whose turn runs here; null: none.
+  const [runHereOnce, setRunHereOnce] = useState<string | null>(null);
+  useEffect(() => setRunHereOnce(null), [sessionId]);
 
   async function handleSend() {
     const text = input.trim();
@@ -1047,7 +1030,7 @@ export function ChatView({
       return;
     }
     void sendBody(body, sentAttachments, runHereOnce);
-    setRunHereOnce(false);
+    setRunHereOnce(null);
   }
 
   // Stop the in-flight turn and free the composer immediately. The backend
@@ -1794,7 +1777,7 @@ export function ChatView({
             <PinnedHostWarning
               sessionId={sessionId}
               routeHandle={routeHandle}
-              runHere={runHereOnce}
+              runHere={runHereOnce !== null}
               onRunHere={setRunHereOnce}
             />
           )}

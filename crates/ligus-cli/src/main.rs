@@ -2140,6 +2140,11 @@ async fn cmd_worker(cfg: &Config, label: Option<String>, health_listen: Option<S
                         if stopped > 0 {
                             println!("worker: stopped {stopped} turn(s) on a stop request");
                         }
+                        // A turn here that another device's claim won: its reply is fenced.
+                        let fenced = svc.lock().unwrap_or_else(|e| e.into_inner()).stop_superseded_turns(&stops);
+                        if !fenced.is_empty() {
+                            println!("worker: stopped {} turn(s) another device answers", fenced.len());
+                        }
                     }
                 }
             }

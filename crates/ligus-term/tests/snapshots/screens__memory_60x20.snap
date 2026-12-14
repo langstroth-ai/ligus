@@ -1,0 +1,24 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ 1 2 3 4 5 6 Memory 7 8(1) 9          Northwind API
+┏ Task state 2 · Memory 3 · 1 proposed ━━━━━━━━━━━━━━━━━━━━┓
+┃@coder working 40% wiring the CSV export                  ┃
+┃@scout done 100% checked the passkey fallback thread      ┃
+┃◇ Session timeout  checkout                               ┃
+┃◇ Test clock  testing                                     ┃
+┃◇ Release cadence  process                                ┃
+┃                                                          ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+╭ Detail ──────────────────────────────────────────────────╮
+│@coder  working                                           │
+│in Fix flaky checkout test · 2m ago                       │
+│                                                          │
+│wiring the CSV export                                     │
+│[████████░░░░░░░░░░░░] 40%                                │
+│                                                          │
+│Open questions                                            │
+│  ? include cancelled orders?                             │
+╰──────────────────────────────────────────────────────────╯
+↑↓ select  : commands  ? help       peer to peer · 1 running

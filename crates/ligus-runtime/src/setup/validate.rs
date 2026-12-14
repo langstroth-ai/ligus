@@ -40,8 +40,11 @@ pub fn url_problem(raw: &str) -> Option<String> {
     if !u.username().is_empty() || u.password().is_some() {
         return Some("the URL carries a user name or password: give the token separately".into());
     }
-    if u.query_pairs().any(|(k, _)| looks_like_secret_key(&k)) {
+    if u.query_pairs().any(|(k, v)| looks_like_secret_key(&k) || !crate::guard_scan::secret_kinds(&v).is_empty()) {
         return Some("the URL carries a token in its query: give the token separately".into());
+    }
+    if !crate::guard_scan::secret_kinds(u.path()).is_empty() {
+        return Some("the URL carries a token in its path: give the token separately".into());
     }
     match u.scheme() {
         "https" => u.host_str().is_none().then(|| "the URL has no host".into()),
@@ -76,7 +79,7 @@ pub fn same_origin(a: &str, b: &str) -> bool {
     }
 }
 
-fn looks_like_secret_key(k: &str) -> bool {
+pub(crate) fn looks_like_secret_key(k: &str) -> bool {
     let k = k.to_ascii_lowercase();
     ["token", "key", "secret", "password", "passwd", "auth", "sig", "credential"].iter().any(|w| k.contains(w))
 }

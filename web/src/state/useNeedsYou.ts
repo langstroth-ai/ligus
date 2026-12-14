@@ -1,6 +1,7 @@
 import { useEffect, useMemo } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { getSandboxPolicy, getWorkspaceTrust, listChats, listDeviceRequests, listPendingInvites, listUnpairedPhones, setNeedsYouCount } from "@/lib/ipc";
+import { useChats, useDeviceRequests, usePendingInvites, useWorkspaceSandboxPolicy, useWorkspaceTrust } from "@/lib/queries";
+import { listUnpairedPhones, setNeedsYouCount } from "@/lib/ipc";
 import { needsYouCount, needsYouItems, type NeedsYouItem } from "@/lib/needsYou";
 import { useChatAttention } from "@/state/useSessionStates";
 import { useLiveTurns } from "@/state/liveTurns";
@@ -18,12 +19,12 @@ export const UNPAIRED_KEY = ["unpaired-phones"] as const;
 /// show the same data, so nothing is fetched twice.
 export function useNeedsYou(workspaceId: string): NeedsYouItem[] {
   const attention = useChatAttention(workspaceId);
-  const chats = useQuery({ queryKey: ["chats", workspaceId], queryFn: listChats });
+  const chats = useChats(workspaceId);
   const live = useLiveTurns();
-  const invites = useQuery({ queryKey: ["pending-invites"], queryFn: listPendingInvites, refetchInterval: 20_000 });
-  const devices = useQuery({ queryKey: ["device-requests"], queryFn: listDeviceRequests, refetchInterval: 15_000 });
-  const trust = useQuery({ queryKey: ["workspace-trust"], queryFn: getWorkspaceTrust, refetchInterval: 30_000 });
-  const sandbox = useQuery({ queryKey: ["sandbox-policy", null], queryFn: () => getSandboxPolicy(null), refetchInterval: 30_000 });
+  const invites = usePendingInvites({ refetchInterval: 20_000 });
+  const devices = useDeviceRequests({ refetchInterval: 15_000 });
+  const trust = useWorkspaceTrust({ refetchInterval: 30_000 });
+  const sandbox = useWorkspaceSandboxPolicy({ refetchInterval: 30_000 });
   // Boxes republish what they unpaired every beat (30 s).
   const unpaired = useQuery({ queryKey: UNPAIRED_KEY, queryFn: listUnpairedPhones, refetchInterval: 30_000, retry: false });
   const phone = usePhoneAlerts();

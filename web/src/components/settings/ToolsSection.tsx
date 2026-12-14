@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMcpServers } from "@/lib/queries";
 import {
   installMcpServer,
   addRemoteMcpServer,
   authorizeMcpServer,
   setMcpOauthClient,
-  listMcpServers,
   inspectMcpServer,
   removeMcpServer,
   setMcpEnabled,
@@ -24,7 +24,7 @@ import { FoundMcpList } from "@/components/FoundMcpList";
 /// configuring; the chat Tools pane links here and only attaches/selects.
 export function ToolsSection() {
   const qc = useQueryClient();
-  const servers = useQuery({ queryKey: ["mcp"], queryFn: listMcpServers });
+  const servers = useMcpServers();
   const inspect = useMutation({
     mutationFn: (id: string) => inspectMcpServer(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["mcp"] }),

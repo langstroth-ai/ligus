@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Proposals ━━━━━━━━━━━━━━━━━━━┓╭ Export orders to CSV ────────────────────────╮
+┃Inject the …  open 1/2 · 37m  ┃│approved  by @coder · 1 file changed · 2/2    │
+┃Export o…  approved 2/2 · 1d  ┃│approvals                                     │
+┃Bump the …  applied 2/2 · 2d  ┃│✓ Mike approved · owner                       │
+┃Sign-off: in…  open 0/1 · 4m  ┃╰──────────────────────────────────────────────╯
+┃Workflow: D…  open 0/1 · 20m  ┃╭ Diff · 1 file · hunk 1/1 ────────────────────╮
+┃                              ┃│▌src/export.rs +4 −0                          │
+┃       ┏ Apply on… ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓       │
+┃       ┃  Apply here (online)  this device                            ┃       │
+┃       ┃› Apply on build-box (online)                                 ┃g {    │
+┃       ┃  Apply on ada-studio (offline)                               ┃llect:…│
+┃       ┃                                                              ┃       │
+┃       ┃enter choose · esc cancel                                     ┃       │
+┃       ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛       │
+┃                              ┃│                                              │
+┃                              ┃│                                              │
+┃                              ┃│                                              │
+┃                              ┃│                                              │
+┃                              ┃│                                              │
+┃                              ┃│                                              │
+┃                              ┃│                                              │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────╯
+enter diff  A approve  . actions  : commands  ? help    peer to peer · 1 running

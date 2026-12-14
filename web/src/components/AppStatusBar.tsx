@@ -1,12 +1,11 @@
 import { waitsForHost } from "@/lib/sessionState";
 import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQueuedWork, useSyncStatus } from "@/lib/queries";
 import { StatusBar, StatusBarItem } from "@/components/kit";
 import { GrowthSuggestions } from "@/components/guards/GrowthSuggestions";
 import { UpdateStatusItem, useAppUpdate } from "@/components/UpdateBanner";
 import { useErrorLog } from "@/components/Toast";
 import { IconAlertTriangle, IconLock, IconShield, IconStateNeedsYou, IconStateQueued, IconStateWorking } from "@/lib/icons";
-import { listQueuedWork, syncStatus } from "@/lib/ipc";
 import { deriveSyncPill } from "@/lib/syncState";
 import { needsYouLabel } from "@/lib/needsYou";
 import { useLiveTurns } from "@/state/liveTurns";
@@ -61,8 +60,8 @@ export function AppStatusBar({
   /// The workspace is restricted but a chat's lockdown holds the one banner.
   dearthAside?: boolean;
 }) {
-  const sync = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus, refetchInterval: 15_000 });
-  const queued = useQuery({ queryKey: ["queued-work"], queryFn: listQueuedWork, refetchInterval: 30_000 });
+  const sync = useSyncStatus({ refetchInterval: 15_000 });
+  const queued = useQueuedWork({ refetchInterval: 30_000 });
   const live = useLiveTurns();
   const errors = useErrorLog();
   const pill = deriveSyncPill(sync.data);

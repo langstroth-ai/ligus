@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useForges } from "@/lib/queries";
 import {
   forgesAdd,
   forgesClone,
   forgesDeviceStart,
   forgesDeviceStatus,
-  forgesList,
   forgesRemove,
   forgesRepos,
   forgesSetToken,
@@ -51,7 +51,7 @@ export function authLabel(c: ForgeConnection): string {
 /// Ligus doesn't use any of this to sign you in.
 export function CodeHostsSection() {
   const qc = useQueryClient();
-  const list = useQuery({ queryKey: ["forges"], queryFn: () => forgesList(false) });
+  const list = useForges();
   const refresh = () => qc.invalidateQueries({ queryKey: ["forges"] });
   const [adding, setAdding] = useState(false);
 

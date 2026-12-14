@@ -9,8 +9,18 @@ to the Rust backend over IPC.
 - `src/components/` — the UI (chat, diff view, right-rail Review/Workflows panes,
   onboarding, settings, workflow builder, …).
 - `src/lib/ipc.ts` — the **Tauri IPC** layer: invokes backend commands and
-  subscribes to emitted events. Other `src/lib/` modules cover mentions, slash
+  subscribes to emitted events. The wrappers live in per-domain modules under
+  `src/lib/ipc/` (chats, agents, devices, repos, …); `ipc.ts` re-exports them,
+  so import from `@/lib/ipc`. Other `src/lib/` modules cover mentions, slash
   commands, templates, workflow helpers, theme, and attachments.
+- `src/lib/queries/` — the query-key factory (`qk.agents(sessionId)`, and
+  `qkRoot.*` prefixes for invalidation) and the shared query hooks
+  (`useAgents`, `useChat`, `useSyncStatus`, …). A read more than one view
+  needs gets a hook here; call sites pass only their own options
+  (`enabled`, polling, `staleTime`).
+- `src/state/eventBridge.ts` — the only subscriber to `workspace://synced`:
+  the list of queries a background sync refreshes and the open chat's
+  follow-ups. Views don't listen to the event themselves.
 - `src/bindings/` — **generated** TypeScript types, mirrored from the Rust DTOs
   in [`ligus-proto`](../crates/ligus-proto/README.md). Do not hand-edit; regenerate
   with `cargo test -p ligus-proto export_bindings`.

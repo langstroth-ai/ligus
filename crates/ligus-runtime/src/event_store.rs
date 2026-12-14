@@ -1711,6 +1711,25 @@ impl EventStore {
         Ok((last, out))
     }
 
+    /// The `(workspace_id, event_id)` of every event stored after row
+    /// `after` (a set, in no order): the ids alone, without decoding a body, so a
+    /// caller can ask cheaply whether any of them still has to be pushed.
+    pub fn event_keys_after_row(&self, after: i64) -> Result<Vec<(Uuid, Uuid)>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT workspace_id, event_id FROM events WHERE row_id > ?1")?;
+        let rows = stmt.query_map([after], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (ws, id) = row?;
+            match (Uuid::parse_str(&ws), Uuid::parse_str(&id)) {
+                (Ok(ws), Ok(id)) => out.push((ws, id)),
+                _ => tracing::warn!("skipping an event row with an unparseable id during the unpushed check"),
+            }
+        }
+        Ok(out)
+    }
+
     /// Like [`EventStore::query_envelopes`] for `SELECT envelope_json,
     /// sealed_epoch …`: each envelope carries the epoch it arrived sealed
     /// under, which the fold's old-epoch rule reads (B1).
@@ -2094,6 +2113,33 @@ impl EventStore {
             if let (Ok(ws), Ok(sid)) = (Uuid::parse_str(&ws), Uuid::parse_str(&sid)) {
                 out.push((ws, sid));
             }
+        }
+        Ok(out)
+    }
+
+    /// What the events stored after row `after` changed, scoped: their
+    /// kinds and the chats whose own logs they're on (the
+    /// `workspace://changed` payload). Only a `flowRecorded` row's body is
+    /// decoded (for its record type); every other row is read from its
+    /// columns. The rows are collected into sets, so they're read in no
+    /// particular order; `after` is only an arrival cursor.
+    pub fn changes_after_row(&self, after: i64) -> Result<crate::chat_service::ScopedChange> {
+        let mut stmt = self.conn.prepare(
+            "SELECT session_id, kind, scope, CASE WHEN kind = 'flowRecorded' THEN envelope_json END FROM events WHERE row_id > ?1",
+        )?;
+        let rows = stmt.query_map([after], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<String>>(3)?))
+        })?;
+        let mut out = crate::chat_service::ScopedChange::default();
+        for row in rows {
+            let (sid, kind, scope, body) = row?;
+            let flow = body.and_then(|json| match serde_json::from_str::<SessionEventEnvelope>(&json).map(|e| e.payload) {
+                Ok(SessionEvent::FlowRecorded { record }) => Some(record.type_str()),
+                _ => None,
+            });
+            // Workspace- and run-scoped rows name no chat.
+            let chat = if scope == "session" { Uuid::parse_str(&sid).ok() } else { None };
+            out.note(&kind, flow, chat);
         }
         Ok(out)
     }

@@ -204,7 +204,16 @@ pub(crate) fn add_routes(state: &AppState, svc: &ChatService, s: &ChatSession, d
     let here = |a: Option<&WorkspaceAgent>| here_for(state, svc, s, &links, a);
     let label = |h: &str| if h == local_host { "this device".to_string() } else { facts.label(h) };
     for m in s.messages.iter().filter(|m| written_by_me(svc, &links, m)) {
-        let Some(p) = tr::pending_route(s, m, &links, false, &here, &view, now) else { continue };
+        let Some(p) = tr::pending_route(s, m, &links, false, &here, &view, now) else {
+            // "Run here this time" that couldn't confirm the host hadn't
+            // claimed it first: the row asks "Run anyway".
+            if let Some(row) = unconfirmed_row(s, m.id, svc.device_id()) {
+                if let Some(d) = dto.messages.iter_mut().find(|d| d.id == m.id.to_string()) {
+                    d.route = Some(row);
+                }
+            }
+            continue;
+        };
         let agent = p.agent.as_ref();
         let name = agent.map(|a| a.name.clone()).unwrap_or_else(|| "Ligus".to_string());
         let owner_id = agent.map(|a| a.owner_actor_id.clone()).unwrap_or_else(|| s.creator_actor_id.clone());
@@ -221,11 +230,79 @@ pub(crate) fn add_routes(state: &AppState, svc: &ChatService, s: &ChatSession, d
     }
 }
 
+/// A "Run here this time" whose claim couldn't be confirmed (no relay round
+/// trip within `dispatch::SETTLE_TIMEOUT`): this device holds the claim but
+/// didn't run the turn. Kept in this process until the person picks "Run
+/// anyway", or the turn moves on (answered, or another device holds it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Unconfirmed {
+    /// The waiting agent (`None`: the primary).
+    pub agent: Option<Uuid>,
+    /// The claim's receiver ([`ligus_runtime::turn_dispatch::claim_receiver_of`]).
+    pub receiver: Option<Uuid>,
+    /// It was "Use Claude Code instead".
+    pub use_claude_code: bool,
+}
+
+static UNCONFIRMED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<(Uuid, Uuid), Unconfirmed>>> = std::sync::OnceLock::new();
+
+fn unconfirmed_map() -> std::sync::MutexGuard<'static, std::collections::HashMap<(Uuid, Uuid), Unconfirmed>> {
+    UNCONFIRMED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Remember that the turn `trigger` started in `chat` waits on "Run anyway".
+pub(crate) fn note_unconfirmed(chat: Uuid, trigger: Uuid, u: Unconfirmed) {
+    let mut map = unconfirmed_map();
+    if map.len() >= 1024 {
+        map.clear();
+    }
+    map.insert((chat, trigger), u);
+}
+
+/// The unconfirmed run of `trigger` in `s`, while this device (`device`)
+/// still holds its claim and nothing answered it; else it is forgotten.
+fn unconfirmed_in(s: &ChatSession, trigger: Uuid, device: Uuid) -> Option<Unconfirmed> {
+    let u = unconfirmed_map().get(&(s.id, trigger)).copied()?;
+    let waiting = s.turn(trigger, u.receiver).is_some_and(|t| t.state == ligus_core::turn::TurnState::Claimed && t.claim.is_some_and(|(d, _)| d == device));
+    if !waiting {
+        unconfirmed_map().remove(&(s.id, trigger));
+        return None;
+    }
+    Some(u)
+}
+
+/// The row under a message whose "Run here this time" couldn't confirm the
+/// host hadn't claimed the turn first.
+fn unconfirmed_row(s: &ChatSession, trigger: Uuid, device: Uuid) -> Option<ligus_proto::TurnRouteDto> {
+    unconfirmed_in(s, trigger, device)?;
+    Some(ligus_proto::TurnRouteDto {
+        state: "unconfirmed".into(),
+        reason: "unconfirmed".into(),
+        text: "Couldn't confirm the host isn't already running this.".into(),
+        host: None,
+        since: None,
+        run_here: true,
+        use_claude_code: false,
+    })
+}
+
+/// What [`run_turn_here`] did: `"ran"`; `"unconfirmed"` (its claim didn't
+/// settle, so nothing ran: the row asks "Run anyway", which calls again
+/// with `run_anyway`); or `"stopped"` (Stop was pressed while it waited).
+pub(crate) const RAN: &str = "ran";
+pub(crate) const UNCONFIRMED_RUN: &str = "unconfirmed";
+pub(crate) const STOPPED_RUN: &str = "stopped";
+
 /// "Run here this time" (D3) and "Use Claude Code instead" for the turn
 /// `trigger_id` started: runs it once on this device, after the same checks
 /// the row's offer made, through the dispatcher's claim (so a host that comes
 /// back sees the turn taken and backs off). Under rules 3 only the agent's
 /// owner's own devices may.
+///
+/// The claim runs once it has settled over the relay. When nothing
+/// confirmed it in time it isn't run silently: this returns
+/// [`UNCONFIRMED_RUN`] and the row offers "Run anyway"; `run_anyway` is that
+/// second word, and runs it on the claim this device already holds.
 #[tauri::command]
 pub(crate) async fn run_turn_here(
     app: AppHandle,
@@ -233,11 +310,15 @@ pub(crate) async fn run_turn_here(
     session_id: String,
     trigger_id: String,
     use_claude_code: Option<bool>,
-) -> Result<(), String> {
+    run_anyway: Option<bool>,
+) -> Result<String, String> {
     let sid = Uuid::parse_str(&session_id).map_err(map_err)?;
     let trigger = Uuid::parse_str(&trigger_id).map_err(map_err)?;
+    if run_anyway == Some(true) {
+        return run_unconfirmed(&app, &state, sid, trigger).await;
+    }
     let use_cc = use_claude_code == Some(true);
-    let (workspace_id, responder, receiver) = {
+    let (workspace_id, responder, receiver, person) = {
         let svc = state.service.lock().unwrap();
         let s = svc.load_resolving(sid).map_err(map_err)?.ok_or("unknown chat")?;
         let links = svc.device_links(s.workspace_id).unwrap_or_default();
@@ -273,24 +354,95 @@ pub(crate) async fn run_turn_here(
         if use_cc {
             responder.runtime = state.claude_code_runtime();
         }
-        (s.workspace_id, responder, receiver)
+        (s.workspace_id, responder, receiver, my_person)
+    };
+    // One run of this turn on this device: a second click, or the row's
+    // other action, while this one waits to settle is refused.
+    let Some(running) = crate::RunningTurn::start(trigger, receiver) else {
+        return Err("that turn is already running here".into());
     };
     if !crate::agent_turn_allowed(&state, sid, workspace_id, trigger, &responder, true) {
         return Err("this agent's access rules don't let it answer that here".into());
     }
     // The agent's host may hold a claim that hasn't synced yet: this one
-    // runs only once it has settled.
-    match crate::dispatch_here_settled(&state, sid, workspace_id, trigger, receiver).await? {
+    // runs only once it has settled. The chat's Stop reaches the wait.
+    let stop_guard = state.turn_stops.register_as(sid, Some(person));
+    let settled = crate::dispatch_here_settled(&state, sid, workspace_id, trigger, receiver, &stop_guard.signal()).await?;
+    drop(stop_guard);
+    match settled {
+        crate::Settled::Step(ligus_core::dispatch::Step::Run) => {}
+        crate::Settled::Step(_) => return Err("another device is answering it".into()),
+        crate::Settled::Stopped => return Ok(STOPPED_RUN.into()),
+        crate::Settled::Unconfirmed => {
+            note_unconfirmed(sid, trigger, Unconfirmed { agent: responder.agent_id, receiver, use_claude_code: use_cc });
+            return Ok(UNCONFIRMED_RUN.into());
+        }
+    }
+    run_claimed(&app, &state, sid, workspace_id, trigger, &responder, use_cc, running).await
+}
+
+/// "Run anyway": the person's second word on an unconfirmed "Run here this
+/// time" ([`Unconfirmed`]). Runs the turn on the claim this device holds,
+/// after checking again that the agent is this person's own.
+async fn run_unconfirmed(app: &AppHandle, state: &State<'_, AppState>, sid: Uuid, trigger: Uuid) -> Result<String, String> {
+    let (workspace_id, responder, u) = {
+        let svc = state.service.lock().unwrap();
+        let s = svc.load_resolving(sid).map_err(map_err)?.ok_or("unknown chat")?;
+        let u = unconfirmed_in(&s, trigger, svc.device_id()).ok_or("that turn is already answered, or no longer waits here")?;
+        let links = svc.device_links(s.workspace_id).unwrap_or_default();
+        let my_person = links.person(&svc.author().id).to_string();
+        let agent = u.agent.and_then(|id| s.workspace_agents.iter().find(|a| a.id == id)).cloned().ok_or("only your own agent's turn runs here")?;
+        if agent.owner_actor_id.is_empty() || links.person(&agent.owner_actor_id) != my_person {
+            return Err(format!("@{} belongs to someone else; only their own devices run it", agent.name));
+        }
+        if !u.use_claude_code {
+            here_for(state, &svc, &s, &links, Some(&agent)).resolves.map_err(|why| format!("Couldn't run it here: {}.", why.code()))?;
+        }
+        drop(svc);
+        let mut responder = crate::responder_for(state, &s, Some(&agent));
+        responder.unrunnable = None;
+        if u.use_claude_code {
+            responder.runtime = state.claude_code_runtime();
+        }
+        (s.workspace_id, responder, u)
+    };
+    let Some(running) = crate::RunningTurn::start(trigger, u.receiver) else {
+        return Err("that turn is already running here".into());
+    };
+    if !crate::agent_turn_allowed(state, sid, workspace_id, trigger, &responder, true) {
+        return Err("this agent's access rules don't let it answer that here".into());
+    }
+    // This device holds the claim: run it without waiting again.
+    match crate::dispatch_here(state, sid, workspace_id, trigger, u.receiver, true, std::time::Duration::ZERO)? {
         ligus_core::dispatch::Step::Run => {}
         _ => return Err("another device is answering it".into()),
     }
+    unconfirmed_map().remove(&(sid, trigger));
+    run_claimed(app, state, sid, workspace_id, trigger, &responder, u.use_claude_code, running).await
+}
+
+/// Run the turn `trigger` started on this device, its claim held (and the
+/// `running` guard taken).
+#[allow(clippy::too_many_arguments)]
+async fn run_claimed(
+    app: &AppHandle,
+    state: &State<'_, AppState>,
+    sid: Uuid,
+    workspace_id: Uuid,
+    trigger: Uuid,
+    responder: &crate::Responder,
+    use_cc: bool,
+    running: crate::RunningTurn,
+) -> Result<String, String> {
     // Rules 4: a signed one-turn delegation, so every device accepts this
     // device's reply for an agent placed elsewhere (G14).
     if let Some(agent_id) = responder.agent_id {
         state.service.lock().unwrap().delegate_turn(sid, workspace_id, trigger, agent_id).map_err(map_err)?;
     }
     tracing::info!(target: "dispatch", responder = %responder.author, claude_code = use_cc, "running a turn here this time");
-    crate::run_turn_answering(&app, &state, sid, workspace_id, &responder, Some(trigger)).await.map(|_| ())
+    let ran = crate::run_turn_answering(app, state, sid, workspace_id, responder, Some(trigger)).await;
+    drop(running);
+    ran.map(|_| RAN.to_string())
 }
 
 /// Whether this computer runs other people's agents placed on it (Settings:
@@ -319,6 +471,31 @@ fn set_run_others_agents_sync(state: State<AppState>, run: bool) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A "Run here this time" whose claim didn't settle: the message's row
+    /// asks "Run anyway" while this device holds the claim and nothing
+    /// answered; once another device holds it, or it is answered, the row
+    /// goes and the entry is forgotten.
+    #[test]
+    fn an_unconfirmed_run_asks_run_anyway_until_the_turn_moves_on() {
+        let (here, there) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut s = ChatSession::new("c", Uuid::new_v4(), "rt");
+        let ask = ligus_core::ChatMessage::new(MessageRole::User, "Mara", "@coder go");
+        let trigger = ask.id;
+        s.messages.push(ask);
+        assert!(unconfirmed_row(&s, trigger, here).is_none(), "nothing waits");
+        ligus_core::dispatch::fold_claim(&mut s, trigger, ligus_core::dispatch::Claim::first(here));
+        note_unconfirmed(s.id, trigger, Unconfirmed { agent: Some(Uuid::new_v4()), receiver: None, use_claude_code: false });
+        let row = unconfirmed_row(&s, trigger, here).expect("asks");
+        assert_eq!((row.state.as_str(), row.run_here), ("unconfirmed", true));
+        assert_eq!(row.text, "Couldn't confirm the host isn't already running this.");
+        // Another device's view of the same fold: not its claim.
+        let mut theirs = s.clone();
+        theirs.turn_claims.insert(trigger, there);
+        theirs.turn_dispatch.get_mut(&trigger).unwrap().holder = Some(there);
+        assert!(unconfirmed_row(&theirs, trigger, here).is_none());
+        assert!(unconfirmed_row(&s, trigger, here).is_none(), "forgotten once the turn moved on");
+    }
 
     /// H2 on the desktop: no key, or no such runtime here, is a reason,
     /// never the Claude Code stand-in; Claude Code itself resolves.

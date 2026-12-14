@@ -308,7 +308,7 @@ pub(crate) async fn run_cli<P: CliStreamParser>(
     let mut reader = super::bounded::BoundedLines::new(BufReader::new(stdout));
     let idle = super::turn_idle_timeout();
     loop {
-        let line = match tokio::time::timeout(idle, reader.next_line()).await {
+        let line = match crate::agent_turn::idle_timeout(idle, reader.next_line()).await {
             Ok(Ok(Some(line))) => line,
             Ok(Ok(None)) => break,
             Ok(Err(e)) => return Err(ProviderError::Subprocess(format!("{}: {e}", kind.display()))),

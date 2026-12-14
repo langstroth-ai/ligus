@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ People ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃Mike (you)  owner · founder                                                   ┃
+┃Ada         admin                                                             ┃
+┃Lin         contributor                                                       ┃
+┃Sam         viewer                                                            ┃
+┃buil┏ Confirm with passkey ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓    ┃
+┃    ┃Remove Lin from the workspace                                       ┃    ┃
+┃    ┃                                                                    ┃    ┃
+┃    ┃Event   memberRemoved                                               ┃    ┃
+┃    ┃Digest  405d68465fd0fa10                                            ┃    ┃
+┃    ┃                                                                    ┃    ┃
+┃    ┃Your browser opens the workspace's passkey page (ligus.ai by        ┃    ┃
+┃    ┃default). Check the digest there matches, then use Touch ID, Windows┃    ┃
+┃    ┃Hello, your phone or a security key.                                ┃    ┃
+┃    ┃                                                                    ┃    ┃
+┃    ┃enter open the browser   f use recovery-words file   esc cancel     ┃    ┃
+┃    ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛    ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┃                                                                              ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+I invite  . actions  : commands  ? help          peer to peer · 1 running · demo

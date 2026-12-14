@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Chats ━━━━━━━━━━━━━━━━━━━┓╭ Fix flaky checkout test · 1/3 ───────────────────╮
+┃  ◆ Fix flaky check… 12m  ┃│▸ coder asks you: “Use Postgres or SQLite for     │
+┃  ◆ Migrate auth to… 50m  ┃│                  the test fixtures?”             │
+┃  Weekly release not… 1d  ┃│    1 Postgres   2 SQLite   r reply   n not now   │
+┃                          ┃│    coder decides what to do next. No new         │
+┃                          ┃│    permission.                                   │
+┃                          ┃│                                                  │
+┃                          ┃│  coder asks you to run something                 │
+┃       ┏ Quit? ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓       │
+┃       ┃This device drives the run “Implement, review, ship”. Quitting┃       │
+┃       ┃stops driving it until lt runs here again.                    ┃e-clo  │
+┃       ┃                                                              ┃       │
+┃       ┃y quit · any other key backs out                              ┃       │
+┃       ┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛       │
+┃                          ┃│    tests                                         │
+┃                          ┃│    Next, after the question above                │
+┃                          ┃│  ◆ proposal “Sign-o…” · open 0/1 · p to review   │
+┃                          ┃╰──────────────────────────────────────────────────╯
+┃                          ┃
+┃                          ┃╭ Message the room ────────────────────────────────╮
+┃                          ┃│i to write · @ mentions an agent or a person      │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────────╯
+i write  N new chat  tab pane  . actions  : commands  ? help        peer to peer

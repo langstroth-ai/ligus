@@ -1,26 +1,19 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppSettings, useChannels, useChat, useChats, useDearthState, useRuntimes, useWorkspaces } from "@/lib/queries";
 import {
   addWorkspaceToList,
   workspaceJoinViaInvite,
   createChat,
   ensureSelfMember,
-  getAppSettings,
   markOnboarded,
   markTourSeen,
-  listWorkspaces,
-  getChat,
   listChats,
-  listChannels,
   getContextTelemetry,
-  listRuntimes,
-  maybeRespond,
-  notifyMentions,
   onChatStream,
   onChatActivity,
   pickWorkspaceFolder,
   onTrayNavigate,
-  onWorkspaceSynced,
   onSyncError,
   onWorkspaceRemoved,
   removeWorkspaceFromList,
@@ -30,7 +23,6 @@ import {
   setActiveChat,
   setWorkspaceRoot,
   getChatLockdown,
-  getDearthState,
   readWorkspaceFile,
 } from "@/lib/ipc";
 import { setShownWorkspace } from "@/lib/shownWorkspace";
@@ -41,6 +33,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery";
 import { ChatRunsOn } from "@/components/ChatRepoChip";
 import { editorStore } from "@/state/editorStore";
 import { liveTurns } from "@/state/liveTurns";
+import { useEventBridge } from "@/state/eventBridge";
 // Lazy so Monaco (the bulk of the bundle) only loads when the Diff view opens.
 const DiffView = lazy(() => import("@/components/DiffView").then((m) => ({ default: m.DiffView })));
 // Lazy so Monaco + xterm (the code view's heavy deps) only load when it opens.
@@ -84,7 +77,7 @@ import { AddAgentSheet } from "@/components/setup/AddAgentSheet";
 import { isSetupFlow } from "@/lib/setup";
 import type { SetupFlowId } from "@/lib/ipc";
 import { useCustomThemes } from "@/lib/customThemes";
-import { knownPane } from "@/lib/panes";
+import { knownPane, type UtilityPane } from "@/lib/panes";
 import {
   loadChatUi,
   loadLastChat,
@@ -109,16 +102,6 @@ import {
 } from "@/lib/theme";
 
 type View = "workspace" | "friends" | "inbox";
-type UtilityPane =
-  | "tools"
-  | "review"
-  | "people"
-  | "vaults"
-  | "skills"
-  | "workflows"
-  | "memory"
-  | "activity"
-  | "context";
 
 const UI_SCALE_STORAGE_KEY = "ligus.uiScale";
 const DEFAULT_UI_SCALE = 1;
@@ -288,11 +271,11 @@ export function App() {
   const autoOpenedContext = useRef(false);
   const qc = useQueryClient();
 
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const settings = useAppSettings();
   // The active workspace's name (the team/room identity) — the sidebar header
   // labels the space by name, not by its project-folder basename.
-  const workspaceList = useQuery({ queryKey: ["workspaces"], queryFn: listWorkspaces });
-  const runtimes = useQuery({ queryKey: ["runtimes"], queryFn: listRuntimes });
+  const workspaceList = useWorkspaces();
+  const runtimes = useRuntimes();
   // First-run gate: block the shell with onboarding until the backend says
   // THIS data dir finished it (settings.json). The webview's localStorage
   // outlives a deleted or reset data dir, so it is never consulted here.
@@ -348,11 +331,7 @@ export function App() {
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoTour]);
-  const activeChat = useQuery({
-    queryKey: ["chat", selectedId],
-    queryFn: () => getChat(selectedId ?? ""),
-    enabled: Boolean(selectedId),
-  });
+  const activeChat = useChat(selectedId, { enabled: Boolean(selectedId) });
   const contextTelemetry = useQuery({
     queryKey: ["context-telemetry", selectedId, activeChat.data?.runtimeId],
     queryFn: () => getContextTelemetry(selectedId ?? ""),
@@ -521,47 +500,12 @@ export function App() {
     };
   }, []);
 
-  useEffect(() => {
-    const unlisten = onWorkspaceSynced(() => {
-      // A sync succeeded: refresh the health pill (flips back to Live on recovery).
-      qc.invalidateQueries({ queryKey: ["sync-status"] });
-      qc.invalidateQueries({ queryKey: ["dearth-state"] });
-      qc.invalidateQueries({ queryKey: ["chat-lockdown"] });
-      qc.invalidateQueries({ queryKey: ["chats"] });
-      qc.invalidateQueries({ queryKey: ["chat"] });
-      // Channels + skills also ride the synced log (config hoist / §11): refresh
-      // them too, or a channel/skill a headless agent created while you were
-      // offline lands in the store but not in the sidebar until a reload.
-      qc.invalidateQueries({ queryKey: ["channels"] });
-      qc.invalidateQueries({ queryKey: ["skills"] });
-      qc.invalidateQueries({ queryKey: ["context-telemetry"] });
-      qc.invalidateQueries({ queryKey: ["proposals"] });
-      qc.invalidateQueries({ queryKey: ["members"] });
-      qc.invalidateQueries({ queryKey: ["agents"] });
-      qc.invalidateQueries({ queryKey: ["vaults"] });
-      // Queued work (unanswered mentions + host status) rides the log too, so a
-      // mention/host-heartbeat that synced while offline updates the queue live.
-      qc.invalidateQueries({ queryKey: ["queued-work"] });
-      // Mention highlights: a synced message may @-mention the local user, so
-      // refresh which channels/chats light up in the sidebar — and which
-      // background workspaces flag an unread mention in the switcher.
-      qc.invalidateQueries({ queryKey: ["mention-states"] });
-      qc.invalidateQueries({ queryKey: ["all-mention-states"] });
-      // Cross-device dispatch: if a teammate's message just synced into the open
-      // chat and we own the responder, answer it (no-op otherwise).
-      if (selectedId) {
-        void maybeRespond(selectedId).catch(() => {});
-        // Ping the local user if a synced message @-mentions them.
-        void notifyMentions(selectedId).catch(() => {});
-      }
-    });
-    return () => {
-      unlisten.then((fn) => fn());
-    };
-  }, [qc, selectedId]);
+  // Everything a background sync refreshes, and the open chat's
+  // cross-device follow-ups (answer a teammate, notify a mention).
+  useEventBridge(qc, selectedId);
 
   // A sync failed: refresh the health pill so it flips to "Sync error" the
-  // moment the relay/key/token goes bad (mirrors onWorkspaceSynced above).
+  // moment the relay/key/token goes bad (the bridge refreshes it on success).
   useEffect(() => {
     const unlisten = onSyncError(() => {
       qc.invalidateQueries({ queryKey: ["sync-status"] });
@@ -761,7 +705,7 @@ export function App() {
     enabled: Boolean(selectedId),
     refetchInterval: 15000,
   });
-  const dearth = useQuery({ queryKey: ["dearth-state"], queryFn: getDearthState, refetchInterval: 30000 });
+  const dearth = useDearthState({ refetchInterval: 30000 });
   const dearthOn = Boolean(dearth.data?.enabled);
   const banner = blockingBanner({ lockdown: view === "workspace" && Boolean(lockdown.data?.active), dearth: dearthOn });
   // What waits on you: the Inbox lists it; the dock and tray count it.
@@ -943,8 +887,8 @@ export function App() {
   const wideEnough = useMediaQuery("(min-width: 1180px)");
   // The open chat's channel, for the header's breadcrumb (same keys as the
   // sidebar's queries, so they're shared).
-  const crumbChats = useQuery({ queryKey: ["chats", activeWorkspaceId], queryFn: listChats });
-  const crumbChannels = useQuery({ queryKey: ["channels", activeWorkspaceId], queryFn: listChannels });
+  const crumbChats = useChats(activeWorkspaceId);
+  const crumbChannels = useChannels(activeWorkspaceId);
   const activeChannelName = useMemo(() => {
     const ch = (crumbChats.data ?? []).find((c) => c.id === selectedId)?.channelId;
     return ch ? (crumbChannels.data ?? []).find((x) => x.id === ch)?.name?.toLowerCase() : undefined;

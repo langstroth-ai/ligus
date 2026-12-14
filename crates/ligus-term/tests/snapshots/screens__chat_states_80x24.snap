@@ -1,0 +1,28 @@
+---
+source: tests/screens.rs
+expression: screen
+---
+[NA]+1• │ Chats Workflows Props Agents Hosts Memory People Notifs 1 Setup
+┏ Chats ━━━━━━━━━━━━━━━━━━━┓╭ Fix flaky checkout test · 1/3 ───────────────────╮
+┃  ✕ Fix flaky check… 12m  ┃│                                                  │
+┃  ‖ Migrate auth to… 50m  ┃│▸ coder asks you: “Use Postgres or SQLite for     │
+┃  ⠋ Weekly release n… 1d  ┃│                  the test fixtures?”             │
+┃                          ┃│    1 Postgres   2 SQLite   r reply   n not now   │
+┃                          ┃│    coder decides what to do next. No new         │
+┃                          ┃│    permission.                                   │
+┃                          ┃│                                                  │
+┃                          ┃│  coder asks you to run something                 │
+┃                          ┃│    Allow once lets coder run this once on        │
+┃                          ┃│    build-box:                                    │
+┃                          ┃│    │ cargo test -p checkout --features fake-clo  │
+┃                          ┃│    ┆ ck                                          │
+┃                          ┃│    in /srv/northwind                             │
+┃                          ┃│    coder describes it as: Run the checkout       │
+┃                          ┃│    tests                                         │
+┃                          ┃│    Next, after the question above                │
+┃                          ┃╰──────────────────────────────────────────────────╯
+┃                          ┃
+┃                          ┃╭ Message the room ────────────────────────────────╮
+┃                          ┃│i to write · @ mentions an agent or a person      │
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛╰──────────────────────────────────────────────────╯
+i write  N new chat  tab pane  . actions  : commands  ? help        peer to peer

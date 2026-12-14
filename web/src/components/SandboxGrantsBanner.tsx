@@ -1,5 +1,6 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ackSandboxGrants, getSandboxPolicy } from "@/lib/ipc";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useWorkspaceSandboxPolicy } from "@/lib/queries";
+import { ackSandboxGrants } from "@/lib/ipc";
 import { openSettingsTab } from "@/lib/nav";
 import { toast, errMsg } from "@/components/Toast";
 import { Button } from "@/components/ui";
@@ -11,7 +12,7 @@ import { InboxItem } from "@/components/kit";
 /// dismiss it. Says whether this device applies them.
 export function SandboxGrantsNotice() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["sandbox-policy", null], queryFn: () => getSandboxPolicy(null), refetchInterval: 30000 });
+  const q = useWorkspaceSandboxPolicy({ refetchInterval: 30000 });
   const ack = useMutation({
     mutationFn: ackSandboxGrants,
     onSuccess: () => qc.invalidateQueries({ queryKey: ["sandbox-policy"] }),

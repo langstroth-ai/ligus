@@ -25,8 +25,10 @@ mod agent_access_tests;
 #[cfg(test)]
 mod dispatch_outcome_tests;
 pub mod author_gate;
-pub mod box_admission;
-pub mod hybrid_binding;
+/// Box admissions on the wire (`ligusjoin1:`, `ligusadmit1:`); in `ligus_core`.
+pub use ligus_core::box_admission;
+/// The device-bound ML-KEM key of a join or link request; in `ligus_core`.
+pub use ligus_core::hybrid_binding;
 #[cfg(test)]
 mod hybrid_channels_tests;
 pub mod builtin_tools;
@@ -143,7 +145,7 @@ mod relay_refusal_tests;
 pub use builtin_tools::{BuiltinTools, Policy as BuiltinToolPolicy};
 pub use chat_service::{
     cascade_target, claim_receiver, empty_reply_notice, open_cascade, pending_mentions, pending_turns, resolve_declared_credential, resolve_workspace_credential, undeclared_secret, turns_for, turns_from, turns_with_summary,
-    ChatService, DispatchCtx, PendingMention, SUMMARY_TURN_HEADER,
+    ChatService, Contested, DispatchCtx, PendingMention, SUMMARY_TURN_HEADER,
 };
 pub use context::{Compactor, CompactionResult, Summarizer};
 pub use mcp::{McpReach, 
@@ -151,7 +153,7 @@ pub use mcp::{McpReach,
 };
 pub use mentions::{message_mentions, parse_mentions, requester_from, requester_of, MentionTargets, Requester};
 pub use relay_client::{
-    token_subject, EnvelopePage, FetchedEnvelope, InviteEntry, IssuedInvite, MemberEntry, RelayClient,
+    relay_requests_sent, token_subject, EnvelopePage, FetchedEnvelope, InviteEntry, IssuedInvite, MemberEntry, RelayClient,
     RelayError, RelayProbe, RosterState, ENVELOPE_PAGE_LIMIT, UNIDENTIFIED_ROSTER_MESSAGE,
 };
 pub use relay_refusal::{RefusalClass, RelayRefusal};

@@ -1,12 +1,13 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useWorkspaceRepos } from "@/lib/queries";
 import { PendingInviteRows } from "@/components/PendingInvitesBanner";
 import { SandboxGrantsNotice } from "@/components/SandboxGrantsBanner";
 import { WorkspaceTrustSheet } from "@/components/WorkspaceTrustBanner";
-import { RepoSuggestionNotice, REPOS_KEY } from "@/components/settings/RepositoriesSection";
+import { RepoSuggestionNotice } from "@/components/settings/RepositoriesSection";
 import { InboxItem } from "@/components/kit";
 import { Button, InfoTip, SectionCap } from "@/components/ui";
-import { ackSandboxReminder, approvalDecline, approvalDismissFact, keepUnpairedPhone, listWorkspaceRepos, setSandboxSwitch } from "@/lib/ipc";
+import { ackSandboxReminder, approvalDecline, approvalDismissFact, keepUnpairedPhone, setSandboxSwitch } from "@/lib/ipc";
 import { SANDBOX_SWITCH_KEY } from "@/components/settings/UnsandboxedSwitch";
 import { RevokeEverywhereSheet } from "@/components/settings/RevokeEverywhereSheet";
 import { UNPAIRED_KEY } from "@/state/useNeedsYou";
@@ -79,7 +80,7 @@ export function Inbox({ items, actions }: { items: readonly NeedsYouItem[]; acti
       ]}
     />
   );
-  const repos = useQuery({ queryKey: REPOS_KEY, queryFn: listWorkspaceRepos, retry: false });
+  const repos = useWorkspaceRepos({ retry: false });
   const n = needsYouCount(items);
   // Rows that render a whole kind at once (they own its data and actions)
   // go where the first item of that kind falls in the order.
