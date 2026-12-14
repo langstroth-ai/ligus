@@ -861,6 +861,16 @@ what is done. `lt setup FLOW` prints the same lines on stderr while it
 waits, and plain mode prints `presence-handoff` records (`retry ID` asks
 again after `presence-handoff-stopped`, `cancel ID` ends it).
 
+**Security off (local only).** In a workspace only you use, on this
+computer, with no passkey yet, lt asks for no passkey: a change one would
+confirm shows a **Confirm** sheet with what changes and a 4-character code.
+Type the code and press `enter` (no single key confirms it; `esc` cancels).
+Plain mode prints a `presence-confirm` record; answer `confirm ID CODE`. A
+one-shot command, a pipe on stdin or an agent's turn (`LIGUS_AGENT_TURN`)
+has no one to type it, so nothing is written. Inviting people, adding a
+computer, a phone or a box waits until security is on. See
+[Using Ligus without a passkey](../../docs-site/docs/ligus/concepts/local-mode.md).
+
 No browser (an SSH session, a headless box)? Press `f` and give the path to
 a file holding your 24 recovery words, the same file the `ligus` CLI's
 `--recovery-words-file` flag takes. It must be readable only by you

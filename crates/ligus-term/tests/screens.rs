@@ -1434,6 +1434,29 @@ async fn presence_handoff_to_the_desktop_or_phone() {
     snap(&h, "presence_handoff_stopped", "Passkey hand-off: expired, ask again or confirm here");
 }
 
+/// Security off (local mode): the Confirm sheet shows what changes, says a
+/// code stands in for the passkey, and shows the code to type.
+#[tokio::test]
+async fn local_confirm_sheet_shows_the_code() {
+    let mut h = demo().await;
+    let prompt = PresencePrompt {
+        id: PresenceId(91),
+        kind: "workspaceRepoAdded".into(),
+        summary: "Add repository \u{201C}acme/web\u{201D}".into(),
+        digest_short: "3f9a0c11d2e4b5a6".into(),
+        op: PresenceOp::Confirm,
+        handoff: None,
+        resumed: false,
+    };
+    h.send(Msg::Event(Event::PresencePrompt(prompt))).await;
+    let screen = h.screen(W, H);
+    assert!(screen.contains("Confirm"), "{screen}");
+    assert!(screen.contains("Add repository"), "{screen}");
+    assert!(screen.contains("instead of a passkey"), "{screen}");
+    assert!(screen.contains("3F9A"), "{screen}");
+    assert!(!screen.contains("browser"), "{screen}");
+}
+
 /// A hand-off left waiting when lt quit: first in the Set up list.
 #[tokio::test]
 async fn setup_list_offers_a_handoff_left_waiting() {

@@ -551,9 +551,10 @@ pub const COMMANDS: &[Cmd] = &[
     },
     Cmd {
         name: "confirm",
-        usage: "confirm ID [file PATH]",
+        usage: "confirm ID [file PATH | CODE]",
         about: "Answer a passkey prompt (from a presence record): in the browser, or with an owner-only \
-                recovery-words file.",
+                recovery-words file. A presence-confirm record (security off in this workspace) takes the \
+                code it shows: confirm ID CODE.",
         prints: "presence-done",
         example: "confirm 101 file ~/words.txt",
     },
@@ -769,6 +770,7 @@ pub const RECORDS: &[(&str, &[&[&str]])] = &[
     ("ask", &[&["n", "id", "agent", "kind", "status", "question", "options"]]),
     ("asks-changed", &[&["chat"]]),
     ("presence", &[&["id", "kind", "digest", "summary", "answers"]]),
+    ("presence-confirm", &[&["id", "kind", "code", "summary", "answers"]]),
     ("presence-problem", &[&["id", "error"]]),
     ("presence-url", &[&["id", "port", "address", "note"]]),
     ("presence-done", &[&["id", "result", "error"]]),
@@ -1019,6 +1021,9 @@ pub fn keys_text() -> String {
         "\nPasskey prompt (fixed keys)\n  enter / o                open the browser\n  \
          f                        use a recovery-words file (confirmations only)\n  \
          esc / c                  cancel\n\
+         \nConfirm, security off in this workspace (fixed keys)\n  \
+         type the code, enter     confirm (no single key confirms)\n  \
+         esc                      cancel\n\
          \nPasskey prompt sent to your desktop or phone (fixed keys)\n  \
          o                        use the browser here instead\n  \
          f                        use a recovery-words file instead\n  \
@@ -1380,6 +1385,17 @@ Passkeys on a computer linked as one of your devices
   the browser (o) or the recovery-words file (f). An older relay (no approval
   mailbox): the usual sheet. lt quit while it waited: Set up (u) lists it
   first (enter waits again, c cancels).
+
+Security off (local only): a workspace only you use, on this computer
+  A workspace with no passkey yet asks for no passkey: a change one would
+  confirm (adding an agent or a repository, a vote on a gated proposal) shows
+  a Confirm sheet with a 4-character code instead; type it and press enter.
+  In plain mode the record is presence-confirm: answer confirm ID CODE. A
+  one-shot command, a pipe on stdin or an agent's turn (LIGUS_AGENT_TURN) has
+  no one to type it: nothing is written (exit 4). Inviting people, adding a
+  computer, a phone or a box needs security on first: \"security is off in
+  this workspace (local only)\". Turn it on in the desktop app (Settings,
+  Passkeys & keys, Turn on) or with ligus recovery-key create.
 
 Passkeys with no browser (SSH, a headless box)
   Confirmations take your 24 recovery words from an owner-only file: press f

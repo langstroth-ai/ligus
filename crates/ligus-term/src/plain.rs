@@ -194,6 +194,9 @@ pub fn error_code(message: &str) -> (&'static str, i32) {
     let starts = |words: &[&str]| words.iter().any(|w| m.starts_with(w));
     if starts(&["usage:", "unknown command", "unknown role", "unknown access", "unknown option"]) || any(&["add --out"]) {
         ("usage", 2)
+    } else if any(&["security is off in this workspace"]) {
+        // Local mode: confirm it yourself, or turn security on first.
+        ("needs_person", 4)
     } else if any(&[" yet:", "first:", "open a chat first", "needs a relay", "set your name"]) {
         ("precondition", 3)
     } else if any(&["passkey", "recovery words", "cancelled", "confirm who approved", "a person must"]) {
@@ -379,6 +382,14 @@ pub fn event_line(e: &Event, names: &dyn Fn(&WorkspaceId) -> String) -> Option<S
             };
             format!("presence-handoff\t{}\t{}\t{}\t{how}", p.id.0, esc(p.handoff.as_deref().unwrap_or_default()), esc(&p.summary))
         }
+        // Security off (local mode): the person types the code shown.
+        Event::PresencePrompt(p) if p.op == PresenceOp::Confirm => format!(
+            "presence-confirm\t{0}\t{1}\t{2}\t{3}\tsecurity is off in this workspace: confirm {0} {2} | cancel {0}",
+            p.id.0,
+            esc(&p.kind),
+            local_code(&p.digest_short),
+            esc(&p.summary)
+        ),
         Event::PresencePrompt(p) => {
             let how = if p.op == PresenceOp::Get { "confirm ID | confirm ID file PATH | cancel ID" } else { "confirm ID | cancel ID" };
             format!("presence\t{}\t{}\t{}\t{}\t{how}", p.id.0, esc(&p.kind), esc(&p.digest_short), esc(&p.summary))
@@ -586,8 +597,17 @@ where
                     && let Some(a) = presence_answer.clone()
                     && (p.handoff.is_none() || explicit)
                     && !p.resumed
+                    // A local-mode code is typed by the person (`confirm ID
+                    // CODE`); only a one-shot command, with no one to type
+                    // it, answers it (by cancelling).
+                    && (p.op != PresenceOp::Confirm || one_shot)
                 {
-                    let answer = if p.op == PresenceOp::Create { PresenceAnswer::Browser } else { a };
+                    let answer = match p.op {
+                        PresenceOp::Create => PresenceAnswer::Browser,
+                        // A one-shot command has no one to type the code.
+                        PresenceOp::Confirm => PresenceAnswer::Cancel,
+                        PresenceOp::Get => a,
+                    };
                     let _ = backend.answer_presence(p.id, answer).await;
                 }
                 if let Event::PresenceHandoff { id, update: HandoffUpdate::Stopped { .. } } = &e
@@ -1870,6 +1890,8 @@ async fn command(b: &Arc<dyn Backend>, out: &Out, s: &Arc<Mutex<Session>>, line:
                 ("cancel", _) => PresenceAnswer::Cancel,
                 ("retry", _) => PresenceAnswer::Handoff,
                 (_, Some("file")) => PresenceAnswer::RecoveryWordsFile(parts.collect::<Vec<_>>().join(" ")),
+                // `confirm ID CODE`: the code a local-mode prompt shows.
+                (_, Some(code)) => PresenceAnswer::LocalCode(code.to_string()),
                 _ => PresenceAnswer::Browser,
             };
             if let Err(e) = b.answer_presence(PresenceId(id), answer).await {
@@ -1917,6 +1939,8 @@ mod tests {
             ("no workspace yet: on a first device, create NAME or join CODE; already use Ligus elsewhere? link-request", 3),
             ("open a chat first: open N", 3),
             ("cancelled", 4),
+            (ligus_runtime::chat_service::LOCAL_CONSENT_REQUIRED, 4),
+            (ligus_runtime::chat_service::SECURITY_OFF, 4),
             ("no chat 9", 5),
             ("no such host", 5),
             ("relay unreachable: connection refused", 7),
@@ -2002,6 +2026,27 @@ mod tests {
         let line = event_line(&Event::PresenceUrl { id: PresenceId(3), url, port: 8765 }, &|_| String::new()).unwrap();
         assert!(line.starts_with("presence-url\t3\t8765\t-\t"), "{line}");
         assert!(!line.contains("c2VjcmV0") && !line.contains("Y2hhbA"), "{line}");
+    }
+
+    /// Security off (local mode): the prompt line names the code to type
+    /// back (`confirm ID CODE`), never the browser or a words file.
+    #[test]
+    fn a_local_confirm_prompt_asks_for_its_code() {
+        let prompt = PresencePrompt {
+            id: PresenceId(4),
+            kind: "workspaceRepoAdded".into(),
+            summary: "Add repository web".into(),
+            digest_short: "a1b2c3d4e5f60718".into(),
+            op: PresenceOp::Confirm,
+            handoff: None,
+            resumed: false,
+        };
+        let line = event_line(&Event::PresencePrompt(prompt), &|_| String::new()).unwrap();
+        assert_eq!(
+            line,
+            "presence-confirm\t4\tworkspaceRepoAdded\tA1B2\tAdd repository web\tsecurity is off in this workspace: confirm 4 A1B2 | cancel 4"
+        );
+        assert!(!line.contains("file PATH"), "{line}");
     }
 
     /// A one-shot create on a new device: refused without a name, done with

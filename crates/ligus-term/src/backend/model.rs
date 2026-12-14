@@ -724,7 +724,8 @@ pub struct PresencePrompt {
     pub summary: String,
     /// The first 16 hex characters of the event digest.
     pub digest_short: String,
-    /// `get` (confirm) or `create` (register a passkey).
+    /// `get` (confirm), `create` (register a passkey) or `confirm` (security
+    /// off: the person types the code shown).
     pub op: PresenceOp,
     /// Sent to the person's own desktop or phone to confirm there: the code
     /// both show (`K7Q4 M9X2`). `None`: today's sheet (the browser, the
@@ -763,6 +764,15 @@ pub struct PendingPresence {
 pub enum PresenceOp {
     Get,
     Create,
+    /// Security is off in this workspace (local mode): the person confirms
+    /// by typing the code shown, no passkey.
+    Confirm,
+}
+
+/// What a person types to confirm a change while security is off (local
+/// mode): the first 4 characters of its digest, uppercased.
+pub fn local_code(digest_short: &str) -> String {
+    digest_short.chars().take(4).collect::<String>().to_uppercase()
 }
 
 /// How the person answers a presence prompt.
@@ -775,6 +785,8 @@ pub enum PresenceAnswer {
     /// Ask the person's own desktop or phone again (after a hand-off
     /// expired or timed out).
     Handoff,
+    /// The code the person typed on a [`PresenceOp::Confirm`] sheet.
+    LocalCode(String),
     Cancel,
 }
 

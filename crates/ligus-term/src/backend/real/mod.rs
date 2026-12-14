@@ -60,7 +60,7 @@ use super::presence::{self, Opener};
 use super::{Backend, BackendError, Event, Result, err};
 use local::LocalState;
 pub use local::SECRET_SCOPE;
-use term_presence::{Provider, TermPresence};
+use term_presence::{LocalConsent, Provider, TermPresence};
 
 /// The database file under the data dir (the CLI's name).
 pub const DB_FILE: &str = "ligus.db";
@@ -457,6 +457,8 @@ impl Inner {
         let mut svc = self.service_for(&stored)?;
         svc.set_agent_vault(Box::new(StoreKeyVault::for_data_dir(&self.cfg.data_dir)));
         svc.set_presence_provider(Some(Arc::new(Provider(self.presence.clone()))));
+        // Security off (local mode): the person types the code on lt's sheet.
+        svc.set_local_consent_provider(Some(Arc::new(LocalConsent(self.presence.clone()))));
         let mut reader = self.service_for(&stored)?;
         // Linked as a person's device: act as them, without their account key.
         let state = link::link_state(&self.cfg.data_dir)?;

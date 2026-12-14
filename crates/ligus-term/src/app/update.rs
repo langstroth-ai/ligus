@@ -1290,6 +1290,10 @@ fn event(s: &mut State, e: Event) -> Vec<Effect> {
             if let Some(p) = s.presence.iter_mut().find(|p| p.prompt.id == id) {
                 p.error = Some(error);
                 p.remote = None;
+                // A wrong code: type it again from the start.
+                if let PresenceStage::TypingCode(buf) = &mut p.stage {
+                    *buf = TextBuf::single();
+                }
                 if p.stage == PresenceStage::WaitingBrowser {
                     p.stage = PresenceStage::Asking;
                 }
@@ -2153,6 +2157,24 @@ fn presence_key(s: &mut State, k: KeyEvent) -> Vec<Effect> {
     // that asked has ended, so there is nothing here to confirm.
     let here = !p.prompt.resumed;
     match &mut p.stage {
+        // Security off (local mode): only the typed code confirms; a single
+        // key never does.
+        PresenceStage::TypingCode(buf) => match k.code {
+            KeyCode::Esc => vec![Effect::AnswerPresence(id, PresenceAnswer::Cancel)],
+            KeyCode::Enter => {
+                let typed = buf.text.trim().to_string();
+                if typed.is_empty() {
+                    p.error = Some("Type the code shown, or esc to cancel".into());
+                    return vec![];
+                }
+                p.error = None;
+                vec![Effect::AnswerPresence(id, PresenceAnswer::LocalCode(typed))]
+            }
+            _ => {
+                buf.handle(&k);
+                vec![]
+            }
+        },
         PresenceStage::Handoff | PresenceStage::HandoffStopped(_) => {
             let stopped = matches!(p.stage, PresenceStage::HandoffStopped(_));
             match k.code {
