@@ -186,6 +186,7 @@ impl ChatService {
     /// certificate on the config log with the passkey ceremony, drafted
     /// fresh now. Sync to publish it.
     pub fn publish_computer_link(&mut self, workspace_id: Uuid, request: &LinkRequest, conn: &str, now_ms: i64) -> Result<()> {
+        self.gate_security_on(workspace_id)?;
         self.computer_link_checks(workspace_id, request, conn, now_ms)?;
         self.publish_link_certificate(workspace_id, request)
     }

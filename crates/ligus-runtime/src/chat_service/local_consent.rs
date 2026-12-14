@@ -105,21 +105,124 @@ impl ChatService {
         provider.confirm(&req).map_err(|e| ChatError::Unauthorized(format!("confirmation: {e}")))
     }
 
-    /// The safety net of `append_signed`: while `workspace_id` is in local
-    /// mode, a draft that would end it (anyone or anything else let in) is
-    /// refused with [`SECURITY_OFF`], except the turn-on itself.
-    pub(super) fn refuse_closing_in_local_mode(&self, env: &SessionEventEnvelope) -> Result<()> {
+    /// Whether `env` would end local mode while `workspace_id` is in it,
+    /// other than by the turn-on itself (`LocalModeEnded` and the passkey
+    /// written with it).
+    fn closes_local_mode(&self, env: &SessionEventEnvelope) -> Result<bool> {
         if matches!(env.payload, SessionEvent::LocalModeEnded { .. } | SessionEvent::PasskeyRegistered { .. }) {
-            return Ok(());
+            return Ok(false);
         }
         if !self.local_mode(env.workspace_id)? {
+            return Ok(false);
+        }
+        Ok(local_mode::closes(&env.payload, env, &self.author.id, self.device_id))
+    }
+
+    /// The safety net of `append_signed`: while `workspace_id` is in local
+    /// mode, a draft that would end it (anyone or anything else let in) is
+    /// refused with [`SECURITY_OFF`], except the turn-on itself. Nothing is
+    /// written. (A test service with its test recovery key turns security
+    /// on instead, as its test presence would.)
+    pub(super) fn refuse_closing_in_local_mode(&mut self, env: &mut SessionEventEnvelope) -> Result<()> {
+        if !self.closes_local_mode(env)? {
             return Ok(());
         }
-        let founder = self.author.id.as_str();
-        if local_mode::closes(&env.payload, env, founder, self.device_id) {
-            return Err(ChatError::Unauthorized(SECURITY_OFF.into()));
+        if self.local_consent_by_test_presence() {
+            #[cfg(any(test, feature = "test-presence"))]
+            {
+                self.test_security_on(env.workspace_id)?;
+                *env = self.draft_signed(env.session_id, env.workspace_id, env.payload.clone())?;
+                return Ok(());
+            }
         }
-        Ok(())
+        Err(ChatError::Unauthorized(SECURITY_OFF.into()))
+    }
+
+    /// [`Self::require_security_on`] for the steps that let someone or
+    /// something else in (invites, computers, phones, boxes). (A test service
+    /// with its test recovery key turns security on instead.)
+    pub(super) fn gate_security_on(&mut self, workspace_id: Uuid) -> Result<()> {
+        #[cfg(any(test, feature = "test-presence"))]
+        if self.local_consent_by_test_presence() && self.local_mode(workspace_id)? {
+            return self.test_security_on(workspace_id);
+        }
+        self.require_security_on(workspace_id)
+    }
+
+    /// Tests only: turn security on with this account's test recovery key
+    /// (`LocalModeEnded` and the key's registration).
+    #[cfg(any(test, feature = "test-presence"))]
+    pub(super) fn test_security_on(&mut self, workspace_id: Uuid) -> Result<()> {
+        let account = self.author.account_id.ok_or_else(|| ChatError::Unauthorized("a passkey needs an account".into()))?;
+        let key = super::presence::test_recovery_key(account);
+        let config_id = workspace_config_session_id(workspace_id);
+        let was = self.test_presence;
+        self.test_presence = false;
+        self.implicit_turn_on = true;
+        let r = self
+            .publish_identity(config_id, workspace_id)
+            .and_then(|_| self.register_passkey(workspace_id, key.credential(account, "Test recovery key"), &|req| Ok(key.assert(&req.challenge))));
+        self.implicit_turn_on = false;
+        self.test_presence = was;
+        r.map(|_| ())
+    }
+
+    /// Turn security on in `workspace_id` (local mode): draft a
+    /// `LocalModeEnded` naming this device's heads, and the first passkey's
+    /// registration on top of it, prove the registration with `prove`, and
+    /// store both in one transaction, or neither. Returns the registration.
+    pub(super) fn end_local_mode_with(
+        &mut self,
+        workspace_id: Uuid,
+        credential: ligus_core::presence::PasskeyCredential,
+        prove: &dyn Fn(&super::PresenceRequest) -> std::result::Result<ligus_core::presence::PresenceAssertion, String>,
+    ) -> Result<SessionEventEnvelope> {
+        let config_id = workspace_config_session_id(workspace_id);
+        let mut asked = 0;
+        loop {
+            asked += 1;
+            let watermark = self.local_end_watermark(workspace_id)?;
+            let end = self.draft_signed(config_id, workspace_id, SessionEvent::LocalModeEnded { watermark })?;
+            // The registration, as this device would draft it right after
+            // the end: the next sequence and lamport, linked to it.
+            let mut reg = self.draft_signed(config_id, workspace_id, SessionEvent::PasskeyRegistered { credential: credential.clone() })?;
+            let after_end = ligus_core::CfgFrontier { lamport: end.lamport, event_id: end.event_id };
+            reg.sequence = end.sequence + 1;
+            ligus_core::lamport::stamp_next(&mut reg, Some(after_end));
+            if let Some(stamp) = reg.actor_stamp.as_mut() {
+                stamp.prev = Some(end.event_id);
+                stamp.cfg_frontier = Some(after_end);
+            }
+            reg.clear_raw();
+            ligus_core::crypto::sign_envelope(&mut reg, self.device_id, &self.keypair);
+            let request = self.presence_request(&reg)?;
+            let proof = prove(&request).map_err(|e| ChatError::Unauthorized(format!("passkey: {e}")))?;
+            if let Some(stamp) = reg.actor_stamp.as_mut() {
+                stamp.presence = Some(proof);
+            }
+            reg.clear_raw();
+            ligus_core::crypto::sign_envelope(&mut reg, self.device_id, &self.keypair);
+            // Both judged as every fold will: the end against the stored log,
+            // the registration against the log with the end on it.
+            let (config, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+            self.authorize_as_fold(&end, config.as_ref(), &timeline)?;
+            let mut log = self.store.log_with_witnesses(workspace_id, config_id)?;
+            log.push(end.clone());
+            let (config, timeline) = ligus_core::project_config(&log, self.trusted_founder.as_deref(), self.local_workspace_id);
+            self.authorize_as_fold(&reg, config.as_ref(), &timeline)?;
+            for e in [&end, &reg] {
+                super::refuse_workspace_keys(&e.payload)?;
+                super::refuse_old_record_shapes(e)?;
+                crate::event_store::syncable(e)?;
+            }
+            match self.store.append_envelopes(&[end.clone(), reg.clone()]) {
+                Err(crate::event_store::EventStoreError::StaleDraft) if asked < 2 => continue,
+                r => r?,
+            }
+            self.changes.local(&end);
+            self.changes.local(&reg);
+            return Ok(reg);
+        }
     }
 
     /// The `LocalModeEnded` this device writes when it turns security on:

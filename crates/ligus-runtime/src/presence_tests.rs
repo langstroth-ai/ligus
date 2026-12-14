@@ -149,9 +149,10 @@ fn a_new_workspace_is_on_rules_v2_from_its_seed_and_the_newest_from_its_first_pa
         "genesis writes rules v2 with the deployment's relying party (a 0.3 build accepts it)"
     );
     assert_eq!(svc.load(cfg).unwrap().unwrap().authz.rules, 2);
-    // Without a passkey the founder can't admit anyone.
+    // Without a passkey the founder can't admit anyone: security is off
+    // (local mode) until they turn it on.
     let err = svc.add_member(cfg, wid, member("bea", WorkspaceRole::Contributor)).unwrap_err().to_string();
-    assert!(err.contains(ligus_core::authz::PRESENCE_REQUIRED), "{err}");
+    assert!(err.contains(crate::chat_service::SECURITY_OFF), "{err}");
     // There is no rules v1.
     assert!(svc.set_workspace_rules(wid, 1).is_err());
     // The founder's first passkey registers with the seed's grant.

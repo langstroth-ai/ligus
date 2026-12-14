@@ -35,6 +35,7 @@ impl ChatService {
     /// Certify `device_id`'s P-256 key as a phone of this device's account in
     /// `workspace_id` (the person's presence confirms it). Never from a box.
     pub fn certify_phone(&mut self, workspace_id: Uuid, device_id: Uuid, public_key: &[u8]) -> Result<DeviceCertificate> {
+        self.gate_security_on(workspace_id)?;
         if self.delegated || self.author.kind == ligus_core::ActorKind::Service {
             return Err(ChatError::Unauthorized("only a person's own device enrolls their phone".into()));
         }
@@ -553,6 +554,7 @@ impl ChatService {
     /// presence is asked for by the presence provider (the desktop's sheet,
     /// a CLI's recovery key). Returns the certificate's device id.
     pub fn certify_phone_code(&mut self, workspace_id: Uuid, code: &crate::phone_enroll::PhoneCode) -> Result<Uuid> {
+        self.gate_security_on(workspace_id)?;
         code.verify().map_err(|e| ChatError::Unauthorized(e.to_string()))?;
         crate::phone_enroll::check_device_id(code.device_id, &code.public_key).map_err(ChatError::Unauthorized)?;
         match self.phone_standing(workspace_id, code)? {

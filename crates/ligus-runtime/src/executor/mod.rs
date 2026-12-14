@@ -1229,6 +1229,10 @@ impl EnvelopeEnforcer {
         if gateway.is_some() {
             env.retain(|(k, _)| !crate::model_gateway::CLI_ENV_KEYS.iter().any(|g| k.as_os_str() == *g));
         }
+        // Whatever an agent runs knows it runs for an agent: a `ligus` it
+        // starts never confirms a local-mode change for the person.
+        env.retain(|(k, _)| k.as_os_str() != AGENT_TURN_ENV);
+        env.push((AGENT_TURN_ENV.into(), "1".into()));
         if let (Purpose::Agent(k), Some(home)) = (i.purpose, i.cli_home) {
             for (key, val) in cli_home::env(k, home) {
                 env.retain(|(x, _)| *x != key);
