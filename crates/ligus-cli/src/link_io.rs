@@ -87,7 +87,7 @@ fn tty_in() -> Option<std::fs::File> {
 
 /// One line typed by the person: from the controlling terminal when stdin
 /// is not one (it carried the code), else from stdin.
-fn read_answer_line() -> Result<String> {
+pub(crate) fn read_answer_line() -> Result<String> {
     use std::io::IsTerminal;
     let mut line = String::new();
     if !std::io::stdin().is_terminal() {

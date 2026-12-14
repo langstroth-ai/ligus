@@ -55,6 +55,7 @@ mod link_code_cmd;
 #[cfg(test)]
 mod link_code_cmd_tests;
 mod link_io;
+mod local_consent;
 mod forge_cmd;
 mod gateway_check;
 mod gateway_cmd;
@@ -503,6 +504,16 @@ fn open_service(cfg: &Config) -> Result<ChatService> {
     open_service_as(cfg, false)
 }
 
+/// [`open_service`] for a person's own command at their terminal: in a
+/// workspace with security off (local mode), a change a passkey would
+/// approve is confirmed by typing a code here (`ligus help local-mode`).
+/// Never for serve or a worker.
+fn open_person_service(cfg: &Config) -> Result<ChatService> {
+    let mut svc = open_service(cfg)?;
+    local_consent::install(&mut svc);
+    Ok(svc)
+}
+
 /// [`open_service`]; `linking` lets `ligus devices redeem` open a linked
 /// install in the workspace it is being linked into, before the link is
 /// recorded. Otherwise a linked install opens only its linked workspaces:
@@ -814,6 +825,25 @@ fn cmd_whoami(cfg: &Config, json: bool) -> Result<()> {
     Ok(())
 }
 
+/// How status and doctor name local mode (security off, one person on
+/// this computer).
+const LOCAL_MODE_DETAIL: &str = "off (local only)";
+
+/// The doctor's local-mode check from `ligus status`'s report: never a
+/// warning (security off is a choice, not a fault).
+fn local_mode_check(st: &serde_json::Value) -> checks::Check {
+    use checks::Check;
+    let w = &st["workspace"];
+    if st["security"]["localMode"].as_bool() == Some(true) {
+        Check::ok("security.local-mode", "security", LOCAL_MODE_DETAIL)
+            .notes(vec!["turn it on before you invite people or add another computer, a phone or a box (ligus help local-mode)".into()])
+    } else if w["localCopy"].as_bool() == Some(true) && w["member"].as_bool() == Some(true) {
+        Check::ok("security.local-mode", "security", "on")
+    } else {
+        Check::skip("security.local-mode", "security", "no local copy of this workspace yet")
+    }
+}
+
 /// What `ligus status` reports, read-only: never creates an identity.
 fn status_report(cfg: &Config) -> serde_json::Value {
     use serde_json::json;
@@ -823,7 +853,7 @@ fn status_report(cfg: &Config) -> serde_json::Value {
     let stored = identity.load().ok().flatten();
     let relay_problem = relay_url_problem(cfg.relay_url.as_deref());
     // The local copy and membership, only from a store that exists.
-    let (mut copy, mut member, mut standing, mut admission) = (false, false, None::<String>, false);
+    let (mut copy, mut member, mut standing, mut admission, mut local) = (false, false, None::<String>, false, false);
     if let (Some(_), true) = (&stored, db.is_file()) {
         if let Ok(svc) = open_service(cfg) {
             if let Ok(Some(c)) = svc.load_in(ws, workspace_config_session_id(ws)) {
@@ -836,6 +866,7 @@ fn status_report(cfg: &Config) -> serde_json::Value {
                 ligus_runtime::device_enroll::Standing::Revoked => "revoked".to_string(),
             });
             admission = svc.store().join_invite(ws).ok().flatten().is_some();
+            local = copy && svc.local_mode(ws).unwrap_or(false);
         }
     }
     // A link waiting for the desktop's code (expired requests don't count;
@@ -906,6 +937,12 @@ fn status_report(cfg: &Config) -> serde_json::Value {
             })),
         },
         "sandbox": { "tier": sandbox.tier(), "summary": sandbox.summary },
+        // Local mode: one person on this computer, no passkey yet. Not a
+        // problem to fix; it says what changes ask for (ligus help local-mode).
+        "security": {
+            "localMode": local,
+            "detail": if local { Some(LOCAL_MODE_DETAIL) } else { None },
+        },
         "linking": linking.map(|(p, line)| json!({
             "startedAt": p.created_at,
             "approveBy": p.approve_by,
@@ -950,6 +987,9 @@ fn cmd_status(cfg: &Config, json: bool) -> Result<()> {
     println!("member        : {}{}", yn(&w["member"]), w["deviceStanding"].as_str().map(|s| format!(" (device standing: {s})")).unwrap_or_default());
     if w["admissionKept"].as_bool() == Some(true) {
         println!("admission     : kept; the next serve or worker start joins with it");
+    }
+    if r["security"]["localMode"].as_bool() == Some(true) {
+        println!("security      : {LOCAL_MODE_DETAIL} (ligus help local-mode)");
     }
     let sv = &r["serve"];
     println!("serve token   : {}", yn(&sv["tokenFile"]));
@@ -1146,7 +1186,12 @@ fn cmd_new(cfg: &Config, title: String) -> Result<()> {
     // no passkey ceremony. Until the founder registers a passkey and a
     // recovery key from the desktop app (or the phone, once it has its own
     // device key), nobody can be let in and nothing governed.
-    if founded && !svc.workspace_secured(ws).unwrap_or(false) {
+    if founded && svc.local_mode(ws).unwrap_or(false) {
+        eprintln!(
+            "Security is off in this workspace (local only): use it on this computer as it is. Before you \
+             invite people or add another computer, a phone or a box, turn it on (ligus help local-mode)."
+        );
+    } else if founded && !svc.workspace_secured(ws).unwrap_or(false) {
         eprintln!(
             "This workspace isn't secured yet: open it in the Ligus desktop app and create a passkey and a \
              recovery key (Settings → Passkeys & keys). Until then nobody can join it and its membership, \
@@ -1251,7 +1296,7 @@ fn cmd_add_runtime(
         println!("dry run: would define runtime '{id}' ({name}: {provider}, model {model}, {cred}); nothing was signed or written.");
         return Ok(());
     }
-    let mut svc = open_service(cfg)?;
+    let mut svc = open_person_service(cfg)?;
     svc.add_workspace_runtime(uuid_of_room(&cfg.room), wr)?;
     println!("runtime '{id}' defined (sync to share it with the workspace).");
     Ok(())
@@ -1268,7 +1313,7 @@ fn cmd_rm_runtime(cfg: &Config, id: &str, dry_run: bool) -> Result<()> {
         println!("dry run: would remove runtime '{id}'; nothing was signed or written.");
         return Ok(());
     }
-    let mut svc = open_service(cfg)?;
+    let mut svc = open_person_service(cfg)?;
     svc.remove_workspace_runtime(uuid_of_room(&cfg.room), id)?;
     println!("removed.");
     Ok(())
@@ -1341,7 +1386,7 @@ fn cmd_setup(cfg: &Config, apply: bool) -> Result<()> {
     }
 
     if apply {
-        let mut svc = open_service(cfg)?;
+        let mut svc = open_person_service(cfg)?;
         let ws = uuid_of_room(&cfg.room);
         let mut n = 0;
         if ollama {
@@ -1398,7 +1443,7 @@ fn cmd_config_export(cfg: &Config) -> Result<()> {
 fn cmd_config_import(cfg: &Config, path: &str) -> Result<()> {
     let text = std::fs::read_to_string(path).with_context(|| format!("reading {path}"))?;
     let doc: WorkspaceRuntimesToml = toml::from_str(&text).context("parsing config TOML")?;
-    let mut svc = open_service(cfg)?;
+    let mut svc = open_person_service(cfg)?;
     let ws = uuid_of_room(&cfg.room);
     let mut n = 0;
     if let Some(wr) = doc.runtimes.iter().find(|r| r.credential.is_legacy_inline()) {
@@ -1739,7 +1784,7 @@ fn cmd_add_agent(
     let mut agent = WorkspaceAgent::new(name, runtime_id);
     agent.role = role.unwrap_or_default();
     agent.host_id = host.unwrap_or_default();
-    let mut svc = open_service(cfg)?;
+    let mut svc = open_person_service(cfg)?;
     agent.owner_actor_id = svc.author().id.clone();
     svc.add_agent(ws, ws, agent)?;
     println!("agent @{name} created on runtime '{runtime_id}' (sync to share).");
@@ -1834,7 +1879,7 @@ fn cmd_agents_set(cfg: &Config, rest: &[String]) -> Result<()> {
         Some(v) => return Err(help::usage_error(format!("--local-servers takes on or off, not {v:?}"))),
         None => return Err(help::usage_error(format!("nothing to set; {usage}"))),
     };
-    let mut svc = open_service(cfg)?;
+    let mut svc = open_person_service(cfg)?;
     let ws = uuid_of_room(&cfg.room);
     let agents = svc.load_in(ws, workspace_config_session_id(ws))?.map(|s| s.workspace_agents).unwrap_or_default();
     let want = agent.trim().trim_start_matches('@');
@@ -1989,7 +2034,7 @@ fn cmd_register_worker(cfg: &Config, label: Option<String>) -> Result<String> {
 }
 
 fn cmd_set_agent_host(cfg: &Config, agent_name: &str, host_id: &str, dry_run: bool) -> Result<()> {
-    let mut svc = open_service(cfg)?;
+    let mut svc = open_person_service(cfg)?;
     let ws = uuid_of_room(&cfg.room);
     let agents = svc
         .load_in(ws, workspace_config_session_id(ws))?
@@ -2793,6 +2838,7 @@ fn doctor_workspace_checks(cfg: &Config, r: &mut checks::Report) {
     }
 
     let st = status_report(cfg);
+    r.add(local_mode_check(&st));
     let w = &st["workspace"];
     let next = st["next"].as_str().unwrap_or("").to_string();
     let joined = w["relayProblem"].is_null() && w["workspaceKey"].as_bool() == Some(true);
@@ -3505,14 +3551,14 @@ fn run() -> Result<()> {
             has("--clear"),
         ),
         "repos" => {
-            let mut svc = open_service(&cfg)?;
+            let mut svc = open_person_service(&cfg)?;
             let ws = uuid_of_room(&cfg.room);
             let label = flag_val("--label").or_else(|| env_opt("LIGUS_HOST_LABEL")).or_else(|| env_opt("HOSTNAME")).unwrap_or_else(|| "this host".into());
             let pos: Vec<&str> = positional.iter().map(|s| s.as_str()).collect();
             repos_cmd::cmd(&cfg.data_dir, &mut svc, ws, &label, &pos, &|f: &str| flag_val(f).or_else(|| has(f).then(String::new)))
         }
         "repo" => {
-            let mut svc = open_service(&cfg)?;
+            let mut svc = open_person_service(&cfg)?;
             let ws = uuid_of_room(&cfg.room);
             let label = flag_val("--label").or_else(|| env_opt("LIGUS_HOST_LABEL")).or_else(|| env_opt("HOSTNAME")).unwrap_or_else(|| "this host".into());
             let pos: Vec<&str> = positional.iter().map(|s| s.as_str()).collect();
@@ -4193,6 +4239,30 @@ mod cli_tests {
         assert!(r.next.iter().all(|n| n.starts_with("ligus ")), "{:?}", r.next);
         let d = r.to_json(0);
         assert_eq!(d["schema"], "ligus.checks.v1");
+    }
+
+    /// Security off (local mode) is a pass, never a warning: no nag. A
+    /// fresh data dir has nothing to say yet.
+    #[test]
+    fn local_mode_is_reported_without_a_nag() {
+        let local = serde_json::json!({ "security": { "localMode": true }, "workspace": { "localCopy": true, "member": true } });
+        let c = local_mode_check(&local);
+        assert_eq!((c.id.as_str(), c.status, c.detail.as_str()), ("security.local-mode", checks::Status::Ok, "off (local only)"));
+        assert!(c.fix.is_none());
+        let on = serde_json::json!({ "security": { "localMode": false }, "workspace": { "localCopy": true, "member": true } });
+        assert_eq!((local_mode_check(&on).status, local_mode_check(&on).detail), (checks::Status::Ok, "on".to_string()));
+        let none = serde_json::json!({ "security": { "localMode": false }, "workspace": { "localCopy": false, "member": false } });
+        assert_eq!(local_mode_check(&none).status, checks::Status::Skip);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = bare_cfg(tmp.path(), None);
+        std::fs::create_dir_all(&cfg.data_dir).unwrap();
+        let st = status_report(&cfg);
+        assert_eq!(st["security"]["localMode"], false);
+        let mut r = checks::Report::new("doctor");
+        doctor_workspace_checks(&cfg, &mut r);
+        let c = r.checks.iter().find(|c| c.id == "security.local-mode").expect("the doctor reports it");
+        assert_ne!(c.status, checks::Status::Warn);
     }
 
     /// add-agent --dry-run checks the runtime exists, as its help says.

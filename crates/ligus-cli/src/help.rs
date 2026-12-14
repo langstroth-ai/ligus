@@ -3320,6 +3320,7 @@ pub const ENV: &[(&str, &[EnvVar])] = &[
         "Other commands",
         &[
             e("LIGUS_HOST_LABEL", "$HOSTNAME, else \"this host\"", "ligus repos: this host's label"),
+            e("LIGUS_AGENT_TURN", "unset", "set to 1 by Ligus in every agent's turn; a ligus started there never confirms a change in a workspace with security off (ligus help local-mode)"),
             e("LIGUS_APP", "unset", "ligus app (macOS): the Ligus.app bundle to open, wherever it is"),
             e("LIGUS_APPIMAGE", "unset", "ligus app (Linux): the desktop AppImage"),
             e("LIGUS_GITHUB_APP_CLIENT_ID", "built in", "ligus forge login: GitHub App client id"),
@@ -4038,6 +4039,53 @@ langstroth-relay check --url <relay> on the relay host.
 ",
     },
     Topic {
+        name: "local-mode",
+        aliases: &["security-off", "no-passkey", "without-passkey"],
+        summary: "using Ligus on one computer without a passkey (security off) and turning it on",
+        text: "\
+Security off (local only): a workspace one person uses on one computer, with no
+passkey or recovery key yet. Skipping the passkey at first run (or founding a
+workspace with ligus new) leaves it this way, and that's a fine way to use Ligus.
+
+What changes
+- A change a passkey would approve (adding an agent or a repository, a workflow,
+  a sandbox grant, clearing a chat lockdown, approving a gated proposal) is
+  confirmed by hand instead: a click in the Ligus app, or here by typing a code:
+    Security is off in this workspace (local only).
+    Confirm: Add repository \"app\"
+    Type A1B2 to confirm, or press Enter to cancel:
+  Enter, or anything but the code, writes nothing.
+- Only a person at a terminal can confirm. With no terminal (a script, a pipe, CI)
+  or inside an agent's turn (LIGUS_AGENT_TURN is set), the change is refused,
+  exit 4 (local_consent_required), and nothing is written. --yes, --json and
+  environment variables never confirm. Agents can't confirm for you: an agent that
+  gets exit 4 here stops and asks you.
+- The trade-off: anything that runs as you on this computer, with your terminal,
+  can approve these changes; a passkey would also ask for your fingerprint, face or
+  security key. Your messages stay end-to-end encrypted either way, also when this
+  computer syncs or backs up to a relay.
+
+What needs security on first
+  Inviting someone, adding another computer, adding a phone, admitting a box (serve
+  or worker). These let someone or something else in, so they are refused while
+  security is off: exit 4 (security_off).
+
+Turn it on (once; it can't be turned off again)
+  In the app: Settings > Passkeys & keys > Turn on (a passkey, then a recovery key).
+  Here: ligus recovery-key create --out PATH    # registers a recovery key: 24 words
+  An older workspace also moves to the current workspace rules before anyone else
+  can join: ligus workspace rules upgrade --recovery-words-file PATH
+
+Check it
+  ligus status --json     # security.localMode true, detail \"off (local only)\"
+  ligus doctor            # check security.local-mode: off (local only), never a warning
+  verify: ligus status --json shows security.localMode false once it is on
+
+serve and worker are boxes: they never confirm, and a box joins only a workspace
+with security on.
+",
+    },
+    Topic {
         name: "agents-guide",
         aliases: &["AGENTS", "agents-playbook", "playbook", "agent-guide"],
         summary: "a one-shot playbook for coding agents: set up, add an agent, k8s, health",
@@ -4052,6 +4100,8 @@ the person's real data dir to experiment: use
 Human-only steps: approving a box admission with a passkey, enrolling a person's
 own CLI device with a real invite (it carries the workspace key; never for a box),
 pairing the phone, exposing a port. A box (serve, worker) never runs ligus enroll.
+Security off (local mode): agents can't confirm a change there; on exit 4
+local_consent_required, ask the human to confirm it (ligus help local-mode).
 
 Set up a box (serve) on this machine:
   L=deploy/local/ligus-local
