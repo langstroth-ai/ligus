@@ -3,9 +3,10 @@
 //!
 //! Turns are found, gated, claimed and run exactly as on `ligus worker`
 //! ([`worker::BoxProfile`]); what differs is serve's own: its relay sync and
-//! presence run in their own tasks (the push-stream sync loop honours stop
-//! requests and finishes deferred completions after each sync, the presence
-//! loop beats), a local write or a hand-off wakes a round at once
+//! presence run in their own tasks when it has a relay (the push-stream sync
+//! loop honours stop requests and finishes deferred completions after each
+//! sync, the presence loop beats; without a relay neither task runs, and each
+//! round finishes deferred completions instead), a local write or a hand-off wakes a round at once
 //! ([`Shared::worker_kick`]), an applied request tells the phones, and the
 //! shutdown grace is enforced by [`super::ServeHandle::stop`].
 
@@ -72,9 +73,15 @@ impl HostProfile for ServeProfile<'_> {
     fn drives_sync(&self) -> bool {
         false
     }
-    /// Serve's sync loop finishes them after each sync.
+    /// With a relay, serve's sync loop finishes them after each sync. Without
+    /// one there is no sync loop (it starts only with a relay URL), so each
+    /// round finishes them, as the runtime's default does.
     fn deferred_completions(&self) -> usize {
-        0
+        if self.syncs() {
+            0
+        } else {
+            ligus_runtime::host_runtime::finish_deferred(self.service())
+        }
     }
     /// Apply requests naming this box; one applied tells the phones and
     /// pushes at once.
