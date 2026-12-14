@@ -44,6 +44,7 @@ pub mod dms;
 pub mod drafts;
 pub mod flow_api;
 pub mod forges_api;
+pub mod host;
 pub mod hub;
 pub mod identity_api;
 pub mod invite_code;
@@ -1531,7 +1532,7 @@ pub async fn start(cfg: Config, mut opts: ServeOptions) -> Result<ServeHandle> {
         let routers = tunnel::session::Routers { api: api::router(shared.clone()), provisional: Some(phone_enroll_api::provisional_router(shared.clone())) };
         tasks.push(tokio::spawn(tunnel::control::run(t, routers, rx.clone(), Default::default())));
     }
-    let worker = spawn_worker(shared.clone())?;
+    let worker = spawn_worker(shared.clone(), rx.clone())?;
     shared.sync_kick.notify_one();
     Ok(ServeHandle { addr, shared, shutdown, worker: Mutex::new(Some(worker)), tasks: Mutex::new(tasks) })
 }
@@ -2138,7 +2139,7 @@ impl worker::ServiceSource for Shared {
 /// The worker runs on its own thread with a current-thread runtime: a turn's
 /// tool executors (MCP clients, the lazy worktree) never have to be `Send`, and
 /// a long turn never starves the API.
-fn spawn_worker(shared: Arc<Shared>) -> Result<std::thread::JoinHandle<()>> {
+fn spawn_worker(shared: Arc<Shared>, stop: watch::Receiver<bool>) -> Result<std::thread::JoinHandle<()>> {
     // A generous stack: a turn's futures run on this thread's own stack
     // (Windows' default overflowed in a hosted agent's tool turn).
     Ok(std::thread::Builder::new().name("ligus-serve-worker".into()).stack_size(16 * 1024 * 1024).spawn(move || {
@@ -2176,18 +2177,23 @@ fn spawn_worker(shared: Arc<Shared>) -> Result<std::thread::JoinHandle<()>> {
                 }
             };
             let sink = ServeSink(shared.clone());
-            let mut drain = worker::DrainState::default();
-            while !shared.stopping() {
-                if !worker::apply_tick(&ctx, &shared.svc).is_empty() {
-                    shared.after_write();
+            // A stop that came before the first round: nothing runs.
+            if shared.stopping() {
+                return;
+            }
+            // Each round: apply requests, a dispatch pass (claim and run this
+            // box's turns), then wait for a kick or the idle pause.
+            let inner = worker::BoxProfile { ctx: &ctx, svc: &shared.svc, sink: &sink, beat: None };
+            let profile = host::ServeProfile { inner, shared: &shared };
+            let shutdown = || {
+                let mut stop = stop.clone();
+                async move {
+                    let _ = stop.wait_for(|s| *s).await;
                 }
-                if let Err(e) = worker::drain_tick(&ctx, &shared.svc, &mut drain, &sink).await {
-                    eprintln!("worker: tick failed (retrying): {e}");
-                }
-                tokio::select! {
-                    _ = shared.worker_kick.notified() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(3)) => {}
-                }
+            };
+            let mut runtime = ligus_runtime::host_runtime::HostRuntime::new(profile).with_timing(host::serve_timing());
+            if let Err(e) = runtime.run(shutdown).await {
+                eprintln!("serve: worker stopped: {e:#}");
             }
         });
     })?)

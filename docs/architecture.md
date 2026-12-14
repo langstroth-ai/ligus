@@ -153,8 +153,17 @@ grace period, then stops it.
 What differs per host is its `HostProfile`: the transport, placement, how
 an agent's runtime resolves, the repo gate, the turn's gates, the MCP
 catalogue and the notification sink. The worker's profile is `BoxProfile`
-(`ligus-cli/src/worker.rs`). `ligus serve` runs the same dispatch pass from
-its own loop; the desktop still has its own turn path.
+(`ligus-cli/src/worker.rs`).
+
+`ligus serve` runs on the same runtime with `ServeProfile`
+(`ligus-cli/src/serve/host.rs`), which wraps `BoxProfile` and sets serve's
+hooks: its own push-stream sync task syncs (`drives_sync` is false), honours
+stop requests and finishes deferred completions after each sync; its
+presence task beats; a local write or hand-off wakes a round at once
+(`wake`); an applied request tells the phones; and `ServeHandle::stop`
+enforces the shutdown grace (`enforces_stop_grace` is false). A serve round
+is therefore: apply requests, a dispatch pass, then a wait for a kick or
+3 s. The desktop still has its own turn path.
 
 ---
 
