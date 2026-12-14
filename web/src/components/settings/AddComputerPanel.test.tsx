@@ -15,6 +15,12 @@ vi.mock("@/components/Toast", () => ({
   errMsg: (e: unknown) => String(e),
 }));
 vi.mock("@/components/Dialog", () => ({ confirmDialog: vi.fn(async () => true) }));
+// Security on, unless a test turns local mode on.
+const localMode = { on: false };
+vi.mock("@/lib/ipc/security", async (orig) => ({
+  ...(await orig<typeof import("@/lib/ipc/security")>()),
+  securityStatus: vi.fn(async () => ({ passkeys: [], rules: 6, keyVersion: 1, secretBackend: "keychain", deviceConfirmed: true, localMode: localMode.on })),
+}));
 
 const request = {
   deviceId: "c1",
@@ -28,7 +34,29 @@ const request = {
 };
 
 describe("AddComputerPanel", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localMode.on = false;
+  });
+
+  it("asks to turn security on first while it's off, and Not now closes it", async () => {
+    localMode.on = true;
+    const onCancel = vi.fn();
+    render(<AddComputerPanel onDone={() => {}} onCancel={onCancel} />);
+    await screen.findByText("Turn on security first");
+    expect(screen.getByText(/^Adding a computer lets someone or something else into this workspace/)).toBeInTheDocument();
+    // Nothing that adds a computer shows before security is on.
+    expect(screen.queryByLabelText("The computer's link request")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Not now" }));
+    expect(onCancel).toHaveBeenCalled();
+  });
+
+  it("shows the gate when the backend refuses with security off", async () => {
+    vi.mocked(ipc.inspectComputerRequest).mockRejectedValue("security is off in this workspace (local only): turn it on first (a passkey and a recovery key)");
+    render(<AddComputerPanel onDone={() => {}} onCancel={() => {}} />);
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "liguslink1:x");
+    await screen.findByText("Turn on security first");
+  });
 
   it("adds only after the fingerprint is confirmed, then shows the grant and this desktop", async () => {
     vi.mocked(ipc.inspectComputerRequest).mockResolvedValue(request);
@@ -40,7 +68,7 @@ describe("AddComputerPanel", () => {
     });
     const onDone = vi.fn();
     render(<AddComputerPanel onDone={onDone} onCancel={() => {}} />);
-    await userEvent.type(screen.getByLabelText("The computer's link request"), "liguslink1:x");
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "liguslink1:x");
     await screen.findByTestId("add-computer-request");
     expect(screen.getByTestId("add-computer-previous").textContent).toContain("Alex (lt)");
     const add = screen.getByRole("button", { name: "Add with passkey" });
@@ -71,7 +99,7 @@ describe("AddComputerPanel", () => {
     });
     const log = vi.spyOn(console, "log");
     render(<AddComputerPanel onDone={() => {}} onCancel={() => {}} />);
-    await userEvent.type(screen.getByLabelText("The computer's link request"), "liguslink1:x");
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "liguslink1:x");
     await userEvent.click(await screen.findByLabelText("The computer shows the same fingerprint"));
     await userEvent.click(screen.getByRole("button", { name: "Add with passkey" }));
     await screen.findByTestId("add-computer-grant");
@@ -94,7 +122,7 @@ describe("AddComputerPanel", () => {
   it("refuses a computer that is someone else's here", async () => {
     vi.mocked(ipc.inspectComputerRequest).mockResolvedValue({ ...request, previousMember: null, someoneElses: "Taylor" });
     render(<AddComputerPanel onDone={() => {}} onCancel={() => {}} />);
-    await userEvent.type(screen.getByLabelText("The computer's link request"), "liguslink1:x");
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "liguslink1:x");
     await screen.findByText(/already in the workspace as Taylor/);
     expect(screen.queryByRole("button", { name: "Add with passkey" })).toBeNull();
   });
@@ -102,7 +130,7 @@ describe("AddComputerPanel", () => {
   it("adds a computer someone else only certified, with one quiet line", async () => {
     vi.mocked(ipc.inspectComputerRequest).mockResolvedValue({ ...request, previousMember: null, alsoCertifiedBy: ["Taylor"] });
     render(<AddComputerPanel onDone={() => {}} onCancel={() => {}} />);
-    await userEvent.type(screen.getByLabelText("The computer's link request"), "liguslink1:x");
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "liguslink1:x");
     expect((await screen.findByTestId("also-certified")).textContent).toContain("Taylor also certified this computer's key");
     expect(screen.getByRole("button", { name: "Add with passkey" })).toBeInTheDocument();
   });
@@ -110,7 +138,7 @@ describe("AddComputerPanel", () => {
   it("says what to paste when it isn't a link request", async () => {
     vi.mocked(ipc.inspectComputerRequest).mockRejectedValue(new Error("not a Ligus link request"));
     render(<AddComputerPanel onDone={() => {}} onCancel={() => {}} />);
-    await userEvent.type(screen.getByLabelText("The computer's link request"), "hivews1:x");
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "hivews1:x");
     expect((await screen.findByRole("alert")).textContent).toContain("ligus devices request");
   });
 
@@ -123,8 +151,8 @@ describe("AddComputerPanel", () => {
       previousMember: null,
     });
     render(<AddComputerPanel onDone={() => {}} onCancel={() => {}} suggested={{ memberId: "m-zaz", displayName: "zaz" }} />);
-    expect(screen.getByTestId("add-computer-suggested").textContent).toContain("zaz");
-    await userEvent.type(screen.getByLabelText("The computer's link request"), "liguslink1:x");
+    expect((await screen.findByTestId("add-computer-suggested")).textContent).toContain("zaz");
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "liguslink1:x");
     await screen.findByTestId("add-computer-request");
     await userEvent.click(screen.getByLabelText("The computer shows the same fingerprint"));
     await userEvent.click(screen.getByRole("button", { name: "Add with passkey" }));
@@ -145,7 +173,7 @@ describe("AddComputerPanel", () => {
       previousMember: request.previousMember,
     });
     render(<AddComputerPanel onDone={() => {}} onCancel={() => {}} suggested={{ memberId: "m-zaz", displayName: "zaz" }} />);
-    await userEvent.type(screen.getByLabelText("The computer's link request"), "liguslink1:x");
+    await userEvent.type(await screen.findByLabelText("The computer's link request"), "liguslink1:x");
     await screen.findByTestId("add-computer-request");
     await userEvent.click(screen.getByLabelText("The computer shows the same fingerprint"));
     await userEvent.click(screen.getByRole("button", { name: "Add with passkey" }));
@@ -159,7 +187,7 @@ describe("AddComputerPanel", () => {
     const { approvalSheet } = await import("@/state/approvals");
     const onCancel = vi.fn();
     render(<AddComputerPanel onDone={() => {}} onCancel={onCancel} />);
-    await userEvent.click(screen.getByLabelText("The computer's link request"));
+    await userEvent.click(await screen.findByLabelText("The computer's link request"));
     await userEvent.paste("liguslink1:live");
     await waitFor(() => expect(approvalSheet.snapshot()).toEqual({ workspaceId: "w1", rid: "r9" }));
     expect(onCancel).toHaveBeenCalled();

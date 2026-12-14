@@ -5,6 +5,7 @@ import { approvalSheet } from "@/state/approvals";
 import { copyWhenReady } from "@/lib/clipboard";
 import { toast, errMsg } from "@/components/Toast";
 import { Modal } from "@/components/ui";
+import { SecurityGated, useSecurityOffFallback } from "@/components/SecurityGate";
 
 type Mode = "address" | "request" | "secret";
 
@@ -16,6 +17,18 @@ type Mode = "address" | "request" | "secret";
 /// workspace's approval address: a box that sends its request there shows up
 /// in the Inbox, where the code match runs (the paste tab stays).
 export function AdmitBoxModal({ workspaceId, workspaceName, onClose }: { workspaceId: string; workspaceName: string; onClose: () => void }) {
+  // A box is let in: while security is off, turn it on first.
+  return (
+    <Modal onClose={onClose} panelClassName="w-full max-w-lg rounded-xl border p-5" panelStyle={{ background: "var(--ligus-panel)", borderColor: "var(--ligus-line)", color: "var(--ligus-ink)" }}>
+      <SecurityGated action="box" onCancel={onClose} workspaceId={workspaceId}>
+        <AdmitBoxBody workspaceId={workspaceId} workspaceName={workspaceName} onClose={onClose} />
+      </SecurityGated>
+    </Modal>
+  );
+}
+
+function AdmitBoxBody({ workspaceId, workspaceName, onClose }: { workspaceId: string; workspaceName: string; onClose: () => void }) {
+  const securityOff = useSecurityOffFallback();
   const [mode, setMode] = useState<Mode>("address");
   const [request, setRequest] = useState("");
   const [checked, setChecked] = useState<BoxRequest | null>(null);
@@ -35,7 +48,7 @@ export function AdmitBoxModal({ workspaceId, workspaceName, onClose }: { workspa
       setChecked(await inspectBoxRequest(request.trim()));
     } catch (e) {
       setChecked(null);
-      toast.error(errMsg(e));
+      if (!securityOff(e)) toast.error(errMsg(e));
     }
   }
 
@@ -46,7 +59,7 @@ export function AdmitBoxModal({ workspaceId, workspaceName, onClose }: { workspa
       const r = mode === "request" ? await admitBox(workspaceId, request.trim(), null) : await admitBox(workspaceId, null, hours * 60);
       setResult(r);
     } catch (e) {
-      toast.error(errMsg(e));
+      if (!securityOff(e)) toast.error(errMsg(e));
     } finally {
       setBusy(false);
     }
@@ -77,7 +90,7 @@ export function AdmitBoxModal({ workspaceId, workspaceName, onClose }: { workspa
   );
 
   return (
-    <Modal onClose={onClose} panelClassName="w-full max-w-lg rounded-xl border p-5" panelStyle={{ background: "var(--ligus-panel)", borderColor: "var(--ligus-line)", color: "var(--ligus-ink)" }}>
+    <>
       <h2 className="ligus-title">Admit a box to {workspaceName}</h2>
       <p className="mt-1 text-sm text-ink-soft">
         A serve or worker box joins as its own service member: at most Contributor, and its votes never count as a person's approval.
@@ -173,6 +186,6 @@ export function AdmitBoxModal({ workspaceId, workspaceName, onClose }: { workspa
           </div>
         </div>
       )}
-    </Modal>
+    </>
   );
 }
