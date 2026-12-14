@@ -4,7 +4,10 @@
 //! them on this device (Touch ID or the login password on a Mac; a passkey
 //! elsewhere, or, while the workspace has security off and nobody else is
 //! on this device, a click on the confirmation sheet as for every other
-//! change). No workspace role is involved. The workspace Owner's rule for
+//! change). A click sets the switch only until Ligus quits and never for
+//! shared workspaces, and what it set covers nothing once security is on or
+//! anyone else is in a workspace on this device. No workspace role is
+//! involved. The workspace Owner's rule for
 //! it is set here too (with a passkey).
 //!
 //! The switch is device-local and never synced. Every turn is decided where
@@ -49,6 +52,20 @@ fn presence_kind(by_hand: bool) -> &'static str {
     }
 }
 
+/// Whether `sw` still covers turns here: a switch set by a click only while
+/// a click would still confirm it (`by_hand`:
+/// `ChatService::sandbox_off_by_hand`).
+fn clicked_switch_holds(sw: &ligus_runtime::sandbox_off::OffSwitch, by_hand: bool) -> bool {
+    sw.via != ligus_runtime::sandbox_off::VIA_CLICK || by_hand
+}
+
+/// Why a click can't confirm `opts`: kept past the process or set for
+/// shared workspaces, it would outlast what the click vouched for.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn click_refusal(opts: ligus_runtime::sandbox_off::OffOptions) -> Option<&'static str> {
+    (opts.keep || opts.shared_workspaces).then_some(ligus_runtime::sandbox_off::CLICK_REFUSAL)
+}
+
 /// Why the switch isn't available on this device now (Settings shows it in
 /// place of the button): the host requires the sandbox, or nothing guards
 /// Ligus's data here and a shared workspace is on it. Empty: available.
@@ -75,6 +92,9 @@ pub(crate) fn switch_dto(state: &AppState) -> ligus_proto::SandboxSwitchDto {
     let me = svc.author().id.clone();
     let local = svc.is_local_workspace(ws);
     let by_hand = svc.sandbox_off_by_hand(ws).unwrap_or(false);
+    // A switch a click set covers nothing once a click no longer confirms
+    // it here (`sandbox_off::decide`): shown as off.
+    let sw = sw.filter(|s| clicked_switch_holds(s, by_hand));
     let can_set_rule = !local && config.as_ref().is_some_and(|c| c.role_of(&me) == ligus_core::WorkspaceRole::Owner);
     let solo = local
         || config.as_ref().is_none_or(|c| {
@@ -201,6 +221,9 @@ fn confirm_its_you(app: &AppHandle, state: &AppState, opts: ligus_runtime::sandb
             (req, by_hand)
         };
         if by_hand {
+            if let Some(why) = click_refusal(opts) {
+                return Err(why.to_string());
+            }
             let consent = ligus_runtime::chat_service::LocalConsentRequest {
                 workspace_id: ws,
                 kind: "sandboxOff".into(),
@@ -209,7 +232,12 @@ fn confirm_its_you(app: &AppHandle, state: &AppState, opts: ligus_runtime::sandb
             };
             use ligus_runtime::chat_service::LocalConsentProvider;
             crate::passkey_ui::DesktopLocalConsent(app.clone()).confirm(&consent)?;
-            return Ok("click");
+            // The sheet may have waited minutes: a click confirms it only if
+            // security is still off and nobody else joined meanwhile.
+            if !state.service.lock().unwrap().sandbox_off_by_hand(ws).map_err(map_err)? {
+                return Err("security was turned on, or someone else joined, while you confirmed: confirm again with your passkey".into());
+            }
+            return Ok(ligus_runtime::sandbox_off::VIA_CLICK);
         }
         let req = req.ok_or("add a passkey first (Settings > Passkeys & keys): turning the sandbox off needs it")?;
         let assertion = crate::passkey_ui::presence_get(app, &req)?;
@@ -232,6 +260,22 @@ mod tests {
         }
         assert_eq!(super::limit(false, OffGuard::DataDirGuard, true), "");
         assert!(!super::limit(false, OffGuard::Unguarded, true).is_empty());
+    }
+
+    /// A click confirms only "until I quit Ligus", in workspaces where only
+    /// you are; a switch it set shows as off once a click no longer would.
+    #[test]
+    fn a_click_confirms_only_a_switch_that_ends_with_the_process() {
+        use ligus_runtime::sandbox_off::{OffOptions, OffSwitch, CLICK_REFUSAL, VIA_CLICK};
+        assert_eq!(super::click_refusal(OffOptions::default()), None);
+        for opts in [OffOptions { keep: true, shared_workspaces: false }, OffOptions { keep: false, shared_workspaces: true }] {
+            assert_eq!(super::click_refusal(opts), Some(CLICK_REFUSAL));
+        }
+        let mut sw = OffSwitch { v: 1, device_id: uuid::Uuid::nil(), keep: false, shared_workspaces: false, set_at_ms: 1, via: VIA_CLICK.into(), reminded_at_ms: 1, person: None };
+        assert!(super::clicked_switch_holds(&sw, true));
+        assert!(!super::clicked_switch_holds(&sw, false));
+        sw.via = "passkey".into();
+        assert!(super::clicked_switch_holds(&sw, false));
     }
 
     #[test]

@@ -236,3 +236,67 @@ fn the_sandbox_switch_is_confirmed_by_hand_only_while_security_is_off() {
     svc.register_passkey(wid, key.credential(account, "k"), &|req| Ok(key.get(&req.challenge))).unwrap();
     assert!(!svc.sandbox_off_by_hand(wid).unwrap(), "a passkey confirms it once security is on");
 }
+
+/// Turned on, but the second passkey dialog (the one that names the rules
+/// again) was cancelled: the workspace is on rules 6 that only local mode
+/// raised, so nobody else may join yet. The rules upgrade, the readiness
+/// report and the checklist all offer the step that fixes it, and it does.
+#[test]
+fn a_cancelled_rules_confirmation_after_turning_on_is_offered_again_and_fixes_sharing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Soft(Arc<SoftAuthenticator>);
+    impl crate::chat_service::PresenceProvider for Soft {
+        fn assert(&self, req: &crate::chat_service::PresenceRequest) -> Result<ligus_core::presence::PresenceAssertion, String> {
+            Ok(self.0.get(&req.challenge))
+        }
+    }
+    let (mut svc, wid) = founder();
+    let key = Arc::new(SoftAuthenticator::es256());
+    let account = svc.author().account_id.unwrap();
+    let asked = AtomicUsize::new(0);
+    // Each registration's own assertion succeeds; the one after it that
+    // names the rules again is cancelled every time.
+    let prove = |req: &crate::chat_service::PresenceRequest| {
+        if asked.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+            Ok(key.get(&req.challenge))
+        } else {
+            Err("cancelled".to_string())
+        }
+    };
+    svc.register_passkey(wid, key.credential(account, "k"), &prove).unwrap();
+    let rec = ligus_core::presence::RecoveryKey::generate().unwrap();
+    svc.register_passkey(wid, rec.credential(account, "Recovery key"), &prove).unwrap();
+    assert_eq!(asked.load(Ordering::SeqCst), 4);
+    let (_, t) = svc.store().load_config(wid, None, None).unwrap();
+    assert!(t.current().rules_local && t.current().rules == ligus_core::authz::RULES_SUPPORTED);
+    assert!(svc.rules_upgrade_needed(wid).unwrap());
+
+    // The readiness report says there is something to do.
+    let report = svc.rules4_report(wid).unwrap();
+    assert!(report.needs_upgrade(), "{report:?}");
+
+    // The upgrade names the version again, with the passkey.
+    svc.set_presence_provider(Some(Arc::new(Soft(key.clone()))));
+    assert!(svc.upgrade_workspace_rules(wid).unwrap().is_some());
+    let (_, t) = svc.store().load_config(wid, None, None).unwrap();
+    assert!(!t.current().rules_local);
+    assert!(!svc.rules_upgrade_needed(wid).unwrap());
+    assert!(!svc.rules4_report(wid).unwrap().needs_upgrade());
+    // Nothing more to do.
+    assert!(svc.upgrade_workspace_rules(wid).unwrap().is_none());
+}
+
+/// What a click-confirmed sandbox switch rests on is judged at every turn:
+/// it holds in the workspace with security off, and not once security is on.
+#[test]
+fn a_turn_judges_whether_a_click_still_confirms_the_sandbox_switch() {
+    let (mut svc, wid) = founder();
+    svc.set_local_consent_provider(Some(Hand::new(true)));
+    let chat = svc.create_chat("t", wid, "rt").unwrap();
+    let trigger = Uuid::new_v4();
+    assert!(svc.unsandboxed_turn_facts(wid, chat.id, trigger, None).unwrap().by_hand);
+    let key = SoftAuthenticator::es256();
+    let account = svc.author().account_id.unwrap();
+    svc.register_passkey(wid, key.credential(account, "k"), &|req| Ok(key.get(&req.challenge))).unwrap();
+    assert!(!svc.unsandboxed_turn_facts(wid, chat.id, trigger, None).unwrap().by_hand);
+}

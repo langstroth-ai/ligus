@@ -289,7 +289,8 @@ pub struct SandboxSwitchDto {
     /// RFC 3339; empty when off.
     pub set_at: String,
     /// How it was confirmed (`touch-id`, `passkey`, `recovery-key`, or
-    /// `click` while security was off).
+    /// `click` while security was off: never kept or set for shared
+    /// workspaces, and shown as off once a click no longer confirms it).
     pub via: String,
     /// What this device can still protect: "data-dir-guard" (Ligus's own
     /// data) or "off" (nothing).

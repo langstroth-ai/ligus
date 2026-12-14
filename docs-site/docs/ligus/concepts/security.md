@@ -949,7 +949,10 @@ already in the data dir is ignored (every turn runs sandboxed).
 ID or the login password on a Mac (macOS LocalAuthentication), a passkey of
 theirs on Linux and Windows (or, in a workspace with
 [security off](local-mode.md) and nobody else in any workspace on the
-device, a click on the confirmation sheet), their recovery key on a box
+device, a click on the confirmation sheet: only until Ligus quits, never
+for shared workspaces, and only while that still holds, so turning security
+on or anyone joining a workspace on the device puts the sandbox back on),
+their recovery key on a box
 (`ligus sandbox off --recovery-words-file`, which also needs a terminal).
 On a person's own device no workspace role is involved: the device is
 theirs. A box is its own (service) member and has no person, so there the

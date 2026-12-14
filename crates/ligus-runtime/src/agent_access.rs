@@ -336,6 +336,7 @@ impl ChatService {
             tightened: None,
             device_has_shared_workspace: self.device_has_shared_workspace(),
             sandbox_required: crate::sandbox_off::required(),
+            by_hand: self.sandbox_off_by_hand(workspace_id).unwrap_or(false),
         };
         let Some(session) = self.load_in(workspace_id, session_id)? else { return Ok(f) };
         let envelope = ligus_core::sandbox::envelope_for_session(&session);

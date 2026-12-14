@@ -78,6 +78,9 @@ export function UnsandboxedSheet({ s, onClose }: { s: SandboxSwitchDto; onClose:
   // Nothing guards Ligus's own data here: an unsandboxed agent could re-sign
   // a kept switch, so this device offers only "until I quit Ligus".
   const oneOffOnly = s.guard === "off";
+  // Security off: a click confirms it only until you quit Ligus, and only
+  // where nobody else is.
+  const byClick = s.presence === "click";
   const ready = !blocked && (!keep || keepConfirmed) && !off.isPending;
   return (
     <Modal
@@ -120,20 +123,25 @@ export function UnsandboxedSheet({ s, onClose }: { s: SandboxSwitchDto; onClose:
                 Keep it off isn't available on this device: nothing keeps an agent away from Ligus's own data here, so it is only ever until you
                 quit Ligus.
               </p>
+            ) : byClick ? (
+              <p className="text-[12px] text-ink-soft" data-testid="unsandboxed-by-click">
+                With security off, a click turns it off only until you quit Ligus. Turning security on, or anyone joining a workspace here, turns
+                the sandbox back on.
+              </p>
             ) : (
               <label className="flex items-center gap-2">
                 <input type="radio" name="unsandboxed-duration" checked={keep} onChange={() => setKeep(true)} />
                 Keep it off
               </label>
             )}
-            {keep && !oneOffOnly && (
+            {keep && !oneOffOnly && !byClick && (
               <label className="ml-6 flex items-center gap-2">
                 <input type="checkbox" checked={keepConfirmed} onChange={(e) => setKeepConfirmed(e.target.checked)} />
                 Yes, keep it off after Ligus restarts. Remind me every 7 days.
               </label>
             )}
           </fieldset>
-          {s.deviceHasSharedWorkspace && (
+          {s.deviceHasSharedWorkspace && !byClick && (
             <label className="flex items-center gap-2">
               <input type="checkbox" checked={shared} disabled={blocked} onChange={(e) => setShared(e.target.checked)} />
               Also in shared workspaces

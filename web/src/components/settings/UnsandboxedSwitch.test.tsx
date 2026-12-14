@@ -90,6 +90,13 @@ describe("UnsandboxedSheet", () => {
     expect(screen.getByTestId("unsandboxed-one-off").textContent).toContain("only ever until you quit Ligus");
   });
 
+  it("offers only until quit, in your own workspaces, when a click confirms it", () => {
+    sheet({ ...base, presence: "click", deviceHasSharedWorkspace: true });
+    expect(screen.queryByRole("radio", { name: "Keep it off" })).toBeNull();
+    expect(screen.queryByRole("checkbox", { name: /Also in shared workspaces/ })).toBeNull();
+    expect(screen.getByTestId("unsandboxed-by-click").textContent).toContain("only until you quit Ligus");
+  });
+
   it("leaves the workspace rule to its Owner", async () => {
     sheet(base);
     expect(screen.getByRole("switch", { name: /Members may run their own agents/ })).toBeDisabled();

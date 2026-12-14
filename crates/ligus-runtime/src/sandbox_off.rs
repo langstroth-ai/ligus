@@ -168,7 +168,8 @@ pub struct OffSwitch {
     pub shared_workspaces: bool,
     /// When it was set (ms since the epoch).
     pub set_at_ms: i64,
-    /// How its person confirmed it (`touch-id`, `passkey`, `recovery-key`).
+    /// How its person confirmed it (`touch-id`, `passkey`, `recovery-key`,
+    /// or [`VIA_CLICK`]).
     pub via: String,
     /// When the last reminder was shown (kept switches).
     #[serde(default)]
@@ -180,6 +181,20 @@ pub struct OffSwitch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub person: Option<Uuid>,
 }
+
+/// The switch was confirmed by a click on the confirmation sheet, in a
+/// workspace with security off and nobody else on this device. A click
+/// stands in for a passkey only while that holds: such a switch is never
+/// kept past the process or set for shared workspaces ([`CLICK_REFUSAL`]),
+/// and covers a turn only while the turn's workspace is still in local mode
+/// here and no workspace on this device has anyone else in it
+/// ([`TurnFacts::by_hand`]).
+pub const VIA_CLICK: &str = "click";
+
+/// Why a switch confirmed by a click can't be kept or set for shared
+/// workspaces.
+pub const CLICK_REFUSAL: &str = "confirmed by a click, the sandbox stays off only until Ligus quits and only in workspaces where \
+     security is off: turn security on to keep it off or to include shared workspaces";
 
 /// What the person asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -423,6 +438,9 @@ pub fn turn_off_in(
     person: Option<Uuid>,
     at_ms: i64,
 ) -> Result<OffSwitch, String> {
+    if via == VIA_CLICK && (opts.keep || opts.shared_workspaces) {
+        return Err(CLICK_REFUSAL.into());
+    }
     let key = mac_key(store, true)?.ok_or("couldn't create the key that signs the setting")?;
     let sw = OffSwitch {
         v: 1,
@@ -571,6 +589,11 @@ pub struct TurnFacts {
     /// The host runs with `LIGUS_REQUIRE_SANDBOX` ([`required`]): no switch
     /// applies.
     pub sandbox_required: bool,
+    /// A click would confirm the switch here now: the turn's workspace is in
+    /// local mode on this device and no workspace on it has anyone else in
+    /// it (`ChatService::sandbox_off_by_hand`). A switch set by a click
+    /// ([`VIA_CLICK`]) covers a turn only while this holds.
+    pub by_hand: bool,
 }
 
 /// What a host does with a turn.
@@ -609,6 +632,11 @@ pub fn decide(switch: Option<&OffSwitch>, f: &TurnFacts, guard: OffGuard) -> Dec
     let Some(sw) = switch else { return Decision::Sandboxed };
     // LIGUS_REQUIRE_SANDBOX: the switch never applies on this host.
     if f.sandbox_required {
+        return Decision::Sandboxed;
+    }
+    // A click stood in for a passkey only while security was off and nobody
+    // else was on this device: once that ends, so does the switch it set.
+    if sw.via == VIA_CLICK && !f.by_hand {
         return Decision::Sandboxed;
     }
     // Never another person's agent, and never a turn anyone else started.
