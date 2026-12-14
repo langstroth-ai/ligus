@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { clearChatLockdown, getChatLockdown, type LockdownSignalDto } from "@/lib/ipc";
 import { toast, errMsg } from "@/components/Toast";
 import { IconAlertTriangle } from "@/lib/icons";
-import { transcriptTurn, turnScrollBehavior } from "@/lib/nav";
+import { revealLoadingOlder, transcriptTurn, turnScrollBehavior } from "@/lib/nav";
 import { Banner, LinkButton } from "@/components/ui";
 
 /// Human wording for a lockdown signal. Exported for tests.
@@ -91,7 +91,10 @@ export function LockdownBar({ sessionId }: { sessionId: string }) {
             <LinkButton
               tone="ink"
               onClick={() => {
-                if (!revealLockdownCause(cause.detail, cause.messageId)) toast.info("The cause isn't in the loaded part of this chat.");
+                // A cause further back than the loaded pages: load them until it's there.
+                void revealLoadingOlder(cause.messageId, () => revealLockdownCause(cause.detail, cause.messageId), sessionId).then((shown) => {
+                  if (!shown) toast.info("Couldn't find the cause in this chat.");
+                });
               }}
             >
               Show cause

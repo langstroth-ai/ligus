@@ -17,7 +17,8 @@
 //   in the open chat, and their Inbox rows)
 //   &approvals=box|computer|contested|several|mismatch (code-match approval
 //   requests in the Inbox; dev/mock/approvals.ts)
-//   &long=2000 (the open chat has that many messages: the windowed transcript)
+//   &long=2000 (the open chat has that many messages: the windowed transcript,
+//   opened on its latest page; older pages load on scroll)
 //   &stream=1 (a reply streams into the open chat, token by token)
 //   &local=1 (security off: local mode, dev/mock/local.ts; &rules=5 for an
 //   older workspace)
@@ -86,6 +87,18 @@ function longChat<S extends { messages: { id: string }[] }>(session: S): S {
   return { ...session, messages };
 }
 
+// `get_chat` with `limit` (and `before`): one page, as the backend pages.
+function page<S extends { messages: { id: string }[] }>(session: S, args: Args): S & { olderCursor?: string } {
+  const limit = typeof args?.limit === "number" ? args.limit : null;
+  if (limit == null) return session;
+  const before = typeof args?.before === "string" ? args.before : null;
+  const end = before ? session.messages.findIndex((m) => m.id === before) : session.messages.length;
+  if (end < 0) throw new Error("message not found");
+  const start = Math.max(0, end - limit);
+  const messages = session.messages.slice(start, end);
+  return { ...session, messages, olderCursor: start > 0 ? messages[0]?.id : undefined };
+}
+
 // `&stream=1`: one reply streams into the open chat, a token every 20 ms.
 if (params.get("stream") === "1") {
   const words = "Here is a long streamed reply with **markdown**, a list and a code block.\n\n".repeat(3).split(" ");
@@ -149,7 +162,7 @@ function handle(cmd: string, args: Args): unknown {
     case "list_channels":
       return flags.empty ? [] : fx.channels;
     case "get_chat":
-      return flags.empty ? null : { ...longChat(fx.chatSession(sid)), runtimeId: chatRuntime(sid) };
+      return flags.empty ? null : page({ ...longChat(fx.chatSession(sid)), runtimeId: chatRuntime(sid) }, args);
     case "get_context_telemetry":
       return flags.empty ? null : fx.telemetry(sid);
     case "sync_status":

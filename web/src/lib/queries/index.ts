@@ -5,3 +5,4 @@ export type { QueryOpts } from "./options";
 export * from "./app";
 export * from "./workspace";
 export * from "./chat";
+export { TRANSCRIPT_PAGE, fetchLatestChat, loadOlderMessages, loadOlderUntil, onTranscriptPrepend, useLoadingOlder } from "./chatPages";

@@ -831,7 +831,7 @@ export function App() {
       setSelectedId(d.sessionId);
       setView("workspace");
       setMode("chat");
-      if (d.messageId) flashMessage(d.messageId);
+      if (d.messageId) flashMessage(d.messageId, 20, d.sessionId);
     };
     window.addEventListener(OPEN_CHAT_EVENT, onOpen);
     return () => window.removeEventListener(OPEN_CHAT_EVENT, onOpen);

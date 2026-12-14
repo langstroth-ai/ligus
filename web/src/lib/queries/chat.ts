@@ -1,6 +1,6 @@
 // Queries about one chat: the chat itself, its agents, members, proposals,
 // asks, presence, skills, sources, repository, workflows and context budget.
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   chatWorkspaceRepo,
   getChat,
@@ -16,6 +16,7 @@ import {
   listWorkflows,
   presenceList,
 } from "@/lib/ipc";
+import { fetchLatestChat } from "./chatPages";
 import { qk, type SessionArg } from "./keys";
 import type { QueryOpts } from "./options";
 
@@ -25,8 +26,12 @@ type Data<F extends (...args: never[]) => Promise<unknown>> = Awaited<ReturnType
 // query is normally disabled with `enabled: Boolean(sessionId)`.
 const sid = (sessionId: SessionArg) => sessionId ?? "";
 
-export const useChat = (sessionId: SessionArg, opts?: QueryOpts<Data<typeof getChat>>) =>
-  useQuery({ queryKey: qk.chat(sessionId), queryFn: () => getChat(sid(sessionId)), ...opts });
+/// A chat with its latest page of messages and any older pages loaded above
+/// it (lib/queries/chatPages): a refetch keeps the older pages.
+export const useChat = (sessionId: SessionArg, opts?: QueryOpts<Data<typeof getChat>>) => {
+  const qc = useQueryClient();
+  return useQuery({ queryKey: qk.chat(sessionId), queryFn: () => fetchLatestChat(qc, sessionId), ...opts });
+};
 
 export const useAgents = (sessionId: SessionArg, opts?: QueryOpts<Data<typeof listAgents>>) =>
   useQuery({ queryKey: qk.agents(sessionId), queryFn: () => listAgents(sid(sessionId)), ...opts });

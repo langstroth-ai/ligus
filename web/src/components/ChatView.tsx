@@ -3,15 +3,29 @@ import { TaskStatePanel } from "@/components/TaskStatePanel";
 import { DecisionCard } from "@/components/DecisionCard";
 import { placeTurnAsks } from "@/lib/askPlacement";
 import { responderBadge } from "@/lib/responderBadge";
-import { Profiler, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Profiler, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useAgents, useAppSettings, useAsks, useChat, useMembers, usePresence, useSyncStatus, useWorkspaceHosts } from "@/lib/queries";
+import {
+  fetchLatestChat,
+  loadOlderMessages,
+  loadOlderUntil,
+  onTranscriptPrepend,
+  qk,
+  useAgents,
+  useAppSettings,
+  useAsks,
+  useChat,
+  useLoadingOlder,
+  useMembers,
+  usePresence,
+  useSyncStatus,
+  useWorkspaceHosts,
+} from "@/lib/queries";
 import { HandoffLine } from "@/components/work/HandoffLine";
 import { NoteChatLine, notesByMessage, useWorkspaceNotes } from "@/components/work/WorkspaceNotes";
 import { handoffsByMessage, listHandoffs, routedReplies } from "@/lib/flow";
 import {
   exportChat,
-  getChat,
   onChatStream,
   onChatActivity,
   presencePing,
@@ -106,7 +120,7 @@ import { applyStreamDeltas, createDeltaBatcher, retireStream, turnSince, type De
 import { pinToBottom, pinAfterScroll, jumpHint } from "@/lib/autoscroll";
 import { detectSlash } from "@/lib/slash";
 import { parseSetupCommand, setupSlashItems } from "@/lib/setup";
-import { openSetup, registerTranscriptFinder, registerTranscriptRevealer } from "@/lib/nav";
+import { openSetup, registerTranscriptFinder, registerTranscriptLoader, registerTranscriptRevealer } from "@/lib/nav";
 import { VirtualList, type VirtualListHandle } from "@/components/kit/VirtualList";
 import { probeCount, probeDuration } from "@/lib/perfProbe";
 import { confirmThen } from "@/lib/confirm";
@@ -294,8 +308,8 @@ export function ChatView({
   // it followed.
   const workspaceNotes = useWorkspaceNotes();
   const noteIndex = useMemo(
-    () => notesByMessage(workspaceNotes, sessionId, chat.data?.messages ?? []),
-    [workspaceNotes, sessionId, chat.data?.messages],
+    () => notesByMessage(workspaceNotes, sessionId, chat.data?.messages ?? [], Boolean(chat.data?.olderCursor)),
+    [workspaceNotes, sessionId, chat.data?.messages, chat.data?.olderCursor],
   );
   // Replies the experimental automatic assignment picked: each says so.
   const routed = useQuery({
@@ -533,6 +547,70 @@ export function ChatView({
     };
   }, [sessionId]);
 
+  // Older pages. A long chat opens on its latest page; scrolling near the top
+  // of what is loaded asks for the page above, one request at a time
+  // (lib/queries/chatPages). The view stays where it was as a page goes on top.
+  const olderCursor = chat.data?.olderCursor ?? null;
+  const loadingOlder = useLoadingOlder(sessionId);
+  // The cursor whose page failed to load: not asked again on scroll, only by
+  // the line's Retry.
+  const [olderFailed, setOlderFailed] = useState<string | null>(null);
+  useEffect(() => setOlderFailed(null), [sessionId]);
+  const olderRef = useRef({ cursor: olderCursor, failed: olderFailed });
+  olderRef.current = { cursor: olderCursor, failed: olderFailed };
+  // How far the view was from the end of the content as a page went on top,
+  // put back once it is laid out; and that it was, for the follow effect.
+  const prependGap = useRef<number | null>(null);
+  const prepended = useRef(false);
+  useEffect(
+    () =>
+      onTranscriptPrepend(sessionId, (apply) => {
+        const el = scrollRef.current;
+        prependGap.current = el && !atBottomRef.current ? el.scrollHeight - el.scrollTop : null;
+        if (!apply()) prependGap.current = null;
+      }),
+    [sessionId],
+  );
+  const loadOlder = useCallback(
+    (force = false) => {
+      const { cursor, failed } = olderRef.current;
+      if (!cursor || (failed === cursor && !force)) return;
+      const sid = sessionRef.current;
+      setOlderFailed(null);
+      void loadOlderMessages(qc, sid).catch(() => {
+        if (sessionRef.current === sid) setOlderFailed(cursor);
+      });
+    },
+    [qc],
+  );
+  // Near the top of what is loaded, or loaded messages that don't fill the
+  // view: ask for the page above. Following the end, only the latter (the
+  // view starts at the top while a chat opens).
+  const maybeLoadOlder = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el || !olderRef.current.cursor) return;
+    const room = atBottomRef.current ? el.scrollHeight - el.clientHeight : el.scrollTop;
+    if (room <= OLDER_NEAR_TOP_PX) loadOlder();
+  }, [loadOlder]);
+  useEffect(() => {
+    if (loadingOlder || !olderCursor) return;
+    const id = requestAnimationFrame(maybeLoadOlder);
+    return () => cancelAnimationFrame(id);
+  }, [olderCursor, loadingOlder, maybeLoadOlder]);
+  // A jump to a message further back than the loaded pages loads them until
+  // it is there (lib/nav).
+  useEffect(
+    () =>
+      registerTranscriptLoader((messageId, sid) => {
+        const own = sessionRef.current;
+        if (sid && sid !== own) return null;
+        const cached = qc.getQueryData<ChatSessionDto | null>(qk.chat(own));
+        if (!cached?.olderCursor || cached.messages.some((m) => m.id === messageId)) return null;
+        return loadOlderUntil(qc, own, (messages) => messages.some((m) => m.id === messageId));
+      }),
+    [qc],
+  );
+
   // Jump to the newest turn and hold there while the layout settles — one
   // scroll isn't enough, because the turn rows' `content-visibility` makes
   // scrollHeight an underestimate until they're really laid out (lib/autoscroll).
@@ -570,6 +648,7 @@ export function ChatView({
     scrollMark.current = el.scrollTop;
     setPinned(next);
     if (next) setHasNew(false);
+    maybeLoadOlder();
   }
   // Follow the conversation only when pinned to the bottom; if the user has
   // scrolled up, flag new content with a pill instead of yanking them down.
@@ -581,6 +660,11 @@ export function ChatView({
       pendingRestore.current = null;
       const el = scrollRef.current;
       if (el) el.scrollTop = restore;
+      return;
+    }
+    // Older messages put on top: nothing new arrived at the end.
+    if (prepended.current) {
+      prepended.current = false;
       return;
     }
     if (atBottomRef.current) pin();
@@ -960,7 +1044,7 @@ export function ChatView({
   // Whether a send that came back with an error had already posted `body`
   // (a new user message with that text since `before`).
   async function wasPosted(sid: string, body: string, before: Set<string>): Promise<boolean> {
-    const fresh = await qc.fetchQuery({ queryKey: ["chat", sid], queryFn: () => getChat(sid), staleTime: 0 }).catch(() => null);
+    const fresh = await qc.fetchQuery({ queryKey: qk.chat(sid), queryFn: () => fetchLatestChat(qc, sid), staleTime: 0 }).catch(() => null);
     return (fresh?.messages ?? []).some((m) => m.role === "user" && !before.has(m.id) && m.body.trim() === body.trim());
   }
 
@@ -1390,6 +1474,20 @@ export function ChatView({
     const live = new Set(liveIdsKey ? liveIdsKey.split("\n") : []);
     return messages.filter((m) => !live.has(m.id) && !threaded.has(m.id));
   }, [messages, liveIdsKey, threaded]);
+  // An older page went on top: put the view back where it was, counted from
+  // the end of the content (live rows below may have moved meanwhile, rows
+  // above have certainly grown). Runs after the transcript list's own
+  // re-layout, which this overrides.
+  useLayoutEffect(() => {
+    const gap = prependGap.current;
+    if (gap == null) return;
+    prependGap.current = null;
+    const el = scrollRef.current;
+    if (!el || atBottomRef.current) return;
+    prepended.current = true;
+    el.scrollTop = el.scrollHeight - gap;
+    scrollMark.current = el.scrollTop;
+  }, [transcript]);
   // Regenerate is offered on the newest reply, once nothing is in flight.
   const canRegenerate = !sending && streams.size === 0;
   // The message context menu reads the current state through a ref, so the
@@ -1569,6 +1667,17 @@ export function ChatView({
               upward — rather than floating at the top over a dead gap. Only when
               turns exist, so the empty-state card keeps its top placement. */}
           {messages.length > 0 && <div className="flex-1" aria-hidden />}
+          {olderCursor && transcript.length > 0 && (
+            <button
+              type="button"
+              className="chat-older"
+              data-testid="older-messages"
+              disabled={loadingOlder}
+              onClick={() => loadOlder(true)}
+            >
+              {loadingOlder ? "Loading older messages…" : olderFailed === olderCursor ? "Couldn't load older messages · Retry" : "Older messages"}
+            </button>
+          )}
           {transcript.length > 0 && (
             // Commit times land in the perf probe when it is on (the mock preview).
             <Profiler id="transcript" onRender={onTranscriptRender}>
@@ -2247,6 +2356,10 @@ export function ChatView({
 /// From this many turns on, the transcript renders only the turns near the
 /// view; a shorter chat renders all of them.
 const TRANSCRIPT_WINDOW_FROM = 60;
+/// How near the top of the loaded messages (px) the view gets before the page
+/// above is asked for: about a screen, so it is usually there before the
+/// reader reaches it.
+const OLDER_NEAR_TOP_PX = 800;
 
 /// Measured turn heights by message id, kept across chat switches so a chat
 /// opened again lays out from real heights. Bounded: dropped when it grows past
