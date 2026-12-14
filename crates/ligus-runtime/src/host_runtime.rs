@@ -149,7 +149,7 @@ pub trait HostProfile {
     /// their turn ended (a storage error), completed now. Returns how many.
     /// A host whose own sync task does this returns 0.
     fn deferred_completions(&self) -> usize {
-        lock(self.service()).finish_deferred_completions()
+        finish_deferred(self.service())
     }
     /// Post-sync hook: box admissions waiting on this host.
     fn admissions(&self) {}
@@ -389,6 +389,12 @@ fn stop_requested_turns<P: HostProfile>(p: &P, name: &str) {
     if !fenced.is_empty() {
         println!("{name}: stopped {} turn(s) another device answers", fenced.len());
     }
+}
+
+/// The default [`HostProfile::deferred_completions`]: complete the replies
+/// whose completion failed earlier. Returns how many.
+pub fn finish_deferred(svc: &Mutex<ChatService>) -> usize {
+    lock(svc).finish_deferred_completions()
 }
 
 fn lock(svc: &Mutex<ChatService>) -> MutexGuard<'_, ChatService> {

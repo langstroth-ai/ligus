@@ -1978,6 +1978,58 @@ async fn serve_runs_on_the_host_runtime_with_its_own_hooks() {
     tokio::time::timeout(Duration::from_secs(1), profile.wake()).await.expect("a kick wakes a round");
 }
 
+/// Deferred completions on serve: with a relay its sync loop finishes them
+/// (the round leaves them alone); with no relay there is no sync loop, so
+/// the round finishes them itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn serve_without_a_relay_finishes_deferred_completions_each_round() {
+    use ligus_core::outcome::ReplyStatus;
+    use ligus_runtime::host_runtime::HostProfile;
+    let (endpoint, _) = spawn_model(vec![vec![delta(json!({"content": "hi"}))]]).await;
+    let h = harness(&endpoint, "m", &[("README.md", "x\n")]).await;
+    let chat = h.send(reqwest::Method::POST, "/v1/chats", None).await;
+    let chat_id = Uuid::parse_str(chat["chat"]["id"].as_str().unwrap()).unwrap();
+    // Stopped first: nothing else finishes the reply behind the test's back.
+    assert!(h.handle.stop(Duration::from_secs(5)).await);
+    let shared = h.handle.shared.clone();
+    let ws = shared.ws;
+    let late = {
+        let mut svc = shared.lock();
+        let mid = svc.begin_assistant_message(chat_id, ws, "coder".to_string(), "gw".to_string(), Some(h.agent_id), None).unwrap();
+        svc.defer_completion(chat_id, ws, mid, "finished later".into(), ReplyStatus::Ok);
+        mid
+    };
+    let streaming = |shared: &Arc<Shared>| {
+        let s = shared.lock().load_resolving(chat_id).unwrap().unwrap();
+        s.messages.iter().find(|m| m.id == late).unwrap().is_streaming
+    };
+    let sink = ServeSink(shared.clone());
+    let mut no_relay = shared.cfg.clone();
+    no_relay.relay_url = None;
+    for (cfg, relay) in [(&shared.cfg, true), (&no_relay, false)] {
+        let ctx = WorkerCtx {
+            cfg,
+            ws,
+            my_host: &shared.host_id,
+            host_label: &shared.opts.label,
+            settings: ToolSettings::from_env(),
+            ligus: None,
+            presence: Some(&shared.presence),
+            stops: Some(shared.turn_stops.clone()),
+        };
+        let profile = host::ServeProfile { inner: worker::BoxProfile { ctx: &ctx, svc: &shared.svc, sink: &sink, beat: None }, shared: &shared };
+        if relay {
+            assert_eq!(profile.deferred_completions(), 0, "with a relay, serve's sync loop finishes them");
+            assert!(streaming(&shared), "left for the sync loop");
+        } else {
+            assert_eq!(profile.deferred_completions(), 1, "with no relay, the round finishes them");
+            assert!(!streaming(&shared), "completed");
+        }
+    }
+    let s = shared.lock().load_resolving(chat_id).unwrap().unwrap();
+    assert_eq!(s.messages.iter().find(|m| m.id == late).unwrap().body, "finished later");
+}
+
 /// A turn cut off by a restart (placeholder still streaming, stamped as the
 /// mention's reply) is finished as interrupted on the next start instead of
 /// staying "streaming" forever and never being answered.
