@@ -2224,8 +2224,36 @@ impl ChatService {
                     presence: Some(self.deployment_presence.clone()),
                 },
             )?;
+            // Then straight to the founding rules through local mode (no
+            // passkey yet: `local_mode::rules_raise`), so a workspace whose
+            // founder skips the passkey folds and authors on the newest
+            // rules from the start. Builds before local mode deny this raise
+            // and still read rules 2; turning security on names the version
+            // again with the passkey (`adopt_founding_rules`), and nobody
+            // else joins before that.
+            if let Err(e) = self.raise_rules_in_local_mode(workspace_id) {
+                tracing::warn!(target: "identity", error = %e, "the new workspace stays on its genesis rules until a passkey moves it");
+            }
         }
         Ok(config_id)
+    }
+
+    /// Move a workspace this device just founded, in local mode, to this
+    /// build's founding rules (rules 6 and later only). Part of founding it:
+    /// nothing to confirm by hand. A no-op anywhere else.
+    fn raise_rules_in_local_mode(&mut self, workspace_id: Uuid) -> Result<()> {
+        if self.founding_rules < ligus_core::authz::RULES_V6 || !self.local_mode(workspace_id)? {
+            return Ok(());
+        }
+        let config_id = workspace_config_session_id(workspace_id);
+        let env = self.draft_signed(config_id, workspace_id, SessionEvent::WorkspaceRulesSet { version: self.founding_rules, presence: None })?;
+        let (config, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+        if !self.authorize_as_fold_judged(&env, config.as_ref(), &timeline)? {
+            return Ok(());
+        }
+        self.store_authored(&env)?;
+        self.changes.local(&env);
+        Ok(())
     }
 
     /// Ensure a workspace has at least one channel — create `#general` (+ its

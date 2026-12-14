@@ -64,14 +64,24 @@ impl ChatService {
     }
 
     /// Whether `workspace_id` left local mode explicitly while on rules
-    /// below 6: nobody else may join until it moves to rules 6.
+    /// below 6, or on rules 6 only local mode raised it to: nobody else may
+    /// join until a passkey moves it to (or names) rules 6.
     pub fn rules_upgrade_needed(&self, workspace_id: Uuid) -> Result<bool> {
         if self.local_workspace_id == Some(workspace_id) {
             return Ok(false);
         }
         let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
         let head = timeline.current();
-        Ok(head.local_ended_explicitly && head.rules < ligus_core::authz::RULES_V6)
+        Ok(head.local_ended_explicitly && (head.rules < ligus_core::authz::RULES_V6 || head.rules_local))
+    }
+
+    /// Whether this device's "run my agents without the sandbox" switch is
+    /// confirmed by hand from `workspace_id` in place of a passkey (where
+    /// Touch ID doesn't confirm it): the workspace is in local mode here,
+    /// so there is no passkey to ask for, and no workspace on this device
+    /// has anyone else in it. The switch is device-local and never synced.
+    pub fn sandbox_off_by_hand(&self, workspace_id: Uuid) -> Result<bool> {
+        Ok(self.local_mode(workspace_id)? && !self.device_has_shared_workspace())
     }
 
     /// Refuse a step that lets someone or something else in while
@@ -227,7 +237,7 @@ impl ChatService {
 
     /// The `LocalModeEnded` this device writes when it turns security on:
     /// its watermark names this device's heads on every log where it signed
-    /// an event of a kind local mode stands in for.
+    /// an event of a kind local mode stands in for (a rules raise too).
     pub(super) fn local_end_watermark(&self, workspace_id: Uuid) -> Result<Vec<ligus_core::watermark::Watermark>> {
         let mut out = Vec::new();
         let signers: std::collections::BTreeSet<Uuid> = [self.device_id].into_iter().collect();
@@ -240,7 +250,10 @@ impl ChatService {
             let envs = self.store.list_copies_in(workspace_id, sid)?;
             let eligible = envs
                 .iter()
-                .any(|e| e.signer_device_id == Some(self.device_id) && local_mode::eligible_kind(&e.payload));
+                .any(|e| {
+                    e.signer_device_id == Some(self.device_id)
+                        && (local_mode::eligible_kind(&e.payload) || matches!(e.payload, SessionEvent::WorkspaceRulesSet { .. }))
+                });
             if eligible {
                 out.extend(ligus_core::watermark::heads_of(&envs, sid, &signers));
             }

@@ -685,7 +685,9 @@ impl ChatService {
     }
 
     /// Switch a workspace this device founded, still its founder's alone, to
-    /// this build's founding rules, confirmed by `prove`. A no-op elsewhere.
+    /// this build's founding rules, confirmed by `prove`; or name the version
+    /// again with it when only local mode raised it (`rules_local`: builds
+    /// before local mode denied that raise). A no-op elsewhere.
     fn adopt_founding_rules(
         &mut self,
         workspace_id: Uuid,
@@ -693,10 +695,13 @@ impl ChatService {
     ) -> Result<()> {
         let config_id = ligus_core::workspace_config_session_id(workspace_id);
         let Some(config) = self.load_in(workspace_id, config_id)? else { return Ok(()) };
-        if config.authz.rules >= self.founding_rules || config.creator_actor_id != self.author.id || config.members.len() != 1 {
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+        let restamp = timeline.current().rules_local;
+        if (config.authz.rules >= self.founding_rules && !restamp) || config.creator_actor_id != self.author.id || config.members.len() != 1 {
             return Ok(());
         }
-        let mut env = self.draft_signed(config_id, workspace_id, SessionEvent::WorkspaceRulesSet { version: self.founding_rules, presence: None })?;
+        let version = config.authz.rules.max(self.founding_rules);
+        let mut env = self.draft_signed(config_id, workspace_id, SessionEvent::WorkspaceRulesSet { version, presence: None })?;
         let request = self.presence_request(&env)?;
         let proof = prove(&request).map_err(|e| ChatError::Unauthorized(format!("passkey: {e}")))?;
         if let Some(stamp) = env.actor_stamp.as_mut() {

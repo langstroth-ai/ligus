@@ -129,6 +129,21 @@ fn rules_upgrade_is_for_owners_only() {
     assert_eq!(checklist(&facts).row(RowId::Workspace).unwrap().detail, "Team · rules 4");
 }
 
+/// Security off: the upgrade can only fail (it takes a passkey), so the row
+/// offers turning security on, which moves the rules as its last step.
+#[test]
+fn with_security_off_the_rules_row_offers_turning_it_on() {
+    let mut facts = load_facts("settled-team");
+    facts.rules = 5;
+    facts.rules_supported = 6;
+    facts.role = "Owner".into();
+    facts.local_mode = true;
+    let r = checklist(&facts).row(RowId::Workspace).cloned().unwrap();
+    assert!(!r.detail.contains("Upgrade"), "{r:?}");
+    assert!(r.detail.contains("Turn on security"), "{r:?}");
+    assert!(r.action.as_ref().is_some_and(|a| a.id == "passkey"), "{r:?}");
+}
+
 /// The Workspace home row shows only while this device differs from the
 /// published home, and says how in plain words.
 #[test]

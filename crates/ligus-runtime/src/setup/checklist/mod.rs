@@ -595,7 +595,18 @@ pub fn checklist(facts: &Facts) -> Checklist {
     // The workspace and its rules.
     let ws = if facts.workspace.trim().is_empty() { "This workspace".to_string() } else { facts.workspace.trim().to_string() };
     let upgrade = facts.role == "Owner" && facts.rules_supported > facts.rules && facts.rules > 0;
-    rows.push(if upgrade {
+    rows.push(if upgrade && facts.local_mode {
+        // Security off: moving the rules takes a passkey, and turning
+        // security on does that move as its last step.
+        Row {
+            id: RowId::Workspace,
+            title: "Workspace".into(),
+            state: RowState::Done,
+            detail: format!("{ws} · rules {} · Turn on security to move to the current rules", facts.rules),
+            action: action("passkey", "Turn on"),
+            fix: None,
+        }
+    } else if upgrade {
         Row {
             id: RowId::Workspace,
             title: "Workspace".into(),

@@ -16048,18 +16048,24 @@ pub(crate) fn workspace_invite_sync(state: State<AppState>, workspace_id: String
         let s = state.settings.lock().unwrap();
         s.workspaces.iter().find(|w| w.id() == id).cloned().ok_or_else(|| "unknown workspace".to_string())?
     };
+    // Security off (local only): the web's "Turn on security first" sheet
+    // matches this refusal, so it comes first and unwrapped, before the
+    // relay check (setting a relay wouldn't help).
+    crate::local_mode_ui::require_security_on(&state, id)?;
     // Refuse before issuing the single-use invite on the config log.
     if let Some(problem) = invite_relay_problem(&conn.relay_url) {
         return Err(problem);
     }
     // Each code carries a fresh single-use invite an Admin issues on the
     // workspace's config log: only an Admin can let someone in.
-    let invite = state
-        .service
-        .lock()
-        .unwrap()
-        .issue_invite(id)
-        .map_err(|e| format!("Only a workspace Admin can invite people ({e})."))?;
+    let invite = crate::local_mode_ui::gated(
+        state
+            .service
+            .lock()
+            .unwrap()
+            .issue_invite(id)
+            .map_err(|e| format!("Only a workspace Admin can invite people ({e}).")),
+    )?;
     conn.inv = Some(invite.to_string());
     with_invite_redeem_key(&state, id, invite, encode_workspace_invite(&sign_invite(&state, with_epoch_keys(&state, conn))))
 }

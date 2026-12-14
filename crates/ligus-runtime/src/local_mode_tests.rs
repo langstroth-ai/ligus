@@ -186,3 +186,53 @@ fn the_first_passkey_turns_security_on_in_one_step() {
     // A workspace this build founds is on rules 6 by then: nothing to raise.
     assert!(!svc.rules_upgrade_needed(wid).unwrap());
 }
+
+#[test]
+fn a_new_local_workspace_is_on_the_newest_rules_and_an_agent_carries_its_model() {
+    use ligus_core::agent_run::{legacy_id, AgentRun};
+    let (mut svc, wid) = founder();
+    let cfg = workspace_config_session_id(wid);
+    assert_eq!(svc.load(cfg).unwrap().unwrap().authz.rules, ligus_core::authz::RULES_NEW_WORKSPACE, "founded on the newest rules, no passkey");
+    let hand = Hand::new(true);
+    svc.set_local_consent_provider(Some(hand.clone()));
+    let chat = svc.create_chat("t", wid, "rt").unwrap();
+    let run = |model: &str| AgentRun { harness: String::new(), source: "claude-code".into(), model: model.into(), resolved: None };
+    let mut a = ligus_core::WorkspaceAgent::new("scout", legacy_id(&run("opus")));
+    a.owner_actor_id = svc.author().id.clone();
+    a.run = Some(run("opus"));
+    let id = a.id;
+    svc.add_agent(chat.id, wid, a).unwrap();
+    // Choosing the agent's model (rules 4) works without a passkey.
+    svc.edit_agent(wid, id, None, Some(run("sonnet")), None).unwrap();
+    let model = |svc: &ChatService| svc.workspace_config(wid).unwrap().unwrap().agent(id).and_then(|a| a.run.clone()).map(|r| r.model);
+    assert_eq!(model(&svc).as_deref(), Some("sonnet"));
+
+    // Turned on: the passkey names the version again (builds before local
+    // mode denied the raise), and the workspace can be shared.
+    let key = SoftAuthenticator::es256();
+    let account = svc.author().account_id.unwrap();
+    svc.register_passkey(wid, key.credential(account, "k"), &|req| Ok(key.get(&req.challenge))).unwrap();
+    let (_, t) = svc.store().load_config(wid, None, None).unwrap();
+    assert!(!t.current().rules_local);
+    assert_eq!(t.current().rules, ligus_core::authz::RULES_NEW_WORKSPACE);
+    assert!(!svc.rules_upgrade_needed(wid).unwrap());
+    let stamped = config_log(&svc, wid)
+        .into_iter()
+        .filter(|e| matches!(e.payload, SessionEvent::WorkspaceRulesSet { version, .. } if version == ligus_core::authz::RULES_NEW_WORKSPACE))
+        .filter(|e| e.actor_stamp.as_ref().is_some_and(|s| s.presence.is_some()))
+        .count();
+    assert_eq!(stamped, 1);
+    assert_eq!(model(&svc).as_deref(), Some("sonnet"), "what was confirmed by hand stands");
+}
+
+#[test]
+fn the_sandbox_switch_is_confirmed_by_hand_only_while_security_is_off() {
+    let (mut svc, wid) = founder();
+    assert!(svc.sandbox_off_by_hand(wid).unwrap(), "no passkey to ask for");
+    // Not from a workspace this device doesn't have in local mode.
+    assert!(!svc.sandbox_off_by_hand(Uuid::new_v4()).unwrap());
+    let key = SoftAuthenticator::es256();
+    let account = svc.author().account_id.unwrap();
+    svc.register_passkey(wid, key.credential(account, "k"), &|req| Ok(key.get(&req.challenge))).unwrap();
+    assert!(!svc.sandbox_off_by_hand(wid).unwrap(), "a passkey confirms it once security is on");
+}

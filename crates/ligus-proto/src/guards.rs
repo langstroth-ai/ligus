@@ -288,7 +288,8 @@ pub struct SandboxSwitchDto {
     pub shared_workspaces: bool,
     /// RFC 3339; empty when off.
     pub set_at: String,
-    /// How it was confirmed (`touch-id`, `passkey`, `recovery-key`).
+    /// How it was confirmed (`touch-id`, `passkey`, `recovery-key`, or
+    /// `click` while security was off).
     pub via: String,
     /// What this device can still protect: "data-dir-guard" (Ligus's own
     /// data) or "off" (nothing).
@@ -305,7 +306,8 @@ pub struct SandboxSwitchDto {
     /// shared workspace); empty otherwise.
     pub limit: String,
     /// How this device confirms it's you: "touch-id" (Touch ID or the login
-    /// password) or "passkey".
+    /// password), "passkey", or "click" (security is off in the active
+    /// workspace and nobody else is on this device: the confirmation sheet).
     pub presence: String,
     /// The active workspace's rule in force: "allowed" or "forbidden" (the
     /// Owner's, or unset: allowed only in a one-person workspace).
