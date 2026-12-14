@@ -25,6 +25,8 @@ import { shownWorkspace } from "@/lib/shownWorkspace";
 import { approvalSheet } from "@/state/approvals";
 import { LinkCode } from "@/components/settings/LinkCode";
 import { SecurityGated, useSecurityOffFallback } from "@/components/SecurityGate";
+import { PasskeyNeeded } from "@/components/PasskeySetupSheet";
+import { isNoPasskeyError } from "@/lib/passkeySetup";
 
 type MemberRef = { memberId: string; displayName: string };
 
@@ -58,6 +60,8 @@ function AddComputerBody({ onDone, onCancel, suggested }: AddComputerProps) {
   const [removed, setRemoved] = useState(false);
   const [codeState, setCodeState] = useState("posting");
   const [otherWays, setOtherWays] = useState(false);
+  /// Adding was refused because the account has no passkey yet.
+  const [needsPasskey, setNeedsPasskey] = useState(false);
   const onCodeState = useCallback((s: string) => setCodeState(s), []);
 
   async function check(next: string) {
@@ -86,9 +90,13 @@ function AddComputerBody({ onDone, onCancel, suggested }: AddComputerProps) {
     if (!preview) return;
     setBusy(true);
     try {
+      setNeedsPasskey(false);
       setGrant(await addComputer(code.trim(), preview.fingerprint));
     } catch (e) {
-      if (!securityOff(e)) toast.error(`Couldn't add the computer: ${errMsg(e)}`);
+      // Security off (local mode): the panel shows "Turn on security first".
+      if (securityOff(e)) return;
+      if (isNoPasskeyError(errMsg(e))) setNeedsPasskey(true);
+      else toast.error(`Couldn't add the computer: ${errMsg(e)}`);
     } finally {
       setBusy(false);
     }
@@ -176,7 +184,8 @@ function AddComputerBody({ onDone, onCancel, suggested }: AddComputerProps) {
           />
         </>
       )}
-      {problem && (
+      {problem && isNoPasskeyError(problem) && <PasskeyNeeded onReady={() => void check(code)} />}
+      {problem && !isNoPasskeyError(problem) && (
         <div className="text-xs" style={{ color: "var(--ligus-danger-ink)" }} role="alert">
           {problem}
         </div>
@@ -223,8 +232,9 @@ function AddComputerBody({ onDone, onCancel, suggested }: AddComputerProps) {
           </p>
         </div>
       )}
+      {needsPasskey && canAdd && <PasskeyNeeded onReady={() => void add()} />}
       <div className="flex gap-2">
-        {canAdd && (
+        {canAdd && !needsPasskey && (
           <Button variant="primary" size="md" disabled={!matches || busy} onClick={() => void add()}>
             {busy ? "Waiting for your passkey…" : "Add with passkey"}
           </Button>

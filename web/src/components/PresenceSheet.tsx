@@ -1,5 +1,6 @@
-import { useEffect, useState, type MouseEvent } from "react";
-import { Button, Modal } from "@/components/ui";
+import { useContext, useEffect, useState, type MouseEvent } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
+import { Button, LinkButton, Modal } from "@/components/ui";
 import {
   onPresenceDone,
   onPresenceRequested,
@@ -10,6 +11,9 @@ import {
   type PresencePromptDto,
 } from "@/lib/ipc";
 import { isTrustedClick } from "@/lib/trustedClick";
+import { PASSKEY_NEEDED, startPasskeySetup, usePasskeySetup, whoElseCan } from "@/lib/passkeySetup";
+import type { SecurityStatusDto } from "@/lib/ipc/security";
+import { SECURITY_STATUS_KEY } from "@/lib/securityGate";
 
 /// "Confirm with passkey": shown while the WebAuthn ceremony for one event
 /// runs, in the system passkey dialog (macOS, Windows) or the system
@@ -24,10 +28,21 @@ import { isTrustedClick } from "@/lib/trustedClick";
 /// Security off (local mode, `op: "confirm"`): no passkey exists, so the
 /// change is confirmed with a click here instead. Only a real click counts
 /// (`isTrusted`), never a scripted one.
+///
+/// Outside local mode, an account with no passkey yet gets what a passkey is
+/// and **Set up passkey**: it stops this request (the action that asked
+/// fails) and runs the passkey and recovery-key setup, which then asks the
+/// person to do the action again (it is never run again for them). While
+/// that setup runs, the request is its own registration, which an account
+/// with only a recovery key confirms with that key: the sheet leads with it
+/// instead. In local mode the changes a passkey would approve ask for a
+/// click instead, so nothing here talks about setting up a passkey.
 export function PresenceSheet() {
   const [prompt, setPrompt] = useState<PresencePromptDto | null>(null);
   const [recovery, setRecovery] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const settingUp = usePasskeySetup().step !== "closed";
+  const qc = useContext(QueryClientContext);
   useEffect(() => {
     const done = () => {
       setPrompt(null);
@@ -56,6 +71,72 @@ export function PresenceSheet() {
     setRecovery("");
     presenceUseRecovery(words, prompt.digestShort).catch((e) => setError(String(e)));
   };
+  const setUp = () => {
+    // Start first, so the setup waits for this request to end.
+    void startPasskeySetup({ stopped: prompt.summary });
+    cancel();
+  };
+  // Read from the cache only: while a ceremony runs the backend is busy, and
+  // asking it for the status here would wait for this very request to end.
+  const localMode = qc?.getQueryData<SecurityStatusDto>(SECURITY_STATUS_KEY)?.localMode === true;
+  if (prompt.op === "get" && prompt.hasPasskey === false && !localMode)
+    return (
+      <Modal
+        onClose={cancel}
+        overlayClassName="z-[995] flex items-center justify-center p-4"
+        overlayStyle={{ background: "color-mix(in srgb, var(--ligus-ink) 45%, transparent)" }}
+        panelClassName="w-[420px] max-w-full rounded-2xl border p-5 space-y-3 shadow-2xl"
+        panelStyle={{ borderColor: "var(--ligus-line)", background: "var(--ligus-panel)", color: "var(--ligus-ink)" }}
+      >
+        <div role="dialog" aria-label="This needs a passkey" className="space-y-3" data-testid="presence-no-passkey">
+          <h2 className="ligus-title">{prompt.summary}</h2>
+          {settingUp ? (
+            <p className="text-sm">Confirm the new passkey with your recovery key's 24 words.</p>
+          ) : (
+            <>
+              <p className="text-sm">{PASSKEY_NEEDED}</p>
+              {whoElseCan(prompt.kind) && (
+                <p className="text-xs text-ink-soft" data-testid="presence-who-else">
+                  {whoElseCan(prompt.kind)}
+                </p>
+              )}
+            </>
+          )}
+          {(recovery !== null || settingUp) && (
+            <div className="space-y-2">
+              <textarea
+                aria-label="Recovery key words"
+                className="w-full rounded border p-2 text-xs"
+                rows={3}
+                autoComplete="off"
+                spellCheck={false}
+                value={recovery ?? ""}
+                onChange={(e) => setRecovery(e.target.value)}
+              />
+              <Button onClick={useRecovery}>Confirm with recovery key</Button>
+            </div>
+          )}
+          {error && <p className="text-xs text-red-600">{error}</p>}
+          <div className="flex items-center justify-between gap-2">
+            {recovery === null && !settingUp ? (
+              <LinkButton tone="ink" onClick={() => setRecovery("")}>
+                Use recovery key
+              </LinkButton>
+            ) : (
+              <span />
+            )}
+            <div className="flex gap-2">
+              <Button onClick={cancel}>Cancel</Button>
+              {!settingUp && (
+                <Button variant="primary" size="md" onClick={setUp}>
+                  Set up passkey
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      </Modal>
+    );
   return (
     // Above every other modal (Settings and its confirm dialogs, z-[990]):
     // a passkey is asked for from inside them, and the sheet that says what

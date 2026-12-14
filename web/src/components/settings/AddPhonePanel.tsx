@@ -19,6 +19,7 @@ import {
 } from "@/lib/ipc";
 import { openAdmitBox, openSettingsTab } from "@/lib/nav";
 import { Button, LinkButton, fieldStyle } from "@/components/ui";
+import { PasskeyNeeded } from "@/components/PasskeySetupSheet";
 import { toast, errMsg } from "@/components/Toast";
 import { ApprovalAddress } from "@/components/ApprovalAddress";
 import { shownWorkspace } from "@/lib/shownWorkspace";
@@ -51,6 +52,7 @@ export function splitPrecheck(p: PhoneEnrollPrecheckDto | null): {
 }
 
 /// The link that fixes a precheck finding, when the fix is a place in the app.
+/// A missing passkey is set up in place instead (`PasskeyNeeded`).
 /// Exported for tests.
 export function precheckFix(code: string): { label: string; run: () => void } | null {
   switch (code) {
@@ -59,16 +61,21 @@ export function precheckFix(code: string): { label: string; run: () => void } | 
       return { label: "Admit a box", run: openAdmitBox };
     case "noRelay":
       return { label: "Open Team & sync", run: () => openSettingsTab("team-sync") };
-    case "noPasskey":
-      return { label: "Add a passkey", run: () => openSettingsTab("passkeys") };
     default:
       return null;
   }
 }
 
 /// One finding: what's missing, then "→ the fix".
-function PrecheckItem({ reason }: { reason: PhoneEnrollPrecheckReasonDto }) {
+function PrecheckItem({ reason, recheck }: { reason: PhoneEnrollPrecheckReasonDto; recheck: () => void }) {
   const fix = precheckFix(reason.code);
+  if (reason.code === "noPasskey")
+    return (
+      <li className="space-y-1.5" data-code={reason.code}>
+        <span className={reason.blocking ? "" : "text-ink-soft"}>{reason.text}</span>
+        <PasskeyNeeded onReady={recheck} />
+      </li>
+    );
   return (
     <li className="flex flex-wrap items-baseline gap-x-1.5" data-code={reason.code || undefined}>
       <span className={reason.blocking ? "" : "text-ink-soft"}>{reason.text}</span>
@@ -334,7 +341,7 @@ function AddPhoneBody({ onDone, onCancel }: { onDone: () => void; onCancel: () =
           <p>To add a phone by scanning a code, this desktop needs:</p>
           <ul className="space-y-1">
             {blockers.length ? (
-              blockers.map((r) => <PrecheckItem key={r.code + r.text} reason={r} />)
+              blockers.map((r) => <PrecheckItem key={r.code + r.text} reason={r} recheck={() => setCheckNonce((n) => n + 1)} />)
             ) : (
               <li className="flex flex-wrap items-baseline gap-x-2 text-ink-soft">
                 <span>Couldn't check this desktop just now.</span>
@@ -355,7 +362,7 @@ function AddPhoneBody({ onDone, onCancel }: { onDone: () => void; onCancel: () =
           {warnings.length > 0 && (
             <ul className="space-y-1 text-xs" data-testid="add-phone-warnings">
               {warnings.map((r) => (
-                <PrecheckItem key={r.code + r.text} reason={r} />
+                <PrecheckItem key={r.code + r.text} reason={r} recheck={() => setCheckNonce((n) => n + 1)} />
               ))}
             </ul>
           )}

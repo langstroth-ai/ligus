@@ -124,6 +124,10 @@ impl PresenceProvider for HandoffPresence {
     }
 
     fn assert_draft(&self, req: &PresenceRequest, draft: &SessionEventEnvelope) -> std::result::Result<PresenceAssertion, String> {
+        if req.credential_ids.is_empty() {
+            // The desktop or phone will ask for a passkey this account doesn't have yet.
+            eprintln!("This needs a passkey, and your account has none yet: set one up in the desktop app (Settings > Passkeys & keys), then confirm there.");
+        }
         let ctx = self.ctx.clone();
         let draft = draft.clone();
         let summary = req.summary.clone();
@@ -290,6 +294,10 @@ pub fn install_for_command(
     Ok(Some(CmdPresence::Handoff(end)))
 }
 
+/// The line for a person whose account has no passkey yet: the desktop or
+/// phone asks for one, and the desktop is where it is set up.
+pub const NO_PASSKEY_YET: &str = "no passkey yet? set one up in the desktop app: Settings > Passkeys & keys";
+
 /// The `next` lines a flow ends with after a hand-off that didn't finish.
 pub fn next_lines(end: &HandoffEnd, rerun: &str) -> Option<Vec<String>> {
     match end {
@@ -297,6 +305,7 @@ pub fn next_lines(end: &HandoffEnd, rerun: &str) -> Option<Vec<String>> {
             format!("confirm on your desktop or phone: {summary} (code {code})"),
             format!("ligus handoff wait {rid}"),
             format!("then run this again: {rerun}"),
+            NO_PASSKEY_YET.to_string(),
         ]),
         HandoffEnd::TimedOut | HandoffEnd::Expired => Some(vec![format!("run this again and confirm on your desktop or phone: {rerun}")]),
         _ => None,

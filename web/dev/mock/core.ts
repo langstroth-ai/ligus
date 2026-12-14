@@ -21,6 +21,7 @@
 //   &stream=1 (a reply streams into the open chat, token by token)
 //   &local=1 (security off: local mode, dev/mock/local.ts; &rules=5 for an
 //   older workspace)
+//   &passkey=none (the account has no passkey yet; Set up passkey makes one)
 //
 // Render counts and transcript commit times are on `window.__ligusPerf`
 // (`counts()`, `durations()`, `reset()`), from lib/perfProbe.
@@ -68,6 +69,8 @@ const flags = {
   // A relay without membership checks (People shows its "?" by the title).
   relayOff: params.get("relay") === "off",
 };
+// The account's passkey and recovery key (?passkey=none starts without them).
+const keys = { passkey: !flags.empty && params.get("passkey") !== "none", recovery: !flags.empty && params.get("passkey") !== "none" };
 
 type Args = Record<string, unknown> | undefined;
 
@@ -407,14 +410,18 @@ function handle(cmd: string, args: Args): unknown {
       return null;
     case "first_run_workspace":
       return { id: "ws-first", name: String(args?.name ?? "My workspace"), kind: "room", active: true, iconUrl: null };
+    case "passkey_register":
+      keys.passkey = true;
+      return null;
     case "recovery_key_create":
+      keys.recovery = true;
       return "orbit maple harbor velvet canyon ember lattice quill meadow pilot raven sable tundra violet willow amber cobalt delta fjord garnet hazel indigo juniper kestrel";
     case "invite_link_hint":
       return false;
     case "security_status":
       return {
         // The first run (?scenario=onboarding) starts with no passkey yet.
-        passkeys: flags.empty ? [] : [{ credentialId: "pk1", recovery: false }, { credentialId: "rk1", recovery: true }],
+        passkeys: [...(keys.passkey ? [{ credentialId: "pk1", recovery: false }] : []), ...(keys.recovery ? [{ credentialId: "rk1", recovery: true }] : [])],
         rules: flags.rules3 ? 2 : 3,
         keyVersion: 2,
         secretBackend: "keychain",
