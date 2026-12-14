@@ -373,7 +373,6 @@ async fn event_loop(
             None => rx.recv().await,
         };
         let Some(msg) = msg else { break };
-        let mut redraw = false;
         let mut edit = None;
         let mut page = None;
         let run = |tasks: &mut tokio::task::JoinSet<()>, fx: Effect, edit: &mut Option<String>, page: &mut Option<String>| match fx {
@@ -402,22 +401,13 @@ async fn event_loop(
             }
             fx => spawn(tasks, fx),
         };
-        // Drain whatever else is queued before drawing once.
+        // Drain whatever else is queued before drawing once. A tick that
+        // came due meanwhile runs at the end, so a steady stream of
+        // messages can't hold back the reducer's clock work.
+        let due = crate::app::update::next_wake(state);
         let mut next = Some(msg);
-        while let Some(msg) = next.take().or_else(|| rx.try_recv().ok()) {
-            if crate::app::update::inert(&msg) {
-                continue;
-            }
-            redraw = true;
-            // Ticks carry the time; anything else reads the clock as it
-            // arrives, since ticks no longer run while nothing moves.
-            if !matches!(msg, Msg::Tick(_)) {
-                state.now = now_ms();
-            }
-            for fx in update(state, msg) {
-                run(&mut tasks, fx, &mut edit, &mut page);
-            }
-        }
+        let batch = std::iter::from_fn(|| next.take().or_else(|| rx.try_recv().ok()));
+        let redraw = crate::app::update::apply_batch(state, batch, due, now_ms, |fx| run(&mut tasks, fx, &mut edit, &mut page));
         if !redraw {
             continue;
         }

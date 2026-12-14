@@ -8,7 +8,7 @@ use common::Harness;
 use crossterm::event::{KeyCode, MouseButton, MouseEvent, MouseEventKind};
 use ligus_term::app::state::ToastKind;
 use ligus_term::app::state::WHICH_KEY_DELAY;
-use ligus_term::app::update::{inert, next_wake};
+use ligus_term::app::update::{apply_batch, inert, next_wake};
 use ligus_term::app::wake::{FRAME, next_frame, take};
 use ligus_term::app::{Msg, State};
 use ligus_term::backend::Event;
@@ -94,6 +94,31 @@ async fn a_toast_ticks_until_it_runs_out() {
     }
     assert_eq!(ticks, 16, "4 s at 250 ms, as before");
     assert_eq!(next_wake(&h.state), quiet, "then back to what it waited for before");
+}
+
+/// A reply streaming in faster than the loop's shortest sleep: the tick
+/// never wins the race against the next token, so the batch runs it once
+/// it is due, and the toast still runs out on time.
+#[tokio::test]
+async fn a_toast_runs_out_while_messages_stream_in() {
+    let mut h = still_demo().await;
+    h.state.toast(ToastKind::Ok, "Saved");
+    let start = h.state.now;
+    let mut now = start;
+    let mut ticks = 0;
+    while !h.state.toasts.is_empty() {
+        // A message every 2 ms, and never a tick from the sleep.
+        now += 2;
+        let due = next_wake(&h.state);
+        let before = h.state.toasts.first().map(|t| t.ttl);
+        assert!(apply_batch(&mut h.state, [Msg::Resize(110, 32)], due, || now, |_| {}));
+        if h.state.toasts.first().map(|t| t.ttl) != before {
+            ticks += 1;
+        }
+        assert!(now - start < 6_000, "the toast held for as long as messages kept coming");
+    }
+    assert!(ticks >= 15, "a tick each frame: {ticks}");
+    assert!((now - start - 4_000).abs() <= FRAME, "about 4 s, as with no stream: {} ms", now - start);
 }
 
 /// The which-key sheet: the loop wakes when it is due.

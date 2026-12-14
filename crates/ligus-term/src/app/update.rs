@@ -1905,6 +1905,45 @@ pub fn inert(msg: &Msg) -> bool {
     matches!(msg, Msg::Mouse(m) if !matches!(m.kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown | MouseEventKind::Down(MouseButton::Left)))
 }
 
+/// Apply one batch of messages the loop drained together, handing each
+/// effect to `run`; true when something may look different.
+///
+/// Every message but a [`Msg::Tick`] reads the clock as it arrives. `due`
+/// is what [`next_wake`] said before the batch: if it has come and the
+/// batch held no tick, one runs at the end. Without that, messages arriving
+/// faster than the loop's shortest sleep (a reply streaming in token by
+/// token) would keep the tick from ever winning, and a toast or a waiting
+/// turn's next look would hold until the stream stopped.
+pub fn apply_batch(
+    s: &mut State,
+    msgs: impl IntoIterator<Item = Msg>,
+    due: Option<Millis>,
+    clock: impl Fn() -> Millis,
+    mut run: impl FnMut(Effect),
+) -> bool {
+    let (mut changed, mut ticked) = (false, false);
+    for msg in msgs {
+        if inert(&msg) {
+            continue;
+        }
+        changed = true;
+        if matches!(msg, Msg::Tick(_)) {
+            ticked = true;
+        } else {
+            s.now = clock();
+        }
+        update(s, msg).into_iter().for_each(&mut run);
+    }
+    if !ticked && let Some(due) = due {
+        let now = clock();
+        if now >= due {
+            update(s, Msg::Tick(now)).into_iter().for_each(&mut run);
+            changed = true;
+        }
+    }
+    changed
+}
+
 fn live_tick(s: &mut State) -> Vec<Effect> {
     let now = s.now;
     let Some(f) = link_form(s) else { return vec![] };
