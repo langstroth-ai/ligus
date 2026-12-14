@@ -1343,6 +1343,19 @@ it. So the changes that decide who can do what in a workspace also need a
 - **Agents never count as you.** An agent's output can't vote, approve or
   administer, whatever it says.
 
+### Security off: one person, one computer {#security-off}
+
+Passkeys are optional while a workspace is yours alone on one computer.
+With security off (local only), each change that would ask for a passkey
+asks for a click in the app, or a typed code in your own terminal, instead.
+Agents can't give that confirmation: their own writes never count as
+yours, and a `ligus` an agent starts refuses to confirm. Inviting people,
+adding a computer, a phone or a box needs security on first, and turning
+it on is one way. The trade-off: anyone who can use your computer as you
+can confirm those changes, where a passkey would also need your
+fingerprint, face or security key. See
+[Using Ligus without a passkey](local-mode.md).
+
 ### The recovery key {#recovery-key}
 
 The **recovery key** is 24 words that stand in for a lost passkey: with it,

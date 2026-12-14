@@ -28,6 +28,7 @@ Documentation: https://docs.langstroth.ai/ — pages below are the canonical ref
 - [Vaults & knowledge sources](https://docs.langstroth.ai/ligus/concepts/vaults/): Attaching knowledge to a workspace.
 - [Identity & devices](https://docs.langstroth.ai/ligus/concepts/identity/): Account, device and workspace-member identity: keys, device certificates, one member across multiple devices.
 - [Security & trust](https://docs.langstroth.ai/ligus/concepts/security/): The E2EE model, what the relay can and cannot see.
+- [Using Ligus without a passkey](https://docs.langstroth.ai/ligus/concepts/local-mode/): Security off (local only) for one person on one computer: changes confirmed by a click or a typed code instead of a passkey, what needs security on first (invites, another computer, a phone, a box), the trade-off, and turning it on. Agents can't confirm; `ligus` exits 4.
 
 ## Using Ligus: Features
 

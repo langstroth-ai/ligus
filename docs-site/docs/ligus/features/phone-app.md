@@ -56,6 +56,11 @@ takes you back.
 (For a second computer, the same idea without a QR code: [Add a
 computer](linked-devices.md).)
 
+A phone needs security on: in a workspace with security off (local only),
+**Add a phone** first shows **Turn on security first**, and the box the
+phone talks to is admitted only once it's on (see
+[Using Ligus without a passkey](../concepts/local-mode.md)).
+
 Before the phone can pair with your box or sign anything, your desktop
 certifies the phone's own device key (a P-256 key in the Secure Enclave) as
 one of **your** devices. Since 0.1.1 the desktop shows a QR code and the

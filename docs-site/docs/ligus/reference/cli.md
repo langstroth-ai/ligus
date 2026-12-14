@@ -36,6 +36,7 @@ Topics:
 | `repos` | workspace repositories, this host's checkouts, code hosts |
 | `agents` | runtimes, agents, hosts and the access controls |
 | `security` | the data dir, the secret backends, `LIGUS_DATA_DIR`, `LIGUS_SECRET_BACKEND` |
+| `local-mode` (also `security-off`, `no-passkey`) | using Ligus on one computer without a passkey: typed-code confirmations, exit 4 without a terminal or in an agent's turn, what needs security on, turning it on ([Using Ligus without a passkey](../concepts/local-mode.md)) |
 | `env` | every `LIGUS_*` variable the CLI reads (a test checks it against the code) |
 | `troubleshooting` | the common errors and their fixes |
 | `exit-codes` | the exit codes every Ligus tool shares (0 to 7), and `--legacy-exit-codes` ([CLI conventions](../../operate/reference/cli-conventions.md#exit-codes)) |
@@ -411,6 +412,25 @@ workspace log. A relay without the approval mailbox can't carry it: the step
 then stops as before (exit 4: do it in the desktop app, or pass
 `--recovery-words-file PATH`). See
 [Passkey hand-off](../features/linked-devices.md#passkey-hand-off).
+
+**Security off (local only).** In a workspace with no passkey yet, used by
+you on this computer only, nothing is handed off: `ligus setup`, `ligus
+repos`, `ligus agents set` and the other commands that change what agents may
+do ask you to type a code at your terminal instead:
+
+```text
+Security is off in this workspace (local only).
+Confirm: Add repository "app"
+Type A1B2 to confirm, or press Enter to cancel:
+```
+
+With no terminal (a script, a pipe, CI) or inside an agent's turn
+(`LIGUS_AGENT_TURN` set), it exits 4 (`local_consent_required`, fix: run it
+in your own terminal, or confirm it in the Ligus app) and writes nothing.
+Inviting someone, adding a computer, a phone or a box exits 4
+(`security_off`) until security is on: `ligus recovery-key create --out PATH`,
+or **Settings → Passkeys & keys → Turn on** in the app. See
+[Using Ligus without a passkey](../concepts/local-mode.md).
 
 `ligus admit issue`, `ligus devices approve` and `ligus phones certify` do the
 same when you don't pass `--recovery-words-file`: each sends its one change to

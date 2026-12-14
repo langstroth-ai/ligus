@@ -24,7 +24,7 @@ history.
 | You         | Display name (prefilled from git) and an optional picture; your safety code is behind the **?** |
 | Agents      | The agents found here. **Add an agent** opens the **Add an agent** sheet in place. The **"Let agents edit files and run commands"** checkbox sets the permission mode |
 | Code folder | **Choose…** binds a folder to your first workspace, on this device only |
-| Security    | **Set up** makes a passkey, then your recovery key |
+| Security    | **Set up** makes a passkey, then your recovery key; **Skip — use Ligus locally without a passkey** leaves security off |
 | Phone       | **Set up after Start** finishes the first run and opens **Settings → Set up Ligus** |
 
 Only a name is needed. **Start** saves it and opens Ligus.
@@ -35,9 +35,14 @@ Security's **Set up**, or **Start**. No relay is asked for it. If the app
 quits before you finish, the next first run reuses the same workspace
 instead of making another (`"first_run_workspace"` in `settings.json`).
 
-**Security is optional, but never half-done.** Without it, inviting people
-and other changes that need your passkey stay locked; the row says so:
-"Needed before you invite people. Or later, in Settings → Passkeys & keys."
+**Security is optional, but never half-done.** **Skip — use Ligus locally
+without a passkey** leaves it off: the row then says **Off (local only)**,
+and under it "You can turn it on later in Settings. You'll need it before
+you invite people or add another computer, a phone or a box." While it's
+off, you use Ligus on this computer as usual, and a change a passkey would
+approve (adding an agent or a repository, say) asks for a click in a
+**Confirm** sheet instead. See
+[Using Ligus without a passkey](../concepts/local-mode.md).
 Once you choose **Set up**, the recovery key's 24 words are shown once, and
 **Start** stays off until you choose **I wrote them down**. If the passkey
 was made but the recovery key wasn't, the button says **Create a recovery

@@ -203,6 +203,7 @@ nav:
           - Vaults & knowledge sources: ligus/concepts/vaults.md
           - Identity & devices: ligus/concepts/identity.md
           - Security & trust: ligus/concepts/security.md
+          - Using Ligus without a passkey: ligus/concepts/local-mode.md
       - Features:
           - Settings: ligus/features/settings.md
           - Themes: ligus/features/themes.md

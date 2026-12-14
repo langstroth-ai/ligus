@@ -58,8 +58,13 @@ many agents are ready, from what Ligus found on this device.
   to your first workspace on this device only.
 - **Security**: **Set up** creates a passkey, then your recovery key (24
   words, shown once). The passkey confirms changes to who's in a workspace
-  and what agents may do. Security is optional here, but inviting people
-  needs it; you can do it later in **Settings → Passkeys & keys**. Once the
+  and what agents may do. Security is optional: **Skip — use Ligus locally
+  without a passkey** leaves it off, and the row says **Off (local only)**.
+  You use Ligus on this computer as usual, and changes a passkey would
+  approve ask for a click instead. Inviting people, adding another
+  computer, a phone or a box needs it on first; turn it on any time in
+  **Settings → Passkeys & keys** (see
+  [Using Ligus without a passkey](../concepts/local-mode.md)). Once the
   words are on screen, **Start** waits until you choose **I wrote them
   down**.
 - **Phone**: **Set up after Start** finishes the first run and opens
