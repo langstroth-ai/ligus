@@ -81,12 +81,26 @@ id = "anthropic-claude"
 name = "Anthropic Claude"
 provider = "anthropic"
 kind = "remote"
-endpoint = "https://api.anthropic.com"
+endpoint = ""                     # Anthropic's own; or the full Messages URL of a proxy
 preferred_model = "claude-sonnet-4-5"
 supports_tools = true
 performance_score = 9.5
 cost_per_1m_input_tokens_usd = 3.0
 ```
+
+**An `anthropic` runtime's `endpoint`** is the full Messages URL
+(`https://proxy.example.com/v1/messages`), the way an OpenAI-wire endpoint
+is the full chat-completions URL; empty means Anthropic's own
+(`https://api.anthropic.com/v1/messages`). From 0.10 every Anthropic turn
+uses it, with tools or without, on the desktop, `ligus serve` and workers,
+and it must be `https://` (or `http://` to this machine) with no user name
+or password in it: any other is refused before this device's API key is
+sent. A bare origin such as `https://api.anthropic.com` is sent as it is
+and fails, so give the whole path or leave it empty. A runtime that a
+[model gateway](../../operate/deploy/model-gateways.md) routes needs no key
+and gets Ligus's MCP tool loop too. An Anthropic reply may run to 8192
+output tokens (the Claude 3.0 models, `claude-3-opus`, `-sonnet` and
+`-haiku`, to 4096).
 
 For subprocess agents (aider, pi), `endpoint` is the binary path:
 

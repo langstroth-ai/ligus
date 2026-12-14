@@ -2,7 +2,7 @@
 
 You are one person in a workspace, on every computer you use. If you already
 use Ligus on your desktop and want a second computer (another desktop app,
-the `lt` terminal app, or the `ligus` command line), **link it as one of your
+the [`lt` terminal app](../reference/lt.md), or the `ligus` command line), **link it as one of your
 devices**. Don't invite
 yourself: an invite always makes a **new member**, and you'd show up as two
 people with the same name.

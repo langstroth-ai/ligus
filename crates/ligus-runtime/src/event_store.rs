@@ -95,6 +95,8 @@ mod log_hygiene;
 mod log_hygiene_tests;
 #[cfg(test)]
 mod order_lint;
+#[cfg(test)]
+mod page_and_roster_tests;
 mod repo_tables;
 mod storage_v2;
 pub use held::{claimed_account, HeldEvent, HeldStats, HoldItem, RefetchRow, HELD_PER_SIGNER, HELD_PER_WORKSPACE, HELD_REFETCH_PER_WORKSPACE, HELD_REFETCH_TRIES, HELD_RETRY_EVERY, HELD_TOTAL, HELD_TTL_MS};
@@ -134,6 +136,11 @@ pub struct EventStore {
     /// Each log's lamport head ([`EventStore::lamport_head`]), by
     /// (workspace, session), with the rows it was computed over.
     heads: Mutex<HashMap<(Uuid, Uuid), (RowsSig, Option<ligus_core::CfgFrontier>)>>,
+    /// Each workspace's trust roster built from its stored trust rows alone
+    /// ([`EventStore::trust_roster`]), with the rows and founder pin it was
+    /// built from. A busy config log runs to tens of thousands of events, and
+    /// every fetched page judges against this roster.
+    rosters: Mutex<HashMap<Uuid, RosterEntry>>,
     /// The secret store this device's redeem key seeds move to (identity
     /// model v2, 10.3): the one the host chose for the data dir; none in
     /// memory or when the host chose none (the seeds stay in their tables).
@@ -163,6 +170,14 @@ type ProjectionKey = (Uuid, Uuid, Option<String>, Option<Uuid>, u64);
 /// any delete lowers the count, so an equal signature means the same rows
 /// (envelope rows are never updated in place).
 type RowsSig = (i64, i64);
+
+/// What a workspace's trust roster is folded from, row for row: (row count,
+/// max row id) of its trust rows in `events`, of its `equivocations`, and of
+/// its config log's lamport witnesses. Each table only appends under fresh
+/// row ids (AUTOINCREMENT) and never updates a row in place, so an equal
+/// signature means the same rows.
+type TrustSig = [i64; 6];
+type RosterEntry = (TrustSig, Option<crate::envelope_verifier::FounderPin>, crate::envelope_verifier::WorkspaceRoster);
 
 /// Guard signals kept per device (all workspaces); older rows are pruned.
 pub const GUARD_SIGNALS_KEEP: i64 = 20_000;
@@ -479,6 +494,24 @@ pub(crate) fn write_tx(conn: &Connection) -> rusqlite::Result<WriteTx<'_>> {
     Ok(WriteTx { conn, nested, done: false })
 }
 
+/// The rows of a workspace's trust roster (bind `?2` to its config log's
+/// session id): that log whole, and every event of a
+/// [`crate::envelope_verifier::TRUST_KINDS`] kind. Both trust queries read
+/// it, so the roster cache's signature covers exactly what the roster folds.
+fn trust_rows_where() -> &'static str {
+    static WHERE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WHERE.get_or_init(|| {
+        let kinds: Vec<String> = crate::envelope_verifier::TRUST_KINDS.iter().map(|k| format!("'{k}'")).collect();
+        format!("(session_id = ?2 OR kind IN ({}))", kinds.join(","))
+    })
+}
+
+/// A page of ingests in one transaction ([`EventStore::begin_page`]).
+#[must_use = "end it with EventStore::end_page"]
+pub(crate) struct PageTx {
+    nested: bool,
+}
+
 pub(crate) struct WriteTx<'a> {
     conn: &'a Connection,
     nested: bool,
@@ -543,6 +576,7 @@ impl EventStore {
             projections: Mutex::new(HashMap::new()),
             configs: Mutex::new(HashMap::new()),
             heads: Mutex::new(HashMap::new()),
+            rosters: Mutex::new(HashMap::new()),
             secrets: None,
             lock: None,
             newer: Some(version),
@@ -646,6 +680,7 @@ impl EventStore {
             projections: Mutex::new(HashMap::new()),
             configs: Mutex::new(HashMap::new()),
             heads: Mutex::new(HashMap::new()),
+            rosters: Mutex::new(HashMap::new()),
             secrets,
             lock: None,
             newer: None,
@@ -1129,6 +1164,72 @@ impl EventStore {
         self.projections.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.configs.lock().unwrap_or_else(|p| p.into_inner()).clear();
         self.heads.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.rosters.lock().unwrap_or_else(|p| p.into_inner()).clear();
+    }
+
+    /// Open one write transaction for a page of ingests ([`EventStore::ingest_sealed`]
+    /// and the rest of a sync judge's writes): each ingest inside it is its
+    /// own savepoint, as before, and the page commits once instead of once
+    /// per event. Inside a write this connection already holds it is a
+    /// savepoint. End it with [`EventStore::end_page`] whatever happened in
+    /// between: what was written commits, so an event that failed part way
+    /// leaves the ones before it stored, as separate transactions did.
+    pub(crate) fn begin_page(&self) -> Result<PageTx> {
+        if self.conn.is_autocommit() {
+            self.conn.execute_batch("BEGIN IMMEDIATE")?;
+            Ok(PageTx { nested: false })
+        } else {
+            self.conn.execute_batch("SAVEPOINT ligus_page")?;
+            Ok(PageTx { nested: true })
+        }
+    }
+
+    /// Run `f` inside a page ([`EventStore::begin_page`]) and end it
+    /// ([`EventStore::end_page`]) whatever `f` returns: `f`'s result and the
+    /// page's. A panic in `f` rolls the page back before it unwinds on, so
+    /// the connection never stays inside the page holding the file's write
+    /// lock (the store may outlive the panic, behind a recovered lock).
+    pub(crate) fn with_page<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Result<(R, Result<()>)> {
+        let page = self.begin_page()?;
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(&mut *self))) {
+            Ok(out) => {
+                let ended = self.end_page(page);
+                Ok((out, ended))
+            }
+            Err(panic) => {
+                self.abandon_page(page.nested);
+                std::panic::resume_unwind(panic)
+            }
+        }
+    }
+
+    /// Commit a [`EventStore::begin_page`] (release, nested). One that fails
+    /// is rolled back, and the caches forget what it wrote.
+    pub(crate) fn end_page(&self, page: PageTx) -> Result<()> {
+        let commit = if page.nested { "RELEASE ligus_page" } else { "COMMIT" };
+        if let Err(e) = self.conn.execute_batch(commit) {
+            self.abandon_page(page.nested);
+            return Err(e.into());
+        }
+        Ok(())
+    }
+
+    /// Roll back a page that did not commit: its savepoint (nested), or the
+    /// whole transaction. The caches forget what it wrote either way.
+    fn abandon_page(&self, nested: bool) {
+        if !nested {
+            self.abandon_write();
+            return;
+        }
+        if !self.conn.is_autocommit() {
+            if let Err(undo) = self.conn.execute_batch("ROLLBACK TO ligus_page; RELEASE ligus_page") {
+                tracing::warn!(target: "event_store", error = %undo, "could not roll back a page of ingests");
+            }
+        }
+        self.projections.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.configs.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.heads.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.rosters.lock().unwrap_or_else(|p| p.into_inner()).clear();
     }
 
     /// Whether this connection is outside any transaction (tests).
@@ -1350,18 +1451,69 @@ impl EventStore {
     /// it would hold the trust events that count from the rest.
     pub fn trust_envelopes(&self, workspace_id: Uuid) -> Result<Vec<SessionEventEnvelope>> {
         let mut out = self.query_envelopes(
-            "SELECT envelope_json FROM (SELECT row_id, workspace_id, session_id, kind, envelope_json FROM events \
-             UNION ALL SELECT row_id + 9000000000000, workspace_id, session_id, kind, envelope_json FROM equivocations) \
-             WHERE workspace_id = ?1 \
-             AND (session_id = ?2 OR kind IN ('accountKeyRegistered','accountKeyRotated','deviceCertificateAdded','deviceRevoked',\
-             'memberAdded','memberRemoved','sessionSnapshot','memberRoleChanged','dearthModeChanged','joinApproved',\
-             'agentKeyCertified','agentUpserted','agentRosterUpdated','agentRemoved',\
-             'workspaceRulesSet','passkeyRegistered','passkeyRemoved')) \
-             ORDER BY row_id ASC",
+            &format!(
+                "SELECT envelope_json FROM (SELECT row_id, workspace_id, session_id, kind, envelope_json FROM events \
+                 UNION ALL SELECT row_id + 9000000000000, workspace_id, session_id, kind, envelope_json FROM equivocations) \
+                 WHERE workspace_id = ?1 AND {} ORDER BY row_id ASC",
+                trust_rows_where()
+            ),
             [workspace_id.to_string(), ligus_core::workspace_config_session_id(workspace_id).to_string()],
         )?;
         out.extend(self.witnesses_of(workspace_id, ligus_core::workspace_config_session_id(workspace_id))?);
         Ok(out)
+    }
+
+    /// [`TrustSig`] of `workspace`: the rows [`EventStore::trust_envelopes`]
+    /// returns (and every equivocating copy in the workspace, a superset).
+    fn trust_sig(&self, workspace: Uuid) -> Result<TrustSig> {
+        let ws = workspace.to_string();
+        let cfg = ligus_core::workspace_config_session_id(workspace).to_string();
+        let (n, max): (i64, i64) = self.conn.query_row(
+            &format!("SELECT COUNT(*), COALESCE(MAX(row_id), 0) FROM events WHERE workspace_id = ?1 AND {}", trust_rows_where()),
+            rusqlite::params![ws, cfg],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (eq_n, eq_max): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(row_id), 0) FROM equivocations WHERE workspace_id = ?1",
+            [&ws],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (w_n, w_max): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(row_id), 0) FROM lamport_witnesses WHERE session_id = ?1 AND workspace_id = ?2",
+            rusqlite::params![cfg, ws],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok([n, max, eq_n, eq_max, w_n, w_max])
+    }
+
+    /// `workspace`'s trust roster from its stored trust rows alone under
+    /// `pin`: `envelope_verifier::roster_with_batch` of
+    /// [`EventStore::trust_envelopes`] and an empty batch, reused while
+    /// those rows and the pin are unchanged (any trust or config-log row
+    /// stored, removed or witnessed since folds it again).
+    pub fn trust_roster(
+        &self,
+        workspace: Uuid,
+        pin: Option<&crate::envelope_verifier::FounderPin>,
+    ) -> Result<crate::envelope_verifier::WorkspaceRoster> {
+        let sig = self.trust_sig(workspace)?;
+        if let Some((s, p, roster)) = self.rosters.lock().unwrap_or_else(|e| e.into_inner()).get(&workspace) {
+            if *s == sig && p.as_ref() == pin {
+                return Ok(roster.clone());
+            }
+        }
+        let roster = crate::envelope_verifier::roster_with_batch(self.trust_envelopes(workspace)?, &[], pin);
+        // Kept only when built from committed rows that didn't change while
+        // it was read: rows written inside a transaction can roll back and
+        // their row ids be taken again by other rows, and another
+        // connection can commit between the reads above.
+        if self.conn.is_autocommit() && self.trust_sig(workspace)? == sig {
+            self.rosters
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(workspace, (sig, pin.cloned(), roster.clone()));
+        }
+        Ok(roster)
     }
 
     /// A workspace's account keys and device certificates (registrations,

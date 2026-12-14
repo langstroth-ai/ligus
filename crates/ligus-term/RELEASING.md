@@ -8,8 +8,9 @@ Windows).
 
 The ligus release pipeline doesn't build or publish `lt` yet. Until it
 does, the last published `lt` binaries and `Formula/lt.rb` are the ones
-from the `langstroth-ai/ligus-term` repository, and the README's download
-and `cargo install --git` instructions still point there.
+from the `langstroth-ai/ligus-term` repository, and the download
+instructions (the README's Install and the docs site's
+`docs-site/docs/ligus/reference/lt.md`) still point there.
 
 The standalone repository's release workflows and scripts were not carried
 over as live files. They are in this crate's history: the subtree merge of
@@ -56,7 +57,8 @@ tap-push.sh, test-release-workflow.rb, test-tap-push.sh}`
 7. **Promotion.** `promote-release.yml` should check `Formula/lt.rb` on the
    tap is at the release's version, as it does for the CLI formula and the
    cask.
-8. **After the first release from here:** update the README's
-   "Direct download" and "From source" sections and the CHANGELOG link to
+8. **After the first release from here:** update the "Direct download"
+   sections of the README and of `docs-site/docs/ligus/reference/lt.md`
+   and the CHANGELOG link to
    `langstroth-ai/ligus` releases, then archive `langstroth-ai/ligus-term`
    with a pointer to `crates/ligus-term`.

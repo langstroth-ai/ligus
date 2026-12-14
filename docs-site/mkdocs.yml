@@ -253,6 +253,7 @@ nav:
       - Reference:
           - What's new: ligus/reference/whats-new.md
           - CLI: ligus/reference/cli.md
+          - lt (terminal app): ligus/reference/lt.md
           - Settings: ligus/reference/settings.md
           - Runtime matrix: ligus/reference/runtime-matrix.md
   - Operating Langstroth:

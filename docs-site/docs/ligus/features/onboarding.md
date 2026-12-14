@@ -154,7 +154,7 @@ id = "anthropic"
 name = "Anthropic"
 provider = "anthropic"
 kind = "remote"
-endpoint = "https://api.anthropic.com"
+endpoint = ""      # Anthropic's own; a proxy takes its full Messages URL
 preferred_model = "claude-sonnet-4-5"
 supports_tools = true
 

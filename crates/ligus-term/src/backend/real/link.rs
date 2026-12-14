@@ -312,8 +312,7 @@ impl Inner {
     /// Replace the open services with ones for `stored` (a switched device
     /// key, or a link just recorded).
     fn reopen_core(self: &Arc<Self>, stored: StoredIdentity) -> Result<()> {
-        *self.core.write().unwrap_or_else(|e| e.into_inner()) = None;
-        self.open_core(stored).map(|_| ())
+        self.swap_core(stored).map(|_| ())
     }
 
     /// Push what this device holds for `w` and the relay hasn't got.

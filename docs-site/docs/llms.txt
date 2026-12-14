@@ -84,6 +84,7 @@ Documentation: https://docs.langstroth.ai/ — pages below are the canonical ref
 
 - [What's new](https://docs.langstroth.ai/ligus/reference/whats-new/): Changes in each release, with links.
 - [CLI](https://docs.langstroth.ai/ligus/reference/cli/): Every `ligus` command and flag.
+- [lt: Ligus in the terminal](https://docs.langstroth.ai/ligus/reference/lt/): The terminal app: install, linking it as one of your devices, connecting to a deployment, workflows and proposals, guided setup, plain mode for scripts, keys, passkeys and themes.
 - [Settings](https://docs.langstroth.ai/ligus/reference/settings/): `settings.json` keys, the CLI's `workspaces.json`, and what the workspace config log carries.
 - [Runtime matrix](https://docs.langstroth.ai/ligus/reference/runtime-matrix/): The first-class runtimes and how each is tested before a release.
 

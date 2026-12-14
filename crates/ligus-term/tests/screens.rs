@@ -1462,6 +1462,7 @@ async fn local_confirm_sheet_shows_the_code() {
 async fn setup_list_offers_a_handoff_left_waiting() {
     let mut h = demo().await;
     h.key(KeyCode::Char('u')).await;
+    h.setup_loaded().await;
     h.state.pending_presence = vec![PendingPresence {
         rid: "00ff".into(),
         workspace: WorkspaceId::new("w"),

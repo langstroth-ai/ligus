@@ -454,6 +454,26 @@ impl Inner {
         if let Ok(c) = self.core() {
             return Ok(c);
         }
+        self.swap_core(stored)
+    }
+
+    /// Open the services for `stored` and put them in place of whatever is
+    /// open, in one step: a reader never finds no core in between (it reads
+    /// the old one until the new one is ready), and nothing in between can
+    /// take the gap for a first start. The old one signs nothing from here
+    /// on ([`Inner::may_sign`]); on an error nothing is open.
+    pub(crate) fn swap_core(self: &Arc<Self>, stored: StoredIdentity) -> Result<Arc<Core>> {
+        if let Some(old) = self.core.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            old.retired.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        let opened = self.build_core(stored);
+        if opened.is_err() {
+            *self.core.write().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        opened
+    }
+
+    fn build_core(self: &Arc<Self>, stored: StoredIdentity) -> Result<Arc<Core>> {
         let mut svc = self.service_for(&stored)?;
         svc.set_agent_vault(Box::new(StoreKeyVault::for_data_dir(&self.cfg.data_dir)));
         svc.set_presence_provider(Some(Arc::new(Provider(self.presence.clone()))));
@@ -650,8 +670,7 @@ impl Inner {
         }
         // The list first: the new core reads its founders and rosters.
         *lock(&self.list) = WorkspaceList::load(&self.cfg.data_dir, self.secrets.as_ref(), SECRET_SCOPE);
-        *self.core.write().unwrap_or_else(|e| e.into_inner()) = None;
-        if let Err(e) = self.open_core(stored) {
+        if let Err(e) = self.swap_core(stored) {
             for w in lock(&self.list).workspaces.iter() {
                 self.emit(Event::Sync { workspace: WorkspaceId::new(w.id().to_string()), status: format!("{}: {}", link::STALE, e.0) });
             }
