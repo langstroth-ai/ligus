@@ -214,6 +214,7 @@ impl TermPresence {
     }
 
     /// Tests: whether a person can confirm a local-mode change here.
+    #[cfg(test)]
     pub fn local_check(mut self, check: impl Fn() -> Result<(), String> + Send + Sync + 'static) -> Self {
         self.local_check = Arc::new(check);
         self
