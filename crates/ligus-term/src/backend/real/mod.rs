@@ -941,6 +941,7 @@ impl Inner {
             digest_short: ligus_core::keys::hex(&challenge[..8]),
             summary: format!("Create a Ligus passkey for “{ws_name}”"),
             policy: policy.clone(),
+            security_off: false,
         };
         let att = self.presence.create(&req, your_name).map_err(one_line)?;
         let (id, alg, pk) = policy.with(|p| ligus_core::presence::verify_create(&att, &challenge, p)).map_err(|e| BackendError(e.0))?;

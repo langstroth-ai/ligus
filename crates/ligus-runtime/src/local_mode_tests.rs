@@ -300,3 +300,82 @@ fn a_turn_judges_whether_a_click_still_confirms_the_sandbox_switch() {
     svc.register_passkey(wid, key.credential(account, "k"), &|req| Ok(key.get(&req.challenge))).unwrap();
     assert!(!svc.unsandboxed_turn_facts(wid, chat.id, trigger, None).unwrap().by_hand);
 }
+
+/// Records every passkey request, and refuses it (the person cancelled).
+struct Asked(Mutex<Vec<crate::chat_service::PresenceRequest>>);
+impl crate::chat_service::PresenceProvider for Asked {
+    fn assert(&self, req: &crate::chat_service::PresenceRequest) -> Result<ligus_core::presence::PresenceAssertion, String> {
+        self.0.lock().unwrap().push(req.clone());
+        Err("cancelled".into())
+    }
+}
+
+/// The steps local mode doesn't stand in for, and that aren't refused up
+/// front as letting someone else in, still ask for a passkey there. No
+/// credential exists, so the request says security is off: the desktop
+/// shows Turn on security instead of a passkey prompt that can't succeed,
+/// and a terminal (or a service with no one to ask) is refused with the
+/// security-off sentence. Nothing is written either way. A step local mode
+/// stands in for never gets this far.
+#[test]
+fn a_step_local_mode_cannot_confirm_says_security_is_off() {
+    type Step = fn(&mut ChatService, Uuid) -> crate::chat_service::Result<()>;
+    let steps: [(&str, Step); 4] = [
+        ("memberRemoved", |s, w| s.remove_member(Uuid::nil(), w, "someone")),
+        ("deviceRevoked", |s, w| s.revoke_device(Uuid::nil(), w, Uuid::new_v4())),
+        ("accountKeyRotated", |s, w| s.rotate_account_key(SigningKeypair::generate().unwrap(), workspace_config_session_id(w), w).map(|_| ())),
+        ("postQuantumSealsRequired", |s, w| s.set_pq_required(w, false).1),
+    ];
+    for (kind, step) in steps {
+        let (mut svc, wid) = founder();
+        let hand = Hand::new(true);
+        let asked = Arc::new(Asked(Mutex::new(Vec::new())));
+        svc.set_local_consent_provider(Some(hand.clone()));
+        svc.set_presence_provider(Some(asked.clone()));
+        let before = config_log(&svc, wid).len();
+        assert!(step(&mut svc, wid).is_err(), "{kind}");
+        let reqs = asked.0.lock().unwrap().clone();
+        assert_eq!(reqs.len(), 1, "{kind}");
+        assert_eq!(reqs[0].kind, kind);
+        assert!(reqs[0].security_off && reqs[0].credential_ids.is_empty(), "{kind}");
+        assert_eq!(hand.count(), 0, "{kind}: a click never stands in for it");
+        assert_eq!(config_log(&svc, wid).len(), before, "{kind}");
+        assert!(svc.local_mode(wid).unwrap());
+
+        // With no one to ask: the security-off sentence, not "needs a passkey".
+        let (mut svc, wid) = founder();
+        svc.set_local_consent_provider(Some(Hand::new(true)));
+        let err = step(&mut svc, wid).unwrap_err().to_string();
+        assert!(err.contains(SECURITY_OFF), "{kind}: {err}");
+    }
+
+    // What local mode stands in for asks for a click, never a passkey.
+    let (mut svc, wid) = founder();
+    let hand = Hand::new(true);
+    let asked = Arc::new(Asked(Mutex::new(Vec::new())));
+    svc.set_local_consent_provider(Some(hand.clone()));
+    svc.set_presence_provider(Some(asked.clone()));
+    remove_agent(&mut svc, wid).unwrap();
+    assert_eq!((hand.count(), asked.0.lock().unwrap().len()), (1, 0));
+    // And a gated step is refused before any request.
+    let d = svc.device_id();
+    let err = svc.revoke_device(Uuid::nil(), wid, d).unwrap_err().to_string();
+    assert!(err.contains(SECURITY_OFF), "{err}");
+    assert_eq!(asked.0.lock().unwrap().len(), 0);
+}
+
+/// Once security is on, the same step is an ordinary passkey request.
+#[test]
+fn with_security_on_the_request_is_an_ordinary_passkey_request() {
+    let (mut svc, wid) = founder();
+    let key = SoftAuthenticator::es256();
+    let account = svc.author().account_id.unwrap();
+    svc.register_passkey(wid, key.credential(account, "k"), &|req| Ok(key.get(&req.challenge))).unwrap();
+    let asked = Arc::new(Asked(Mutex::new(Vec::new())));
+    svc.set_presence_provider(Some(asked.clone()));
+    assert!(svc.remove_member(Uuid::nil(), wid, "someone").is_err());
+    let reqs = asked.0.lock().unwrap().clone();
+    assert_eq!(reqs.len(), 1);
+    assert!(!reqs[0].security_off);
+    assert_eq!(reqs[0].credential_ids.len(), 1);
+}

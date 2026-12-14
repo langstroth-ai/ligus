@@ -124,6 +124,11 @@ impl PresenceProvider for HandoffPresence {
     }
 
     fn assert_draft(&self, req: &PresenceRequest, draft: &SessionEventEnvelope) -> std::result::Result<PresenceAssertion, String> {
+        if req.security_off {
+            // Security is off and local mode doesn't stand in for this step:
+            // nobody could confirm it on a desktop or phone, so don't wait for one.
+            return Err(ligus_runtime::chat_service::SECURITY_OFF.into());
+        }
         if req.credential_ids.is_empty() {
             // The desktop or phone will ask for a passkey this account doesn't have yet.
             eprintln!("This needs a passkey, and your account has none yet: set one up in the desktop app (Settings > Passkeys & keys), then confirm there.");

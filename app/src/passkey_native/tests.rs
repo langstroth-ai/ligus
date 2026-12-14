@@ -144,6 +144,7 @@ fn request(cred_ids: Vec<String>) -> PresenceRequest {
         digest_short: ligus_core::keys::hex(&challenge[..8]),
         summary: "Remove Bea".into(),
         policy: PresencePolicy::ligus(),
+        security_off: false,
     }
 }
 
@@ -418,6 +419,7 @@ fn native_ceremonies_pass_the_fold() {
         digest_short: String::new(),
         summary: String::new(),
         policy: policy.clone(),
+        security_off: false,
     };
     let att = run_create(as_native(&m), &create_req, create_req.account_id.as_bytes(), "Ana", &Signals::new(), WAIT, &Log::default(), || panic!("no browser")).unwrap();
     let (id, alg, public_key) = policy.with(|p| presence::verify_create(&att, &[5u8; 32], p)).unwrap();

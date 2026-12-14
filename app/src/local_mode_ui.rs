@@ -13,6 +13,12 @@
 //!   call ([`require_security_on`]). The web matches that sentence to open
 //!   its "Turn on security first" sheet, so the commands pass it through
 //!   unchanged ([`keep_security_off`]).
+//! * **No dead end.** A step local mode doesn't stand in for, and that
+//!   isn't one of those gated steps (removing a member, revoking a device,
+//!   rotating an account key, a key-delivery setting), still asks for a
+//!   passkey that can't exist yet. The sheet says it needs security on and
+//!   offers Turn on security instead of a passkey prompt
+//!   ([`run_security_off`]); the step itself is refused, never confirmed.
 
 use std::time::{Duration, Instant};
 
@@ -62,6 +68,24 @@ pub fn run_confirm(sig: &Signals, req: &LocalConsentRequest, wait: Duration, eve
     };
     events.done(out.is_ok());
     out
+}
+
+/// A passkey request made while security is off (local mode), for a step
+/// local mode doesn't stand in for: no credential exists, so nothing can
+/// confirm it. Show the sheet that says so (it offers Turn on security) and
+/// wait only for it to close (Cancel, or Turn on security, which cancels
+/// first) or the timeout. Always refused, with [`SECURITY_OFF`]: the person
+/// turns security on and then does the step again.
+pub fn run_security_off(sig: &Signals, wait: Duration, events: &dyn ConfirmEvents) -> String {
+    let _turn = sig.turn();
+    sig.reset();
+    events.requested();
+    let deadline = Instant::now() + wait;
+    while !sig.cancelled() && Instant::now() < deadline {
+        std::thread::sleep(POLL.min(wait));
+    }
+    events.done(false);
+    SECURITY_OFF.to_string()
 }
 
 /// Whether `err` is the runtime's "security is off" refusal, however a
@@ -190,6 +214,28 @@ mod tests {
         let sheet = Arc::new(Sheet::default());
         let out = run_confirm(&sig, &req("0123456789abcdef"), Duration::from_millis(150), &sheet);
         assert!(out.is_err(), "{out:?}");
+    }
+
+    /// A step local mode doesn't stand in for: the sheet shows, nothing it
+    /// does confirms it (not even a click meant for a local confirmation),
+    /// and closing it refuses with the security-off sentence.
+    #[test]
+    fn a_step_that_needs_security_on_is_refused_whatever_the_sheet_does() {
+        let sig: &'static Signals = Box::leak(Box::new(Signals::new()));
+        let sheet = Arc::new(Sheet::default());
+        let s2 = sheet.clone();
+        let t = std::thread::spawn(move || run_security_off(sig, Duration::from_secs(5), &s2));
+        while sheet.shown.load(Ordering::SeqCst) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sig.confirm_local("0123456789abcdef");
+        sig.cancel();
+        assert_eq!(t.join().unwrap(), SECURITY_OFF);
+        assert_eq!((sheet.done_ok.load(Ordering::SeqCst), sheet.done_err.load(Ordering::SeqCst)), (0, 1));
+        // Left open, it times out the same way.
+        let sheet = Arc::new(Sheet::default());
+        assert_eq!(run_security_off(&Signals::new(), Duration::from_millis(100), &sheet), SECURITY_OFF);
+        assert_eq!(sheet.done_err.load(Ordering::SeqCst), 1);
     }
 
     #[test]

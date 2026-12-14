@@ -96,7 +96,7 @@ const invoke = vi.fn(async (cmd: string) => {
 vi.mock("@tauri-apps/api/core", () => ({ invoke: (...a: unknown[]) => invoke(...(a as [string])) }));
 
 import { implementProposal, sendMessage } from "@/lib/ipc";
-import { PresenceSheet } from "./PresenceSheet";
+import { NEEDS_SECURITY_ON, PresenceSheet } from "./PresenceSheet";
 import { PasskeyNeeded, PasskeySetupSheet } from "./PasskeySetupSheet";
 import { PASSKEY_NEEDED, closePasskeySetup, isNoPasskeyError, passkeySetupState, whoElseCan } from "@/lib/passkeySetup";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -269,14 +269,60 @@ describe("a passkey asked for when the account has none", () => {
       screen.getByText("Cancel").click();
       await new Promise((r) => setTimeout(r, 5));
     });
-    // Even a passkey request there doesn't offer the setup or the explanation.
+    // Even a passkey request there doesn't offer the passkey setup or its
+    // explanation: it says the step needs security on.
     await ask(false);
     expect(screen.queryByTestId("presence-no-passkey")).toBeNull();
     expect(screen.queryByText(PASSKEY_NEEDED)).toBeNull();
     expect(screen.queryByRole("button", { name: "Set up passkey" })).toBeNull();
+    expect(screen.getByTestId("presence-security-off")).toHaveTextContent(NEEDS_SECURITY_ON);
     await act(async () => {
       screen.getByText("Cancel").click();
+      await new Promise((r) => setTimeout(r, 5));
     });
+  });
+
+  it("a step that needs security on offers Turn on security, then asks for the step again", async () => {
+    sheets();
+    const action = implementProposal("s1", "p1").catch((e) => `failed: ${e}`);
+    await act(async () => {
+      emit("presence://requested", { kind: "memberRemoved", summary: "Remove Bea", digestShort: "1a2b", op: "get", via: "securityOff", hasPasskey: false, securityOff: true });
+    });
+    const sheet = screen.getByTestId("presence-security-off");
+    expect(sheet).toHaveTextContent(NEEDS_SECURITY_ON);
+    // No passkey prompt, digest, recovery key or passkey setup: nothing here can confirm it.
+    expect(screen.queryByTestId("presence-digest")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use recovery key" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Set up passkey" })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Turn on security" }));
+    expect(invoke).toHaveBeenCalledWith("presence_cancel");
+    await expect(action).resolves.toBe("failed: unauthorized: passkey confirmation: cancelled");
+    // The usual turn-on sheet: a passkey, then the recovery key.
+    await userEvent.click(await screen.findByRole("button", { name: "Create a passkey" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Create the recovery key" }));
+    expect(await screen.findByTestId("turn-on-recovery-words")).toHaveTextContent("orbit maple harbor velvet");
+    await userEvent.click(screen.getByRole("button", { name: "I wrote them down" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
+    // Never run again for the person: they're asked to.
+    expect(screen.getByTestId("presence-security-on-again")).toHaveTextContent("do what you were doing again: Remove Bea");
+    expect(backend.attempts).toBe(1);
+    await userEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(screen.queryByTestId("presence-security-on-again")).toBeNull();
+    expect(screen.queryByTestId("turn-on-security")).toBeNull();
+    expect(backend.attempts).toBe(1);
+  });
+
+  it("Cancel on the security-off sheet refuses the step and opens nothing", async () => {
+    sheets();
+    const action = implementProposal("s1", "p1").catch((e) => `failed: ${e}`);
+    await act(async () => {
+      emit("presence://requested", { kind: "memberRemoved", summary: "Remove Bea", digestShort: "1a2b", op: "get", via: "securityOff", hasPasskey: false, securityOff: true });
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await expect(action).resolves.toMatch(/^failed:/);
+    expect(screen.queryByTestId("turn-on-security")).toBeNull();
+    expect(invoke).not.toHaveBeenCalledWith("passkey_register", expect.anything());
   });
 
   it("recognises the refusals that mean no passkey yet", () => {

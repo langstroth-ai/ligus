@@ -87,6 +87,13 @@ turns it on and then carries on with what you were doing. The CLI stops
 with exit code 4 and says *security is off in this workspace (local only):
 turn it on first (a passkey and a recovery key)*.
 
+A few other changes can only be confirmed with a passkey, even with
+security off: removing a member, revoking a device, rotating your account
+key, and the quantum-safe key delivery setting. With security off the app
+says **This step needs security on** and offers **Turn on security**;
+nothing is changed, and once security is on you do the step again. The
+CLI stops with exit code 4 and the same *turn it on first* sentence.
+
 Phones and boxes always need security on. A box (`ligus serve`, `ligus
 worker`) never confirms anything by itself, and joins only a workspace
 whose security is on.
