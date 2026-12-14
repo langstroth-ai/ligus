@@ -47,7 +47,7 @@ vi.mock("@/lib/ipc", async (orig) => ({
   onSetupConfirming: vi.fn(async () => () => {}),
 }));
 
-import { ToolsPane } from "./RightRail";
+import { ToolsPane } from "./inspector/ToolsPane";
 
 function renderPane() {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });

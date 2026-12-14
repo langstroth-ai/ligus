@@ -71,14 +71,23 @@ impl Group<'_> {
         self.workers.len() >= self.expected && self.workers.iter().all(|w| w.reply.is_some())
     }
 
-    /// The last worker reply, by transcript position (where it finished,
-    /// not where its placeholder went): its index in `transcript`.
-    fn last_reply(&self, transcript: &[&ChatMessage]) -> Option<(usize, Uuid)> {
-        self.workers
-            .iter()
-            .filter_map(|w| w.reply)
-            .filter_map(|r| transcript.iter().position(|m| m.id == r.id).map(|i| (i, r.id)))
-            .max_by_key(|(i, _)| *i)
+    /// The last worker reply in the fold's append order (where its
+    /// placeholder went): the gathering turn's trigger and claim key. Every
+    /// host's fold has the same order, and it is what hosts up to 0.8.2
+    /// pick, so a mixed pool claims the join under one key and runs it once.
+    /// (Picking by where each reply finished would key it differently on a
+    /// host that picks by append order: both would run it.)
+    fn last_reply(&self, session: &ChatSession) -> Option<Uuid> {
+        self.workers.iter().filter_map(|w| w.reply).filter_map(|r| session.message_index(r.id).map(|i| (i, r.id))).max_by_key(|(i, _)| *i).map(|(_, id)| id)
+    }
+
+    /// Whether `m` answers this fan-out's join: the coordinator's reply to
+    /// one of its workers' replies (any host's pick of the trigger) or to
+    /// its anchor. Its reply to anything else doesn't gather the results.
+    fn answers_join(&self, coordinator: Uuid, m: &ChatMessage) -> bool {
+        is_reply(m)
+            && m.responder_id == Some(coordinator)
+            && m.reply_to_message_id.is_some_and(|to| to == self.anchor || self.workers.iter().any(|w| w.reply.is_some_and(|r| r.id == to)))
     }
 }
 
@@ -154,23 +163,24 @@ pub struct Join {
     pub group: Uuid,
     pub coordinator: Uuid,
     pub coordinator_name: String,
-    /// The last worker reply: the turn answers it.
+    /// The last worker reply in append order: the turn answers it and is
+    /// claimed under it, the same on every host and version.
     pub trigger: Uuid,
 }
 
-/// The joins waiting: every finished fan-out whose roster coordinator hasn't
-/// replied since its last worker did. (A fan-out `@ligus` coordinated is
-/// gathered by the device that runs it.)
+/// The joins waiting: every finished fan-out whose roster coordinator
+/// hasn't answered the join (replied to one of its workers' replies, or to
+/// its anchor). (A fan-out `@ligus` coordinated is gathered by the device
+/// that runs it.)
 pub fn pending_joins(session: &ChatSession) -> Vec<Join> {
     let mut out = Vec::new();
-    let transcript = session.transcript();
     for g in groups(session) {
         let Some(coordinator) = g.coordinator else { continue };
         if !g.complete() {
             continue;
         }
-        let Some((at, trigger)) = g.last_reply(&transcript) else { continue };
-        let answered = transcript[at + 1..].iter().any(|m| is_reply(m) && m.responder_id == Some(coordinator));
+        let Some(trigger) = g.last_reply(session) else { continue };
+        let answered = session.messages.iter().any(|m| g.answers_join(coordinator, m));
         if !answered {
             out.push(Join { group: g.group, coordinator, coordinator_name: g.coordinator_name.clone(), trigger });
         }
@@ -288,10 +298,11 @@ mod tests {
         assert!(pending_joins(&s).is_empty());
     }
 
-    /// The join answers the worker that finished last, not the one whose
-    /// placeholder came last.
+    /// The join's trigger (its claim key) is the last worker reply in append
+    /// order, whichever finished last: what every host and version picks,
+    /// so a mixed pool runs the join once.
     #[test]
-    fn the_join_answers_the_last_reply_to_finish() {
+    fn the_join_is_keyed_the_same_whichever_reply_finished_last() {
         use crate::SessionEvent;
         let (mut s, lead, a, b, anchor, _) = world();
         let mut ra = reply(a, "a", anchor, "");
@@ -304,10 +315,30 @@ mod tests {
         s.apply(&SessionEvent::MessageCompleted { message_id: rb_id, body: "b done".into(), outcome: None });
         s.apply(&SessionEvent::MessageCompleted { message_id: ra_id, body: "a done".into(), outcome: None });
         let joins = pending_joins(&s);
-        assert_eq!(joins.iter().map(|j| j.trigger).collect::<Vec<_>>(), [ra_id]);
-        // A coordinator reply posted after it answers the join.
-        s.apply(&SessionEvent::MessageAppended { message: reply(lead, "lead", ra_id, "Both parts are in.") });
+        assert_eq!(joins.iter().map(|j| j.trigger).collect::<Vec<_>>(), [rb_id]);
+        // A gathering reply to either worker's reply (an older host's pick)
+        // answers it.
+        let mut by_other = s.clone();
+        by_other.apply(&SessionEvent::MessageAppended { message: reply(lead, "lead", ra_id, "Both parts are in.") });
+        assert!(pending_joins(&by_other).is_empty());
+        s.apply(&SessionEvent::MessageAppended { message: reply(lead, "lead", rb_id, "Both parts are in.") });
         assert!(pending_joins(&s).is_empty());
+    }
+
+    /// A coordinator reply to something else, finishing after the last
+    /// worker, doesn't answer the join.
+    #[test]
+    fn a_coordinator_reply_to_something_else_does_not_answer_the_join() {
+        let (mut s, lead, a, b, anchor, _) = world();
+        s.messages.push(reply(a, "a", anchor, "a done"));
+        let rb = reply(b, "b", anchor, "b done");
+        let rb_id = rb.id;
+        s.messages.push(rb);
+        let ask = msg(MessageRole::User, "mara", "@lead also, what time is it?");
+        let ask_id = ask.id;
+        s.messages.push(ask);
+        s.messages.push(reply(lead, "lead", ask_id, "Noon."));
+        assert_eq!(pending_joins(&s).iter().map(|j| j.trigger).collect::<Vec<_>>(), [rb_id], "still waiting");
     }
 
     #[test]

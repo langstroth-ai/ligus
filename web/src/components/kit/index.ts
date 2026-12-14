@@ -10,4 +10,4 @@ export { AvatarStack, PresenceDot, presenceColor, type Presence, type StackPerso
 export { InboxItem } from "./InboxItem";
 export { StatusBar, StatusBarItem } from "./StatusBar";
 export { Countdown, formatRemaining } from "./Countdown";
-export { VirtualList, visibleRange } from "./VirtualList";
+export { VirtualList, renderedIndexes, visibleRange, type VirtualListHandle } from "./VirtualList";

@@ -79,7 +79,7 @@ home box itself or anywhere else. Phones reach the box either directly
 
 ```mermaid
 flowchart LR
-  A["Alice: desktop"] <-->|"E2EE"| R["langstroth-relay<br/>(Postgres or snapshot)<br/>ciphertext + metadata"]
+  A["Alice: desktop"] <-->|"E2EE"| R["langstroth-relay<br/>(Postgres or a data dir)<br/>ciphertext + metadata"]
   B["Bob: desktop"] <-->|"E2EE"| R
   C["Carol: desktop"] <-->|"E2EE"| R
   W["Shared worker box<br/>ligus worker<br/>workspace runtime secrets"] <-->|"E2EE"| R

@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { act, render, screen, waitFor, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 // The backend's view of THIS data dir (settings.json). The webview's
@@ -43,7 +43,14 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
   convertFileSrc: (p: string) => p,
 }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
+// Backend events App listens for, so a test can send one.
+const listeners = new Map<string, (e: { payload: unknown }) => void>();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, cb: (e: { payload: unknown }) => void) => {
+    listeners.set(name, cb);
+    return () => {};
+  }),
+}));
 vi.mock("@/components/Onboarding", () => ({
   Onboarding: ({ onComplete }: { onComplete: () => Promise<void> | void }) => (
     <button onClick={() => void onComplete()}>finish onboarding</button>
@@ -95,5 +102,24 @@ describe("App first-run gate", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(screen.queryByText("finish onboarding")).not.toBeInTheDocument();
     expect(screen.queryByText("close tour")).not.toBeInTheDocument();
+  });
+
+  // Windows Hello closed during the first run's Security step: the ceremony
+  // waits on the passkey sheet (browser, or Cancel). The sheet must be up on
+  // the first-run screen too, or nothing can end the wait.
+  it("the passkey sheet is there during the first run, and its Cancel ends the ceremony", async () => {
+    renderApp();
+    expect(await screen.findByText("finish onboarding")).toBeInTheDocument();
+    await waitFor(() => expect(listeners.has("presence://requested")).toBe(true));
+    act(() =>
+      listeners.get("presence://requested")!({
+        payload: { kind: "passkeyRegistered", summary: "Create a Ligus passkey", digestShort: "ab12", op: "create", via: "dismissed" },
+      }),
+    );
+    expect(await screen.findByRole("dialog", { name: "Confirm with passkey" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(calls).toContain("presence_cancel"));
+    expect(screen.queryByRole("dialog", { name: "Confirm with passkey" })).not.toBeInTheDocument();
+    expect(screen.getByText("finish onboarding")).toBeInTheDocument();
   });
 });

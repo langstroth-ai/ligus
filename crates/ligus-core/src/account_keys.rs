@@ -114,6 +114,15 @@ pub struct KeyIndex {
 }
 
 impl KeyIndex {
+    /// What the index was built from (candidates, registrations,
+    /// equivocated), for tests comparing two indexes: the lazily filled
+    /// caches are left out, so the form doesn't depend on which questions
+    /// were already asked of it.
+    #[doc(hidden)]
+    pub fn canonical(&self) -> String {
+        format!("{:?}", (&self.candidates, &self.registrations, &self.equivocated))
+    }
+
     /// Index the certificates and registrations among `envelopes`.
     pub fn of<'a>(envelopes: impl IntoIterator<Item = &'a SessionEventEnvelope>) -> Self {
         let mut ordered: Vec<&SessionEventEnvelope> = envelopes

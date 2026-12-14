@@ -1,9 +1,9 @@
 import { useState } from "react";
 import { copyWhenReady } from "@/lib/clipboard";
 import { inviteError } from "@/lib/invites";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { useConnectionSettings, useWorkspaces } from "@/lib/queries";
 import {
-  listWorkspaces,
   createWorkspace,
   joinWorkspace,
   workspaceInvite,
@@ -12,12 +12,12 @@ import {
   redeemShortCode,
   passkeyRegister,
   recoveryKeyCreate,
-  getConnectionSettings,
   type WorkspaceInfoDto,
 } from "@/lib/ipc";
 import { RelayPicker } from "@/components/RelayPicker";
 import { relayUrlFor, type RelayChoice } from "@/lib/communityRelay";
 import { toast, errMsg } from "@/components/Toast";
+import { PASSKEY_NOT_ADDED, toastPasskeyError } from "@/lib/passkeyNote";
 import { confirmThen } from "@/lib/confirm";
 import { Modal } from "@/components/ui";
 import { InviteLinkHint } from "@/components/InviteLinkHint";
@@ -53,15 +53,11 @@ export function AddWorkspaceModal({ open, onClose }: { open: boolean; onClose: (
     else onClose();
   };
 
-  const workspaces = useQuery({
-    queryKey: ["workspaces"],
-    queryFn: listWorkspaces,
-    enabled: open,
-  });
+  const workspaces = useWorkspaces({ enabled: open });
   // With no relay configured, the creator picks one here (the community relay
   // preselected); with one, the new workspace uses it. Joiners take the relay
   // from the invite.
-  const conn = useQuery({ queryKey: ["connection-settings"], queryFn: getConnectionSettings, enabled: open });
+  const conn = useConnectionSettings({ enabled: open });
   const currentRelay = conn.data?.relayUrl?.trim() ?? "";
   const needsRelayPick = conn.isSuccess && !currentRelay;
   const [relayChoice, setRelayChoice] = useState<RelayChoice>("community");
@@ -108,7 +104,7 @@ export function AddWorkspaceModal({ open, onClose }: { open: boolean; onClose: (
       await passkeyRegister("Passkey");
       setHasPasskey(true);
     } catch (e) {
-      toast.error(errMsg(e));
+      toastPasskeyError(e, PASSKEY_NOT_ADDED);
     } finally {
       setBusy(false);
     }
@@ -120,7 +116,7 @@ export function AddWorkspaceModal({ open, onClose }: { open: boolean; onClose: (
     try {
       setWords(await recoveryKeyCreate());
     } catch (e) {
-      toast.error(errMsg(e));
+      toastPasskeyError(e);
     } finally {
       setBusy(false);
     }

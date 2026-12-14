@@ -1,8 +1,8 @@
 import { WorkspaceHomeSection } from "@/components/settings/WorkspaceHomeSection";
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppSettings } from "@/lib/queries";
 import {
-  getAppSettings,
   getGitStatus,
   openInEditor,
   pickWorkspaceFolder,
@@ -15,7 +15,7 @@ import { toast, errMsg } from "@/components/Toast";
 /// through on blur (D18) — no Save button.
 export function FolderGitSection() {
   const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const settings = useAppSettings();
   // Git status is its own (lazy) query — it shells out to git, so it's only
   // fetched here where the pill is shown, not on every getAppSettings.
   const git = useQuery({ queryKey: ["git-status"], queryFn: getGitStatus });

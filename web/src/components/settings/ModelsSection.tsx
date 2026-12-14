@@ -1,20 +1,18 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { openSetup } from "@/lib/nav";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppSettings, useRuntimes, useWorkspaceHosts } from "@/lib/queries";
 import type { RuntimeSummaryDto } from "@/bindings/RuntimeSummaryDto";
 import { GatewayPicker, gatewayModels } from "./GatewayPicker";
 import { ListToolsRow } from "./ListToolsRow";
 import { RunOthersAgentsRow } from "./RunOthersAgentsRow";
 import {
   addRuntime,
-  listWorkspaceHosts,
   endpointIsPrivate,
-  getAppSettings,
   getClaudeCodeModel,
   setClaudeCodeModel,
   listClaudeCodeModels,
   setDefaultModel,
-  listRuntimes,
   removeRuntime,
   testRuntime,
   probeProvider,
@@ -597,7 +595,7 @@ const DEFAULT_MODELS = [
 ];
 function DefaultModelPicker() {
   const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const settings = useAppSettings();
   const current = settings.data?.model ?? "";
   const options = current && !DEFAULT_MODELS.includes(current) ? [current, ...DEFAULT_MODELS] : DEFAULT_MODELS;
   const save = useMutation({
@@ -656,7 +654,7 @@ export function providerForGateway(provider: string, gateway: string): string {
 
 function RuntimesSection() {
   const qc = useQueryClient();
-  const runtimes = useQuery({ queryKey: ["runtimes"], queryFn: listRuntimes });
+  const runtimes = useRuntimes();
   const [runtimeId, setRuntimeId] = useState("");
   const [runtimeName, setRuntimeName] = useState("");
   const [runtimeProvider, setRuntimeProvider] = useState("ollama");
@@ -687,7 +685,7 @@ function RuntimesSection() {
   const [runtimeGateway, setRuntimeGateway] = useState("");
   // The models the hosts offering the picked gateway report (their signed
   // beats), for the model field's suggestions.
-  const hosts = useQuery({ queryKey: ["workspace-hosts"], queryFn: listWorkspaceHosts, retry: false });
+  const hosts = useWorkspaceHosts({ retry: false });
   const gatewayModelList = runtimeGateway ? gatewayModels(hosts.data ?? [], runtimeGateway) : [];
   const thinkProviders = ["ollama", "custom", "ligus-daemon"];
   const httpProviders = ["ollama", "openAI", "openRouter", "azure", "custom", "ligus-daemon"];
@@ -1738,7 +1736,7 @@ function TemplatesSection() {
 /// the chat's runtime on any error. Compaction summaries never use it.
 function QuickTasksSection() {
   const qc = useQueryClient();
-  const runtimes = useQuery({ queryKey: ["runtimes"], queryFn: listRuntimes });
+  const runtimes = useRuntimes();
   const current = useQuery({ queryKey: ["utility-runtime"], queryFn: getUtilityRuntime });
   const save = useMutation({
     mutationFn: (id: string) => setUtilityRuntime(id || null),

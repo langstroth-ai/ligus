@@ -1,13 +1,11 @@
 import { useEffect, useState } from "react";
 import { useRowMenu } from "@/components/RowMenu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMyProfile, usePendingInvites, useWorkspaces } from "@/lib/queries";
 import {
   identityLinkStatuses,
   listCoMembers,
   listDms,
-  listPendingInvites,
-  listWorkspaces,
-  myProfile,
   openDm,
   coMemberInvite,
   inspectInvite,
@@ -153,11 +151,11 @@ export function FriendsView({
   onOpenSettings?: (tab: "Account" | "Team") => void;
 } = {}) {
   const qc = useQueryClient();
-  const profile = useQuery({ queryKey: ["my-profile"], queryFn: myProfile });
+  const profile = useMyProfile();
   const people = useQuery({ queryKey: ["co-members"], queryFn: listCoMembers, refetchInterval: 30_000 });
   const dms = useQuery({ queryKey: ["dms"], queryFn: listDms, refetchInterval: 30_000 });
-  const workspaces = useQuery({ queryKey: ["workspaces"], queryFn: listWorkspaces });
-  const pending = useQuery({ queryKey: ["pending-invites"], queryFn: listPendingInvites, refetchInterval: 20_000 });
+  const workspaces = useWorkspaces();
+  const pending = usePendingInvites({ refetchInterval: 20_000 });
   const [link, setLink] = useState<{ title: string; link: string; code: string | null; note?: string | null } | null>(null);
 
   // A held DM invite was delivered (or expired, or needs a decision).

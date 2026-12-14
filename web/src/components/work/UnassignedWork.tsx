@@ -1,45 +1,54 @@
-import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { qkRoot, useAgents } from "@/lib/queries";
 import { Section } from "@/components/ui";
 import { useRowMenu, type RowAction } from "@/components/RowMenu";
 import { openChat } from "@/lib/nav";
 import { editorStore } from "@/state/editorStore";
 import { toast, errMsg } from "@/components/Toast";
 import { BOARD_KIND_LABEL, duration, listBoard, pickupItem, unassigned, type BoardRow } from "@/lib/flow";
-import { listAgents, onWorkspaceSynced } from "@/lib/ipc";
 
 /// Unassigned work, as Review lists it: failing tests and "Please review"
 /// notes nobody was asked to handle. Proposals waiting for review are already
-/// in Review and failed workflow stages in Workflows, so they aren't repeated.
+/// in Review and failed workflow stages in this chat's runs, so they aren't
+/// repeated.
 /// Each row's ⋯ hands it to an agent (the suggested one first). Hidden when
 /// nothing is unassigned.
 export function UnassignedWorkSection({ sessionId }: { sessionId: string }) {
-  const q = useQuery({ queryKey: ["flow-board"], queryFn: listBoard, retry: false });
-  const agents = useQuery({ queryKey: ["agents", sessionId], queryFn: () => listAgents(sessionId), enabled: Boolean(sessionId) });
+  const u = useUnassignedWork(sessionId);
+  return <UnassignedWorkView rows={u.rows} agents={u.agents} onHand={u.onHand} />;
+}
+
+/// The unassigned rows, this chat's agents to hand them to, and the hand-off.
+export function useUnassignedWork(sessionId: string): { rows: BoardRow[]; agents: AgentRef[]; onHand: (row: BoardRow, agent: AgentRef) => void } {
+  const q = useQuery({ queryKey: qkRoot.flowBoard, queryFn: listBoard, retry: false });
+  const agents = useAgents(sessionId, { enabled: Boolean(sessionId) });
   const { refetch } = q;
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [refetch]);
-  const rows = unassigned(q.data ?? []);
+  return {
+    rows: unassigned(q.data ?? []),
+    agents: (agents.data ?? []).map((a) => ({ id: a.id, name: a.name })),
+    onHand: (row, agent) =>
+      void pickupItem(row.id, agent.id)
+        .then(() => {
+          toast.success(`Handed to @${agent.name}`);
+          return refetch();
+        })
+        .catch((e) => toast.error(`Couldn't hand it over: ${errMsg(e)}`)),
+  };
+}
+
+/// The rows alone, for a list that already has its heading (Review > Queue).
+export function UnassignedWorkItems({ rows, agents, onHand, now = Date.now() }: { rows: BoardRow[]; agents: AgentRef[]; onHand: (row: BoardRow, agent: AgentRef) => void; now?: number }) {
+  if (rows.length === 0) return null;
   return (
-    <UnassignedWorkView
-      rows={rows}
-      agents={(agents.data ?? []).map((a) => ({ id: a.id, name: a.name }))}
-      onHand={(row, agent) =>
-        pickupItem(row.id, agent.id)
-          .then(() => {
-            toast.success(`Handed to @${agent.name}`);
-            return refetch();
-          })
-          .catch((e) => toast.error(`Couldn't hand it over: ${errMsg(e)}`))
-      }
-    />
+    <ul className="ligus-rowlist text-xs" aria-label="Unassigned work">
+      {rows.map((r) => (
+        <Item key={r.id} r={r} agents={agents} onHand={onHand} now={now} />
+      ))}
+    </ul>
   );
 }
 
-type AgentRef = { id: string; name: string };
+export type AgentRef = { id: string; name: string };
 
 export function UnassignedWorkView({
   rows,

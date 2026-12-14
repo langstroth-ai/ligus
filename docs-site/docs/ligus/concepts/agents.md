@@ -116,7 +116,7 @@ fallback path.
 
 Every agent has a **host**, the device its turns run on, shown as a
 badge on the agent: **This device**, your devices, or a named box or
-worker (listed under **People → Boxes**, with its state; the People pane
+worker (listed under **People & hosts → Hosts**, with its state; that list
 also shows "runs @agent" on the device or box each agent runs on). You
 pick it under **Runs on** when you add the agent, and can move it later
 with **Runs on…** in its **⋯** menu. The host determines which machine — and therefore

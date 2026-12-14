@@ -34,6 +34,7 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("event_store.rs", "prune_superseded_chunks_at", STORAGE),
     ("event_store.rs", "rows_sig", CURSOR),
     ("event_store.rs", "log_rows", CURSOR),
+    ("event_store.rs", "trust_sig", CURSOR),
     ("event_store.rs", "max_row_id", CURSOR),
     ("event_store.rs", "max_equivocation_row", CURSOR),
     ("event_store.rs", "max_equivocation_row_id", CURSOR),

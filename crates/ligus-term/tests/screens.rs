@@ -1439,6 +1439,7 @@ async fn presence_handoff_to_the_desktop_or_phone() {
 async fn setup_list_offers_a_handoff_left_waiting() {
     let mut h = demo().await;
     h.key(KeyCode::Char('u')).await;
+    h.setup_loaded().await;
     h.state.pending_presence = vec![PendingPresence {
         rid: "00ff".into(),
         workspace: WorkspaceId::new("w"),

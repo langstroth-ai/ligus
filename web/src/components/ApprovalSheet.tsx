@@ -28,9 +28,10 @@ import {
 } from "@/lib/ipc";
 import { Countdown, Sheet, groupMatchCode, spellMatchCode } from "@/components/kit";
 import { Button, InfoTip } from "@/components/ui";
-import { errMsg, toast } from "@/components/Toast";
+import { errMsg } from "@/components/Toast";
 import { APPROVALS_KEY, sessionKey, useApprovals } from "@/state/approvals";
 import { quoteLabel } from "@/lib/needsYou";
+import { passkeyMessage, toastPasskeyError } from "@/lib/passkeyNote";
 
 /// How long Codes match stays disabled after the code appears.
 export const HOLD_MS = 3_000;
@@ -245,7 +246,7 @@ export function ApprovalSheet({ workspaceId, rid, onClose, now = Date.now }: { w
       const v = await f();
       if (v && typeof v === "object" && "rid" in v) qc.setQueryData(sessionKey(rid), v);
     } catch (e) {
-      toast.error(errMsg(e));
+      toastPasskeyError(e);
     } finally {
       setBusy(false);
     }
@@ -322,11 +323,7 @@ export function ApprovalSheet({ workspaceId, rid, onClose, now = Date.now }: { w
         </p>
         <MatchCode code={s.code} />
         <p className="text-center text-[13px]">{COPY.checkTerminal}</p>
-        {s.message && (
-          <p className="mt-2 text-center text-[12.5px]" role="alert" style={{ color: "var(--ligus-danger-ink)" }}>
-            {s.message}
-          </p>
-        )}
+        {s.message && <StepMessage message={s.message} />}
       </>
     );
     footer = (
@@ -349,11 +346,7 @@ export function ApprovalSheet({ workspaceId, rid, onClose, now = Date.now }: { w
             {request!.parallel} devices are asking. Check the code on the one you're holding.
           </p>
         )}
-        {s.message && (
-          <p className="mt-2 text-center text-[12.5px]" role="alert" style={{ color: "var(--ligus-danger-ink)" }}>
-            {s.message}
-          </p>
-        )}
+        {s.message && <StepMessage message={s.message} />}
       </>
     );
     footer = (
@@ -467,4 +460,20 @@ export function ApprovalSheet({ workspaceId, rid, onClose, now = Date.now }: { w
 export function ApprovalSheetHost({ open, onClose }: { open: { workspaceId: string; rid: string } | null; onClose: () => void }) {
   if (!open) return null;
   return <ApprovalSheet key={open.rid} workspaceId={open.workspaceId} rid={open.rid} onClose={onClose} />;
+}
+
+/// What the last Confirm left on the code step: a passkey the person closed,
+/// cancelled or let time out is one calm line (they can confirm again); a
+/// real failure stays an alert.
+function StepMessage({ message }: { message: string }) {
+  const m = passkeyMessage(message);
+  return m.calm ? (
+    <p className="mt-2 text-center text-[12.5px] text-ink-soft" role="status" data-testid="approval-passkey-note">
+      {m.text}
+    </p>
+  ) : (
+    <p className="mt-2 text-center text-[12.5px]" role="alert" style={{ color: "var(--ligus-danger-ink)" }}>
+      {m.text}
+    </p>
+  );
 }

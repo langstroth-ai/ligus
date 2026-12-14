@@ -94,7 +94,16 @@ your message gets one quiet line under it, on your own devices only:
 **Run here this time** is on the line when the agent is yours and this
 device can run it as it is: it runs that one turn here, once. The host,
 when it's back, sees the turn taken and doesn't answer it again. Only the
-agent's owner's devices can do this.
+agent's owner's devices can do this. It runs once the relay confirms no
+other device took the turn first. When that can't be confirmed (the relay
+is unreachable), nothing runs and the line reads "Couldn't confirm the host
+isn't already running this." with **Run anyway**: only that second click
+runs it. In a message to several agents, it applies only to the agent the
+line or the composer named; the others stay with their hosts.
+
+If another device turns out to have answered a turn this device was
+running (found out when the two sync), this device stops its own run and
+shows "Answered on <device>" where its reply would have been.
 
 A finished reply that didn't post normally says so under it: **Canceled**
 (stopped, or cut off by a restart) or **Failed**, with the model and host
@@ -109,7 +118,7 @@ Members have two independent axes:
   Drives permissions (who can change policy, delete chats, approve, …)
   and is the axis you can mention as a group (`@owners`, …).
 - **Functional title** — free text like *Lead*, *QA*, *PM* (set in the
-  People pane). Optional; empty = a flat/equal team. Titles are shown in
+  People & hosts pane). Optional; empty = a flat/equal team. Titles are shown in
   the roster to help humans and agents decide **who** to address, but you
   reach that person by their name/handle, not `@title`.
 

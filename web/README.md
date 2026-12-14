@@ -9,8 +9,18 @@ to the Rust backend over IPC.
 - `src/components/` — the UI (chat, diff view, right-rail Review/Workflows panes,
   onboarding, settings, workflow builder, …).
 - `src/lib/ipc.ts` — the **Tauri IPC** layer: invokes backend commands and
-  subscribes to emitted events. Other `src/lib/` modules cover mentions, slash
+  subscribes to emitted events. The wrappers live in per-domain modules under
+  `src/lib/ipc/` (chats, agents, devices, repos, …); `ipc.ts` re-exports them,
+  so import from `@/lib/ipc`. Other `src/lib/` modules cover mentions, slash
   commands, templates, workflow helpers, theme, and attachments.
+- `src/lib/queries/` — the query-key factory (`qk.agents(sessionId)`, and
+  `qkRoot.*` prefixes for invalidation) and the shared query hooks
+  (`useAgents`, `useChat`, `useSyncStatus`, …). A read more than one view
+  needs gets a hook here; call sites pass only their own options
+  (`enabled`, polling, `staleTime`).
+- `src/state/eventBridge.ts` — the only subscriber to `workspace://synced`:
+  the list of queries a background sync refreshes and the open chat's
+  follow-ups. Views don't listen to the event themselves.
 - `src/bindings/` — **generated** TypeScript types, mirrored from the Rust DTOs
   in [`ligus-proto`](../crates/ligus-proto/README.md). Do not hand-edit; regenerate
   with `cargo test -p ligus-proto export_bindings`.
@@ -49,8 +59,9 @@ gallery page in mock mode at `/dev/gallery/` (`?theme=harbor&mode=dark`,
 ### Design QA
 
 `bun run design-qa` (with `bun run dev:mock` running) renders the mock app in
-headless Chrome across seven themes and eight views (including the Inbox with
-a code-match approval row and the approval sheet open) and checks each capture:
+headless Chrome across seven themes and thirteen views (including the
+inspector's four panes, Activity, the Inbox with a code-match approval row
+and the approval sheet open) and checks each capture:
 text contrast (WCAG AA), no text below 11px, at most one banner (elements
 marked `data-calm="banner"`), at most three count badges and at most four
 accent-filled regions. What already breaks a rule is recorded in
@@ -59,6 +70,13 @@ change that fixes some of it, shrink the baseline with
 `node tools/scan.mjs --update-baseline` (it never grows). `--out DIR` keeps
 the screenshots and a `report.json`; `--only chat,review` limits the views.
 CI runs it in `.github/workflows/design-qa.yml` and uploads the screenshots.
+
+`node tools/sheet-fit.mjs` (also with `bun run dev:mock` running) opens the
+sheets and dialogs (every setup flow, Add an agent, Add workspace, Settings,
+the approval sheet) at 800×600 and 1024×640 and checks each one fits the
+window with every button reachable, and that the Add an agent sheet's body
+scrolls while its header and actions stay pinned. `--sizes 800x480` tries
+other windows; `--out DIR` keeps screenshots.
 
 ### The code-match approval sheet
 

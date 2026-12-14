@@ -396,7 +396,12 @@ workspace key itself.
   `relay-state.json` to `<data dir>/backups/`, keeps the newest 24 and
   restores from the newest good one at startup if the state file is missing
   or unreadable. `langstroth-relay restore` restores a chosen backup with the
-  relay stopped (relay `help backup`). It does not cover Postgres.
+  relay stopped (relay `help backup`). It does not cover Postgres. From the
+  next relay release `persistence.enabled` keeps an embedded SQLite database
+  (`relay.db`) on the claim instead, with hourly `.db.gz` backups
+  (`persistence.backupKeep` of them, 6 by default; the claim defaults to
+  `2Gi`), and a `relay-state.json` already there is imported once
+  (see [Self-hosting a relay](../networking/self-host.md#storage)).
 - **Don't back up the serve and worker PVCs.** A restored volume brings back
   revoked phones and tunnel pairings, an old `serve.token`, old device keys
   and an already-rotated langstroth-auth refresh token (whose reuse revokes the

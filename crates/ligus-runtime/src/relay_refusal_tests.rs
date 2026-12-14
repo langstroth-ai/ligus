@@ -70,6 +70,10 @@ async fn spawn(script: Script) -> (String, Fake) {
     let router = axum::Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap, body: Bytes| {
         let f = f.clone();
         async move {
+            // A relay older than capabilities: the scripts answer the rest.
+            if uri.path() == "/v1/capabilities" {
+                return StatusCode::NOT_FOUND.into_response();
+            }
             let mut s = f.0.lock().unwrap();
             let path = uri.path().to_string();
             s.seen.push(Seen {

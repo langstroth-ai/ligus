@@ -1,15 +1,13 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useLinkSettings, useMyProfile, useWorkspaces } from "@/lib/queries";
 import {
   identityLinkPrepare,
   identityLinkPublish,
   identityLinkRemove,
-  identityLinkSettings,
   identityLinkSignWithAgent,
   identityLinkStatuses,
-  listWorkspaces,
   myIdentityLinks,
-  myProfile,
   setIdentityLinkSettings,
   type LinkDraftDto,
   type LinkMethod,
@@ -38,7 +36,7 @@ export const CONTACT_CARD_LINK_DISCLOSURE =
 /// lists for you. Off until you add one.
 export function LinkedAccountsSection() {
   const qc = useQueryClient();
-  const profile = useQuery({ queryKey: ["my-profile"], queryFn: myProfile });
+  const profile = useMyProfile();
   const links = useQuery({ queryKey: ["my-links"], queryFn: myIdentityLinks });
   const [adding, setAdding] = useState(false);
   const [checking, setChecking] = useState(false);
@@ -128,8 +126,8 @@ export function LinkedAccountsSection() {
 }
 
 function LinkFlow({ onDone }: { onDone: () => void }) {
-  const workspaces = useQuery({ queryKey: ["workspaces"], queryFn: listWorkspaces });
-  const settings = useQuery({ queryKey: ["link-settings"], queryFn: identityLinkSettings });
+  const workspaces = useWorkspaces();
+  const settings = useLinkSettings();
   const forges = [
     ...FORGES,
     ...(settings.data?.forges ?? []).map((f) => ({
@@ -349,7 +347,7 @@ function LinkFlow({ onDone }: { onDone: () => void }) {
 /// self-managed forges this device may ask.
 function ForgeCheckSettings() {
   const qc = useQueryClient();
-  const s = useQuery({ queryKey: ["link-settings"], queryFn: identityLinkSettings });
+  const s = useLinkSettings();
   const [provider, setProvider] = useState("gitlab");
   const [url, setUrl] = useState("");
   const [showForges, setShowForges] = useState(false);

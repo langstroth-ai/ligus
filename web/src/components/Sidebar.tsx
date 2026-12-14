@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useAppSettings, useChannels, useChats } from "@/lib/queries";
 import {
   archiveChat,
   archiveChannel,
@@ -9,16 +10,13 @@ import {
   createChatInChannel,
   deleteChat,
   renameChat,
-  getAppSettings,
   getGitStatus,
-  listChannels,
-  listChats,
   listMentionStates,
   renameChannel,
   type ChannelDto,
   type ChatSummaryDto,
 } from "@/lib/ipc";
-import type { UtilityPane } from "@/components/RightRail";
+import type { UtilityPane } from "@/lib/panes";
 import { toast, errMsg } from "@/components/Toast";
 import { SkeletonRows } from "@/components/Skeleton";
 import { Avatar } from "@/components/Avatar";
@@ -124,10 +122,10 @@ export function Sidebar({
   // workspace has no folder, so the path wouldn't change on switch and the view
   // would stay stale) makes each workspace its own cache entry, so a switch shows
   // the right data. invalidateQueries(["chats"]) still prefix-matches these.
-  const chats = useQuery({ queryKey: ["chats", activeWorkspaceId], queryFn: listChats });
-  const channels = useQuery({ queryKey: ["channels", activeWorkspaceId], queryFn: listChannels });
+  const chats = useChats(activeWorkspaceId);
+  const channels = useChannels(activeWorkspaceId);
   const mentionStates = useQuery({ queryKey: ["mention-states"], queryFn: listMentionStates });
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
+  const settings = useAppSettings();
   // The Review pane's badge counts only what waits on you in this chat: a
   // proposal you can still vote on, or one approved and ready to apply.
   const attention = useChatAttention(activeWorkspaceId);

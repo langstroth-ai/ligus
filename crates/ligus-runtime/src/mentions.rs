@@ -111,9 +111,16 @@ fn mentions_phrase(body_lower: &str, needle: &str) -> bool {
 /// `@needle` mention check. When `allow_hash_after` is false, a following `#`
 /// also disqualifies the match — so a bare `@Sam` won't swallow `@Sam#2`.
 fn mentions_phrase_opts(body_lower: &str, needle: &str, allow_hash_after: bool) -> bool {
+    !mention_spans(body_lower, needle, allow_hash_after).is_empty()
+}
+
+/// Where `@needle` is mentioned in `body_lower`: each match's byte span,
+/// from its `@` to the end of the name.
+fn mention_spans(body_lower: &str, needle: &str, allow_hash_after: bool) -> Vec<(usize, usize)> {
     let needle = needle.to_lowercase();
+    let mut out = Vec::new();
     if needle.is_empty() {
-        return false;
+        return out;
     }
     let pat = format!("@{needle}");
     let mut from = 0;
@@ -137,11 +144,11 @@ fn mentions_phrase_opts(body_lower: &str, needle: &str, allow_hash_after: bool) 
             })
             .unwrap_or(true);
         if ok_before && ok_after {
-            return true;
+            out.push((start, after));
         }
         from = after;
     }
-    false
+    out
 }
 
 /// Parse mention targets from a message body against a session's roster.
@@ -166,20 +173,27 @@ pub fn parse_mentions(body: &str, session: &ChatSession) -> MentionTargets {
     targets.you = mentions_phrase(&lower, "you");
 
     // Agents by display name (longest names first so "@code reviewer" wins
-    // over "@code").
+    // over "@code"). A longer name's mention claims its span: "@coder 2"
+    // names "coder 2" only, never "coder" too. The order (longest first)
+    // is unchanged: claim keys on every device depend on which comes first.
     let mut agents: Vec<_> = session.workspace_agents.iter().collect();
     agents.sort_by_key(|a| std::cmp::Reverse(a.name.len()));
+    let mut taken: Vec<(usize, usize)> = Vec::new();
     for agent in agents {
         // A roster agent named after the default agent (`ligus`, `primary`)
         // can't be made by a current client; one that syncs in anyway never
         // answers the default agent's mentions.
-        if ligus_core::agent::names_primary(&agent.name) {
+        if ligus_core::agent::names_primary(&agent.name) || agent.name.is_empty() {
             continue;
         }
-        if !agent.name.is_empty() && mentions_phrase(&lower, &agent.name) {
-            if !targets.agents.contains(&agent.id) {
-                targets.agents.push(agent.id);
-            }
+        let spans = mention_spans(&lower, &agent.name, true);
+        let free: Vec<(usize, usize)> = spans.into_iter().filter(|(s, e)| !taken.iter().any(|(ts, te)| ts <= s && e <= te)).collect();
+        if free.is_empty() {
+            continue;
+        }
+        taken.extend(free);
+        if !targets.agents.contains(&agent.id) {
+            targets.agents.push(agent.id);
         }
     }
 
@@ -370,6 +384,22 @@ mod tests {
         s.workspace_agents = agents;
         s.members = members;
         s
+    }
+
+    /// An agent whose name is a prefix of another's isn't mentioned by the
+    /// longer name: "@coder 2 fix it" runs "coder 2" only. Without
+    /// overlapping names the order (longest first) is unchanged.
+    #[test]
+    fn a_longer_name_does_not_also_mention_its_prefix() {
+        let (c2, c) = (WorkspaceAgent::new("coder 2", "r1"), WorkspaceAgent::new("coder", "r1"));
+        let (c2_id, c_id) = (c2.id, c.id);
+        let s = session_with(vec![c.clone(), c2.clone()], vec![]);
+        assert_eq!(parse_mentions("@coder 2 fix it", &s).agents, [c2_id]);
+        assert_eq!(parse_mentions("@coder fix it", &s).agents, [c_id]);
+        assert_eq!(parse_mentions("@coder and @coder 2, both", &s).agents, [c2_id, c_id], "each named on its own");
+        let (rev, sc) = (WorkspaceAgent::new("reviewer", "r1"), WorkspaceAgent::new("scout", "r1"));
+        let s = session_with(vec![sc.clone(), rev.clone()], vec![]);
+        assert_eq!(parse_mentions("@scout then @reviewer", &s).agents, [rev.id, sc.id], "longest first, as before");
     }
 
     #[test]

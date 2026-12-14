@@ -1,19 +1,22 @@
-import { useQuery } from "@tanstack/react-query";
+import { useAsks } from "@/lib/queries";
 import { DecisionCard } from "@/components/DecisionCard";
-import { listAsks } from "@/lib/ipc";
+import { Section } from "@/components/ui";
 
-/// The open questions agents asked in this chat (the Review pane's list).
-/// Each is a decision card; the asking turn is paused until it is settled
-/// or its timeout passes.
+/// The open questions agents asked in this chat (Review > Needs your answer).
+/// Each is a decision card, the same one the transcript shows where it was
+/// asked; the asking turn is paused until it is settled or its timeout passes.
 export function AgentAsks({ sessionId }: { sessionId: string }) {
-  const asks = useQuery({ queryKey: ["asks", sessionId], queryFn: () => listAsks(sessionId), refetchInterval: 4000 });
+  // Shares the transcript's query (same key and cadence), so no extra reads.
+  const asks = useAsks(sessionId, { refetchInterval: 4000 });
   const open = (asks.data ?? []).filter((a) => a.live);
   if (open.length === 0) return null;
   return (
-    <div className="mb-4 flex flex-col gap-2" data-testid="agent-asks">
-      {open.map((a) => (
-        <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />
-      ))}
-    </div>
+    <Section title="Needs your answer" id="review-asks">
+      <div className="flex flex-col gap-2" data-testid="agent-asks">
+        {open.map((a) => (
+          <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />
+        ))}
+      </div>
+    </Section>
   );
 }

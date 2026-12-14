@@ -61,8 +61,9 @@ describe("ShortcutsSheet", () => {
       expect(within(dialog).getAllByText(s.label).length).toBeGreaterThan(0);
       expect(within(dialog).getAllByText(keyLabel(s.keys, true)).length).toBeGreaterThan(0);
     }
-    expect(within(dialog).getByText("Open Activity")).toBeInTheDocument();
-    expect(within(dialog).getByText("⌘⌥9")).toBeInTheDocument();
+    expect(within(dialog).getByText("Open Session")).toBeInTheDocument();
+    expect(within(dialog).getByText("Show or hide Activity (this device's log)")).toBeInTheDocument();
+    expect(within(dialog).getByText("⌘⌥5")).toBeInTheDocument();
   });
 
   it("spells keys out off a Mac", () => {

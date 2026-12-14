@@ -39,7 +39,7 @@ pub use computer_link::LinkPreview;
 mod device_privacy;
 pub use device_privacy::{DeviceStanding, PartlyRevoked};
 pub use leave::{leave_consequence, LeaveCheck, LEAVE_CONSEQUENCE, NOT_REVOKING};
-pub use changes::{ChangeFeed, ChangeOrigin, ChatChange, CHANGE_FEED_CAPACITY};
+pub use changes::{change_kinds, coalesce_changes, ChangeFeed, ChangeOrigin, ChatChange, ScopedChange, CHANGE_FEED_CAPACITY};
 mod facts;
 mod guards;
 mod identity;
@@ -56,6 +56,7 @@ mod presence;
 mod relay_removal;
 mod rules4_switch;
 mod turn_stop;
+mod superseded;
 pub use rules4_switch::{build_enforces, min_build_for, rules_changes, DeviceBuild, EndpointRuntime, Rules4Report, RULES4_CHANGES, RULES5_CHANGES, RULES6_CHANGES};
 pub use relay_removal::{RelayRemoval, RelayRemovalError, RelaySubject, BOX_SUBJECT_PREFIX};
 mod repos;
@@ -1913,6 +1914,18 @@ impl ChatService {
     ///
     /// [`Step::Wait`]: ligus_core::dispatch::Step::Wait
     pub fn dispatch_turn(&mut self, session_id: Uuid, workspace_id: Uuid, trigger: Uuid, agent: Option<Uuid>, ctx: DispatchCtx) -> Result<ligus_core::dispatch::Step> {
+        Ok(match self.dispatch_contested(session_id, workspace_id, trigger, agent, ctx)? {
+            Contested::Step(step) => step,
+            Contested::Unconfirmed => ligus_core::dispatch::Step::Run,
+        })
+    }
+
+    /// [`Self::dispatch_turn`], saying when a contested turn's claim didn't
+    /// settle within [`ligus_core::dispatch::SETTLE_TIMEOUT`]
+    /// ([`Contested::Unconfirmed`]): nothing confirmed that another host
+    /// isn't already running it (the relay was unreachable, say), so the
+    /// caller asks the person before running it.
+    pub fn dispatch_contested(&mut self, session_id: Uuid, workspace_id: Uuid, trigger: Uuid, agent: Option<Uuid>, ctx: DispatchCtx) -> Result<Contested> {
         let key = ligus_core::turn_claim_key(trigger, agent);
         // Read before the fold: a pull that settled through it is in it.
         let settled = crate::sync_service::settled_through(workspace_id);
@@ -1920,7 +1933,7 @@ impl ChatService {
         let step = self.dispatch_step(session_id, workspace_id, trigger, key, ctx)?;
         if !contested || step != ligus_core::dispatch::Step::Run {
             self.settling.remove(&key);
-            return Ok(step);
+            return Ok(Contested::Step(step));
         }
         if self.settling.len() >= 8192 {
             self.settling.clear();
@@ -1931,17 +1944,30 @@ impl ChatService {
             // The claim (written now, or before) is at or below this row.
             None => *self.settling.entry(key).or_insert((self.store.max_row_id()?, now)),
         };
-        if settled.is_some_and(|s| s >= row) || now.duration_since(since) >= ligus_core::dispatch::SETTLE_TIMEOUT {
+        if settled.is_some_and(|s| s >= row) {
             self.settling.remove(&key);
-            return Ok(step);
+            return Ok(Contested::Step(step));
         }
-        Ok(ligus_core::dispatch::Step::Wait(SETTLE_POLL))
+        if now.duration_since(since) >= ligus_core::dispatch::SETTLE_TIMEOUT {
+            self.settling.remove(&key);
+            return Ok(Contested::Unconfirmed);
+        }
+        Ok(Contested::Step(ligus_core::dispatch::Step::Wait(SETTLE_POLL)))
     }
 
     /// Whether this device holds the contested turn `trigger` (for `agent`)
     /// and is waiting to see its claim settled before running it.
     pub fn settling(&self, trigger: Uuid, agent: Option<Uuid>) -> bool {
         self.settling.contains_key(&ligus_core::turn_claim_key(trigger, agent))
+    }
+
+    /// Stop waiting for the contested turn `trigger` (for `agent`) to
+    /// settle (its person pressed Stop): the next dispatch starts a fresh
+    /// wait. The claim already written stays in the log; the dispatcher
+    /// hands an unanswered claim over once its holder stops answering
+    /// ([`ligus_core::dispatch::HOLDER_COMMIT_TIMEOUT`]).
+    pub fn abandon_settling(&mut self, trigger: Uuid, agent: Option<Uuid>) {
+        self.settling.remove(&ligus_core::turn_claim_key(trigger, agent));
     }
 
     fn dispatch_step(&mut self, session_id: Uuid, workspace_id: Uuid, trigger: Uuid, key: Uuid, ctx: DispatchCtx) -> Result<ligus_core::dispatch::Step> {
@@ -4106,6 +4132,16 @@ pub fn pending_mentions(session: &ChatSession) -> Vec<PendingMention> {
 /// hand-off starts its receiver wherever that agent runs, exactly once: a
 /// duplicate delivery folds to the same card, and the receiver's reply
 /// (stamped as answering the handing reply) clears it.
+/// What [`ChatService::dispatch_contested`] says about a turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Contested {
+    /// The dispatcher's step (a contested claim that settled runs).
+    Step(ligus_core::dispatch::Step),
+    /// This device holds the claim, but it didn't settle in time: run it
+    /// only on the person's word.
+    Unconfirmed,
+}
+
 /// How often a contested turn's claim is looked at while it settles.
 pub const SETTLE_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -4814,6 +4850,32 @@ mod tests {
         // Uncontested: today's fast path.
         let plain = svc.post_user_message(chat.id, wid, "@host go").unwrap().id;
         assert_eq!(svc.dispatch_turn(chat.id, wid, plain, None, ctx(false)).unwrap(), Step::Run);
+    }
+
+    /// A contested claim that doesn't settle in time (no relay round trip)
+    /// is `Unconfirmed`, never a silent `Run`; Stop abandons the wait.
+    #[test]
+    fn an_unsettled_contested_claim_is_unconfirmed_not_run() {
+        use ligus_core::dispatch::{Coverage, Step, SETTLE_TIMEOUT};
+        fn live(_: Uuid) -> bool {
+            true
+        }
+        let ctx = || DispatchCtx { eligible: true, coverage: Coverage::NoRepo, waited: std::time::Duration::ZERO, holder_live: &live, contested: true };
+        let (mut svc, _pk) = service();
+        let wid = Uuid::new_v4();
+        let chat = svc.create_chat("A", wid, "anthropic").unwrap();
+        let trigger = svc.post_user_message(chat.id, wid, "@pool go").unwrap().id;
+        assert!(matches!(svc.dispatch_contested(chat.id, wid, trigger, None, ctx()).unwrap(), Contested::Step(Step::Wait(_))));
+        // The relay never acknowledged it: the wait runs out.
+        let key = ligus_core::turn_claim_key(trigger, None);
+        let past = std::time::Instant::now().checked_sub(SETTLE_TIMEOUT + std::time::Duration::from_secs(1)).unwrap();
+        svc.settling.get_mut(&key).unwrap().1 = past;
+        assert_eq!(svc.dispatch_contested(chat.id, wid, trigger, None, ctx()).unwrap(), Contested::Unconfirmed);
+        assert!(!svc.settling(trigger, None));
+        // Stop while it waits: the wait is dropped.
+        assert!(matches!(svc.dispatch_contested(chat.id, wid, trigger, None, ctx()).unwrap(), Contested::Step(Step::Wait(_))));
+        svc.abandon_settling(trigger, None);
+        assert!(!svc.settling(trigger, None));
     }
 
     /// A turn's takeover age is read from its trigger's signed envelope

@@ -1,10 +1,10 @@
 import { useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { getAppSettings, getChat, getGitStatus, listAsks, presenceList, syncStatus } from "@/lib/ipc";
+import { useAppSettings, useAsks, useChat, useChatGitStatus, usePresence, useSyncStatus } from "@/lib/queries";
 import { deriveParticipants, participantGroups, participantStateLabel, participantsSummary, type Participant } from "@/lib/participants";
 import { Avatar } from "@/components/Avatar";
 import { ChatRepoChip } from "@/components/ChatRepoChip";
 import { IconBranch, IconChevronDown, IconChevronRight, IconDiffFile, IconGauge, IconX } from "@/lib/icons";
+import { transcriptTurn, turnScrollBehavior } from "@/lib/nav";
 
 /// A quiet column beside the chat: where its work lives (branch, changes,
 /// context), what waits on you in it, and who is in it. Every number is one
@@ -21,21 +21,17 @@ export function ChatContextCard({
   onOpenDiff: () => void;
   onOpenContext: () => void;
 }) {
-  const settings = useQuery({ queryKey: ["settings"], queryFn: getAppSettings });
-  const chat = useQuery({ queryKey: ["chat", sessionId], queryFn: () => getChat(sessionId) });
-  const asks = useQuery({ queryKey: ["asks", sessionId], queryFn: () => listAsks(sessionId), refetchInterval: 4000 });
-  const sync = useQuery({ queryKey: ["sync-status"], queryFn: syncStatus });
+  const settings = useAppSettings();
+  const chat = useChat(sessionId);
+  const asks = useAsks(sessionId, { refetchInterval: 4000 });
+  const sync = useSyncStatus();
   const relay = Boolean(sync.data?.relayConfigured);
-  const presence = useQuery({
-    queryKey: ["presence", sessionId],
-    queryFn: presenceList,
+  const presence = usePresence(sessionId, {
     enabled: relay,
     refetchInterval: relay ? 3000 : false,
   });
   const root = settings.data?.workspaceRoot ?? "";
-  const git = useQuery({
-    queryKey: ["git-status", "chat", sessionId, root],
-    queryFn: getGitStatus,
+  const git = useChatGitStatus(sessionId, root, {
     enabled: root.trim().length > 0,
     staleTime: 15_000,
   });
@@ -60,8 +56,17 @@ export function ChatContextCard({
   const branch = git.data?.branch ?? null;
   const dirty = git.data?.dirtyCount ?? 0;
 
-  const scrollToAsk = (askId: string) =>
-    document.querySelector(`[data-ask-id="${CSS.escape(askId)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const scrollToAsk = (askId: string) => {
+    const sel = `[data-ask-id="${CSS.escape(askId)}"]`;
+    // A long transcript renders only turns near its view: bring the asking
+    // turn in first when its card isn't rendered.
+    if (!document.querySelector(sel)) {
+      const turnId = waiting.find((a) => a.askId === askId)?.turnId;
+      if (turnId) transcriptTurn(turnId);
+    }
+    const card = document.querySelector(sel);
+    card?.scrollIntoView({ behavior: turnScrollBehavior(card), block: "center" });
+  };
   const summary = participantsSummary(people);
   const groups = participantGroups(people);
   const askFor = (name: string) => waiting.find((a) => a.agentName.replace(/^@/, "").toLowerCase() === name.replace(/^@/, "").toLowerCase());
