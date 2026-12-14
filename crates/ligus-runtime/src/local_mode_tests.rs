@@ -257,7 +257,7 @@ fn a_cancelled_rules_confirmation_after_turning_on_is_offered_again_and_fixes_sh
     // Each registration's own assertion succeeds; the one after it that
     // names the rules again is cancelled every time.
     let prove = |req: &crate::chat_service::PresenceRequest| {
-        if asked.fetch_add(1, Ordering::SeqCst) % 2 == 0 {
+        if asked.fetch_add(1, Ordering::SeqCst).is_multiple_of(2) {
             Ok(key.get(&req.challenge))
         } else {
             Err("cancelled".to_string())
