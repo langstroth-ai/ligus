@@ -1072,14 +1072,17 @@ impl ChatService {
                 config.map(|c| c.authz.rules).unwrap_or_default()
             )));
         }
+        // The chat's cached fold, shared (only read here).
+        let chat_fold;
         let fold = if env.session_id == config_id {
-            config.cloned()
+            config
         } else {
             let ws = match config {
                 Some(_) => ligus_core::WorkspaceAuthz::Timeline(timeline),
                 None => ligus_core::WorkspaceAuthz::NoConfigLog,
             };
-            self.store.load_session_authorized(env.workspace_id, env.session_id, self.trusted_founder.as_deref(), self.local_workspace_id, ws)?
+            chat_fold = self.store.load_session_shared(env.workspace_id, env.session_id, self.trusted_founder.as_deref(), self.local_workspace_id, ws)?;
+            chat_fold.as_deref()
         };
         // A brand-new log (its seed) has nothing to judge against yet.
         let Some(fold) = fold else { return Ok(()) };
@@ -1088,7 +1091,7 @@ impl ChatService {
             return Err(ChatError::Unauthorized("the workspace configuration hasn't synced to this device yet".into()));
         }
         let ctx = authz::Ctx {
-            fold: &fold,
+            fold,
             running: timeline.current(),
             workspace: is_chat.then(|| timeline.current()),
             trusted: false,

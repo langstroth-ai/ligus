@@ -2098,7 +2098,43 @@ fn id_bound_record(payload: &SessionEvent, event_id: Uuid) -> bool {
     matches!(payload, SessionEvent::FlowRecorded { record } if crate::memory::bound_event_id(record) == Some(event_id))
 }
 
-fn fold_pass(
+/// What a fold pass carries from one event to the next.
+struct PassRun {
+    session: ChatSession,
+    tracker: crate::authz::RosterTracker,
+    /// Each voter's last folded vote per proposal: its lamport and whether
+    /// it approved (see the concurrent-vote rule in [`fold_event`]).
+    last_vote: std::collections::HashMap<(Uuid, String), (u64, bool)>,
+    /// Account-key registrations left out of the account-key rules.
+    dropped_registrations: std::collections::BTreeSet<crate::copies::CopyRef>,
+    /// The events each cut covers on this log.
+    cut_cover: Vec<std::collections::BTreeSet<(Option<Uuid>, Uuid)>>,
+}
+
+impl PassRun {
+    /// Whether folding more events on top of this state, once
+    /// [`finish_pass`] has run on it, is what folding them before it would
+    /// be: it only sets the rules on a chat log whose agents' gone flags
+    /// already hold.
+    fn extensible(&self) -> bool {
+        self.session.id != crate::channel::workspace_config_session_id(self.session.workspace_id)
+            && self.dropped_registrations.is_empty()
+            && self.session.workspace_agents.iter().all(|a| a.host_gone == a.is_host_gone())
+    }
+}
+
+/// What every event of a fold pass is judged with.
+#[derive(Clone, Copy)]
+struct PassCtx<'a> {
+    trusted_workspace: Option<Uuid>,
+    workspace: WorkspaceAuthz<'a>,
+    checked: bool,
+    left_out: LeftOut<'a>,
+}
+
+/// A fold pass up to its last event: the state [`finish_pass`] completes
+/// (and [`ChatFold`] keeps). `None` as [`fold_pass`].
+fn fold_pass_run(
     envelopes: &[SessionEventEnvelope],
     trusted_founder: Option<&str>,
     trusted_workspace: Option<Uuid>,
@@ -2106,8 +2142,8 @@ fn fold_pass(
     mut timeline: Option<&mut crate::authz::ConfigTimeline>,
     mut decisions: Option<&mut std::collections::BTreeMap<crate::copies::CopyRef, Verdict>>,
     left_out: LeftOut<'_>,
-) -> Option<ChatSession> {
-    use crate::authz::{self, Decision, HeldEvent, HoldReason};
+) -> Option<PassRun> {
+    use crate::authz;
     let LeftOut { cut: cut_denied, bounds, copies } = left_out;
     use crate::lamport::Plausibility;
 
@@ -2222,7 +2258,7 @@ fn fold_pass(
     }
     // Each voter's last folded vote per proposal: its lamport and whether it
     // approved (see the concurrent-vote rule below).
-    let mut last_vote: std::collections::HashMap<(Uuid, String), (u64, bool)> = std::collections::HashMap::new();
+    let last_vote: std::collections::HashMap<(Uuid, String), (u64, bool)> = std::collections::HashMap::new();
     if let Some(t) = timeline.as_deref_mut() {
         *t = authz::ConfigTimeline::begin(tracker.state.clone());
         for e in ordered.iter().filter(|e| bounds.of_env(e) != Plausibility::Implausible) {
@@ -2245,511 +2281,535 @@ fn fold_pass(
         }
         _ => Vec::new(),
     };
+    let mut run = PassRun { session, tracker, last_vote, dropped_registrations, cut_cover };
+    let cx = PassCtx { trusted_workspace, workspace, checked, left_out };
     for env in &ordered[base + 1..] {
-        // A lamport its log can't account for (see `crate::lamport`): denied,
-        // and not a position anything can name.
-        let plausibility = bounds.of_env(env);
-        let copy = copies.kept(env);
-        if plausibility == Plausibility::Implausible {
-            if let Some(d) = decisions.as_deref_mut() {
-                d.insert(copy, Verdict::Denied);
-            }
-            continue;
+        fold_event(&mut run, env, &cx, timeline.as_deref_mut(), decisions.as_deref_mut());
+    }
+    if let Some(t) = timeline {
+        t.set_anchors(run.tracker.key_anchors());
+    }
+    Some(run)
+}
+
+/// One event of a fold pass, folded on top of `run` (see [`fold_pass_run`]).
+fn fold_event(
+    run: &mut PassRun,
+    env: &SessionEventEnvelope,
+    cx: &PassCtx<'_>,
+    mut timeline: Option<&mut crate::authz::ConfigTimeline>,
+    mut decisions: Option<&mut std::collections::BTreeMap<crate::copies::CopyRef, Verdict>>,
+) {
+    use crate::authz::{self, Decision, HeldEvent, HoldReason};
+    use crate::lamport::Plausibility;
+    let PassCtx { trusted_workspace, workspace, checked, left_out: LeftOut { cut: cut_denied, bounds, copies } } = *cx;
+    let PassRun { session, tracker, last_vote, dropped_registrations, cut_cover } = run;
+    // A lamport its log can't account for (see `crate::lamport`): denied,
+    // and not a position anything can name.
+    let plausibility = bounds.of_env(env);
+    let copy = copies.kept(env);
+    if plausibility == Plausibility::Implausible {
+        if let Some(d) = decisions.as_deref_mut() {
+            d.insert(copy, Verdict::Denied);
         }
-        let trusted = trusted_workspace == Some(env.workspace_id);
-        let author = env.actor_stamp.as_ref().map(|s| s.actor.id.as_str()).unwrap_or("");
-        let mut allowed = false;
-        let mut held = false;
-        'judge: {
-            if cut_denied.contains(&copy) {
-                break 'judge;
+        return;
+    }
+    let trusted = trusted_workspace == Some(env.workspace_id);
+    let author = env.actor_stamp.as_ref().map(|s| s.actor.id.as_str()).unwrap_or("");
+    let mut allowed = false;
+    let mut held = false;
+    'judge: {
+        if cut_denied.contains(&copy) {
+            break 'judge;
+        }
+        // A record known by the event that made it (a new memory entry
+        // or a memory proposal, `crate::memory::bound_event_id`) under an
+        // id more than one signer holds: every copy is denied, as two
+        // events under one id were before copies were told apart. One
+        // signer can't take another's new entry or proposal (and its
+        // acceptance) by signing under its id.
+        if copy.1 != 0 && id_bound_record(&env.payload, env.event_id) {
+            break 'judge;
+        }
+        // Its log head isn't here yet: held until it arrives.
+        if plausibility == Plausibility::Unresolved {
+            let (proposal_id, set_id) = authz::subject_of(&env.payload);
+            session.authz.held.push(HeldEvent { event_id: env.event_id, reason: HoldReason::LogHeadAhead, proposal_id, set_id });
+            held = true;
+            break 'judge;
+        }
+        if let SessionEvent::SessionSnapshot { session: snap } = &env.payload {
+            // A non-seed snapshot is a full-state overwrite folded mid-stream (a
+            // compaction checkpoint). Gate it like governance: its author must be
+            // an Owner and it must not re-found the workspace or elevate anyone
+            // (see authorization::nonseed_snapshot_authorized). `apply` folds a
+            // non-seed snapshot as a no-op today, so this is defense-in-depth.
+            if crate::authorization::nonseed_snapshot_authorized(snap, author, session) {
+                session.updated_at = env.timestamp;
+                allowed = true;
             }
-            // A record known by the event that made it (a new memory entry
-            // or a memory proposal, `crate::memory::bound_event_id`) under an
-            // id more than one signer holds: every copy is denied, as two
-            // events under one id were before copies were told apart. One
-            // signer can't take another's new entry or proposal (and its
-            // acceptance) by signing under its id.
-            if copy.1 != 0 && id_bound_record(&env.payload, env.event_id) {
-                break 'judge;
-            }
-            // Its log head isn't here yet: held until it arrives.
-            if plausibility == Plausibility::Unresolved {
+            break 'judge;
+        }
+        // The workspace position of a chat event that needs the roster.
+        let mut at = None;
+        // Every chat event of a checked fold has a position: its author
+        // must be a member there, and some kinds need more (see authz).
+        if checked && !trusted {
+            let hold = match workspace {
+                WorkspaceAuthz::NoConfigLog => Some(HoldReason::NoConfigLog),
+                WorkspaceAuthz::Timeline(t) => {
+                    // Every 0.1 author stamps the frontier; one without it
+                    // can't be placed and is refused.
+                    let Some(mut f) = env.actor_stamp.as_ref().and_then(|s| s.cfg_frontier) else {
+                        break 'judge;
+                    };
+                    // A cut member's or device's event its cut's
+                    // watermark doesn't cover is judged as of the cut,
+                    // whatever frontier it claims; a revoked device's
+                    // never folds (Phase A, item 2).
+                    for (cut, covered) in t.cuts().iter().zip(cut_cover.iter()) {
+                        if !cut.applies(env) || covered.contains(&(env.signer_device_id, env.event_id)) {
+                            continue;
+                        }
+                        if matches!(cut.kind, authz::CutKind::Revoked(_)) {
+                            break 'judge;
+                        }
+                        if cut.frontier() > f {
+                            f = cut.frontier();
+                        }
+                    }
+                    match t.at(f) {
+                        Ok(r) => {
+                            at = Some(r);
+                            None
+                        }
+                        Err(Some(h)) => Some(h),
+                        // A frontier naming a held event under the wrong
+                        // lamport is forged.
+                        Err(None) => break 'judge,
+                    }
+                }
+                WorkspaceAuthz::Unchecked => None,
+            };
+            if let Some(reason) = hold {
                 let (proposal_id, set_id) = authz::subject_of(&env.payload);
-                session.authz.held.push(HeldEvent { event_id: env.event_id, reason: HoldReason::LogHeadAhead, proposal_id, set_id });
+                session.authz.held.push(HeldEvent { event_id: env.event_id, reason, proposal_id, set_id });
                 held = true;
                 break 'judge;
             }
-            if let SessionEvent::SessionSnapshot { session: snap } = &env.payload {
-                // A non-seed snapshot is a full-state overwrite folded mid-stream (a
-                // compaction checkpoint). Gate it like governance: its author must be
-                // an Owner and it must not re-found the workspace or elevate anyone
-                // (see authorization::nonseed_snapshot_authorized). `apply` folds a
-                // non-seed snapshot as a no-op today, so this is defense-in-depth.
-                if crate::authorization::nonseed_snapshot_authorized(snap, author, &session) {
-                    session.updated_at = env.timestamp;
-                    allowed = true;
+        }
+        let ctx = authz::Ctx { fold: session, running: &tracker.state, workspace: at, trusted, checked };
+        if authz::authorize(env, &ctx) != Decision::Allow {
+            break 'judge;
+        }
+        allowed = true;
+        // Phase A, item 2: record a removal, demotion or revocation.
+        if let Some(t) = timeline.as_deref_mut() {
+            // Leaving or demoting yourself is not a cut: its watermark
+            // would be the subject's own word, and an empty one would
+            // retroactively deny everything they did (members they
+            // added included). What they could backdate afterwards they
+            // could have done before leaving.
+            let author = env.actor_stamp.as_ref().map(|s| s.actor.id.as_str()).unwrap_or("");
+            let cut = match &env.payload {
+                SessionEvent::MemberRemoved { member_id, .. } | SessionEvent::MemberRoleChanged { change: MemberRoleChange { member_id, .. }, .. }
+                    if member_id == author =>
+                {
+                    None
                 }
-                break 'judge;
-            }
-            // The workspace position of a chat event that needs the roster.
-            let mut at = None;
-            // Every chat event of a checked fold has a position: its author
-            // must be a member there, and some kinds need more (see authz).
-            if checked && !trusted {
-                let hold = match workspace {
-                    WorkspaceAuthz::NoConfigLog => Some(HoldReason::NoConfigLog),
-                    WorkspaceAuthz::Timeline(t) => {
-                        // Every 0.1 author stamps the frontier; one without it
-                        // can't be placed and is refused.
-                        let Some(mut f) = env.actor_stamp.as_ref().and_then(|s| s.cfg_frontier) else {
-                            break 'judge;
-                        };
-                        // A cut member's or device's event its cut's
-                        // watermark doesn't cover is judged as of the cut,
-                        // whatever frontier it claims; a revoked device's
-                        // never folds (Phase A, item 2).
-                        for (cut, covered) in t.cuts().iter().zip(&cut_cover) {
-                            if !cut.applies(env) || covered.contains(&(env.signer_device_id, env.event_id)) {
-                                continue;
-                            }
-                            if matches!(cut.kind, authz::CutKind::Revoked(_)) {
-                                break 'judge;
-                            }
-                            if cut.frontier() > f {
-                                f = cut.frontier();
-                            }
-                        }
-                        match t.at(f) {
-                            Ok(r) => {
-                                at = Some(r);
-                                None
-                            }
-                            Err(Some(h)) => Some(h),
-                            // A frontier naming a held event under the wrong
-                            // lamport is forged.
-                            Err(None) => break 'judge,
-                        }
-                    }
-                    WorkspaceAuthz::Unchecked => None,
-                };
-                if let Some(reason) = hold {
-                    let (proposal_id, set_id) = authz::subject_of(&env.payload);
-                    session.authz.held.push(HeldEvent { event_id: env.event_id, reason, proposal_id, set_id });
-                    held = true;
-                    break 'judge;
-                }
-            }
-            let ctx = authz::Ctx { fold: &session, running: &tracker.state, workspace: at, trusted, checked };
-            if authz::authorize(env, &ctx) != Decision::Allow {
-                break 'judge;
-            }
-            allowed = true;
-            // Phase A, item 2: record a removal, demotion or revocation.
-            if let Some(t) = timeline.as_deref_mut() {
-                // Leaving or demoting yourself is not a cut: its watermark
-                // would be the subject's own word, and an empty one would
-                // retroactively deny everything they did (members they
-                // added included). What they could backdate afterwards they
-                // could have done before leaving.
-                let author = env.actor_stamp.as_ref().map(|s| s.actor.id.as_str()).unwrap_or("");
-                let cut = match &env.payload {
-                    SessionEvent::MemberRemoved { member_id, .. } | SessionEvent::MemberRoleChanged { change: MemberRoleChange { member_id, .. }, .. }
-                        if member_id == author =>
-                    {
-                        None
-                    }
-                    // Nor is a device revoking itself (its watermark would be
-                    // its own word; another device of the account revoking it
-                    // is a cut).
-                    SessionEvent::DeviceRevoked { device_id, .. } if env.signer_device_id == Some(*device_id) => None,
-                    SessionEvent::MemberRemoved { member_id, watermark } => Some((
-                        authz::CutKind::Removed(member_id.clone()),
-                        tracker
-                            .state
-                            .agent_keys
-                            .iter()
-                            .filter(|(_, k)| tracker.state.agents.get(&k.agent_id).is_some_and(|a| a.owner == *member_id))
-                            .map(|(id, _)| *id)
-                            .collect(),
-                        watermark.clone(),
-                    )),
-                    SessionEvent::MemberRoleChanged { change, watermark }
-                        if change.new_role.rank() < session.role_of(&change.member_id).rank() =>
-                    {
-                        Some((authz::CutKind::Demoted(change.member_id.clone()), Default::default(), watermark.clone()))
-                    }
-                    SessionEvent::DeviceRevoked { device_id, watermark } => {
-                        Some((authz::CutKind::Revoked(*device_id), Default::default(), watermark.clone()))
-                    }
-                    _ => None,
-                };
-                if let Some((kind, agent_keys, watermark)) = cut {
-                    t.push_cut(authz::Cut { key: env.canonical_key(), copy: copy.1, kind, agent_keys, watermark });
-                }
-            }
-            // Checked-fold rewrites: votes carry the signer's real role, and an
-            // upsert never asserts votes or status.
-            let rewritten;
-            let payload = match &env.payload {
-                SessionEvent::ProposalUpserted { proposal } if checked && !trusted => {
-                    let existing = session.proposals.iter().find(|p| p.id == proposal.id);
-                    let mut p = authz::votes::normalize_upsert(existing, proposal);
-                    if let WorkspaceAuthz::Timeline(t) = workspace {
-                        authz::votes::hold_to_core_bar(&mut p, &t.current().zones);
-                    }
-                    rewritten = SessionEvent::ProposalUpserted { proposal: p };
-                    &rewritten
-                }
-                // A lockdown is known by the event that raised it (what a
-                // clear names).
-                SessionEvent::ChatLockdownRaised { chat_id, lockdown } => {
-                    let mut lockdown = lockdown.clone();
-                    lockdown.raise_event_id = Some(env.event_id);
-                    rewritten = SessionEvent::ChatLockdownRaised { chat_id: *chat_id, lockdown };
-                    &rewritten
-                }
-                SessionEvent::ProposalVoteCast { proposal_id, approval } if checked && !trusted => {
-                    let mut approval = approval.clone();
-                    if let Some(role) = at.and_then(|r| authz::counted_role(r, author)) {
-                        approval.role = role;
-                    }
-                    rewritten = SessionEvent::ProposalVoteCast { proposal_id: *proposal_id, approval };
-                    &rewritten
-                }
-                // A comment carries its signer's real role, as a vote does.
-                SessionEvent::ProposalRefined { proposal_id, refinement } if checked && !trusted => {
-                    let mut refinement = refinement.clone();
-                    if let Some(role) = at.and_then(|r| authz::counted_role(r, author)) {
-                        refinement.role = role;
-                    }
-                    rewritten = SessionEvent::ProposalRefined { proposal_id: *proposal_id, refinement };
-                    &rewritten
-                }
-                other => other,
-            };
-            // Who wrote each comment (see `AuthzState::refinement_authors`).
-            if trusted || checked {
-                if let SessionEvent::ProposalRefined { proposal_id, refinement } = payload {
-                    let first = session
-                        .proposals
+                // Nor is a device revoking itself (its watermark would be
+                // its own word; another device of the account revoking it
+                // is a cut).
+                SessionEvent::DeviceRevoked { device_id, .. } if env.signer_device_id == Some(*device_id) => None,
+                SessionEvent::MemberRemoved { member_id, watermark } => Some((
+                    authz::CutKind::Removed(member_id.clone()),
+                    tracker
+                        .state
+                        .agent_keys
                         .iter()
-                        .find(|p| p.id == *proposal_id)
-                        .is_some_and(|p| !p.refinements.iter().any(|r| r.id == refinement.id));
-                    if first && refinement.actor_id == author {
-                        session.authz.refinement_authors.insert(refinement.id, author.to_string());
-                    }
+                        .filter(|(_, k)| tracker.state.agents.get(&k.agent_id).is_some_and(|a| a.owner == *member_id))
+                        .map(|(id, _)| *id)
+                        .collect(),
+                    watermark.clone(),
+                )),
+                SessionEvent::MemberRoleChanged { change, watermark }
+                    if change.new_role.rank() < session.role_of(&change.member_id).rank() =>
+                {
+                    Some((authz::CutKind::Demoted(change.member_id.clone()), Default::default(), watermark.clone()))
+                }
+                SessionEvent::DeviceRevoked { device_id, watermark } => {
+                    Some((authz::CutKind::Revoked(*device_id), Default::default(), watermark.clone()))
+                }
+                _ => None,
+            };
+            if let Some((kind, agent_keys, watermark)) = cut {
+                t.push_cut(authz::Cut { key: env.canonical_key(), copy: copy.1, kind, agent_keys, watermark });
+            }
+        }
+        // Checked-fold rewrites: votes carry the signer's real role, and an
+        // upsert never asserts votes or status.
+        let rewritten;
+        let payload = match &env.payload {
+            SessionEvent::ProposalUpserted { proposal } if checked && !trusted => {
+                let existing = session.proposals.iter().find(|p| p.id == proposal.id);
+                let mut p = authz::votes::normalize_upsert(existing, proposal);
+                if let WorkspaceAuthz::Timeline(t) = workspace {
+                    authz::votes::hold_to_core_bar(&mut p, &t.current().zones);
+                }
+                rewritten = SessionEvent::ProposalUpserted { proposal: p };
+                &rewritten
+            }
+            // A lockdown is known by the event that raised it (what a
+            // clear names).
+            SessionEvent::ChatLockdownRaised { chat_id, lockdown } => {
+                let mut lockdown = lockdown.clone();
+                lockdown.raise_event_id = Some(env.event_id);
+                rewritten = SessionEvent::ChatLockdownRaised { chat_id: *chat_id, lockdown };
+                &rewritten
+            }
+            SessionEvent::ProposalVoteCast { proposal_id, approval } if checked && !trusted => {
+                let mut approval = approval.clone();
+                if let Some(role) = at.and_then(|r| authz::counted_role(r, author)) {
+                    approval.role = role;
+                }
+                rewritten = SessionEvent::ProposalVoteCast { proposal_id: *proposal_id, approval };
+                &rewritten
+            }
+            // A comment carries its signer's real role, as a vote does.
+            SessionEvent::ProposalRefined { proposal_id, refinement } if checked && !trusted => {
+                let mut refinement = refinement.clone();
+                if let Some(role) = at.and_then(|r| authz::counted_role(r, author)) {
+                    refinement.role = role;
+                }
+                rewritten = SessionEvent::ProposalRefined { proposal_id: *proposal_id, refinement };
+                &rewritten
+            }
+            other => other,
+        };
+        // Who wrote each comment (see `AuthzState::refinement_authors`).
+        if trusted || checked {
+            if let SessionEvent::ProposalRefined { proposal_id, refinement } = payload {
+                let first = session
+                    .proposals
+                    .iter()
+                    .find(|p| p.id == *proposal_id)
+                    .is_some_and(|p| !p.refinements.iter().any(|r| r.id == refinement.id));
+                if first && refinement.actor_id == author {
+                    session.authz.refinement_authors.insert(refinement.id, author.to_string());
                 }
             }
-            if let SessionEvent::ChatLockdownRaised { lockdown, .. } = payload {
-                session.authz.lockdown_raisers.entry(lockdown.raise_event_id.unwrap_or(lockdown.id)).or_insert_with(|| author.to_string());
-            }
-            if checked && !trusted {
-                if let SessionEvent::MessageAppended { message } = payload {
-                    session.authz.message_authors.entry(message.id).or_insert_with(|| author.to_string());
-                    if let Some(r) = at {
-                        session.authz.message_rules.entry(message.id).or_insert(r.rules);
-                    }
+        }
+        if let SessionEvent::ChatLockdownRaised { lockdown, .. } = payload {
+            session.authz.lockdown_raisers.entry(lockdown.raise_event_id.unwrap_or(lockdown.id)).or_insert_with(|| author.to_string());
+        }
+        if checked && !trusted {
+            if let SessionEvent::MessageAppended { message } = payload {
+                session.authz.message_authors.entry(message.id).or_insert_with(|| author.to_string());
+                if let Some(r) = at {
+                    session.authz.message_rules.entry(message.id).or_insert(r.rules);
                 }
             }
-            // The turns a person wrote themselves (see
-            // `AuthzState::person_messages`).
-            if trusted || checked {
-                let personal = env.actor_stamp.as_ref().is_some_and(|s| s.actor.kind == crate::identity::ActorKind::Human && !s.runtime_effect);
-                let touched = match payload {
-                    SessionEvent::MessageAppended { message } => Some((message.id, message.role == crate::chat::MessageRole::User)),
-                    SessionEvent::MessageChunkReceived { message_id, .. } | SessionEvent::MessageCompleted { message_id, .. } => Some((*message_id, false)),
-                    _ => None,
-                };
-                if let Some((id, user_turn)) = touched {
-                    let first_author = session.authz.message_authors.get(&id).is_none_or(|a| a == author);
-                    if personal && user_turn && first_author && !session.messages.iter().any(|m| m.id == id && !session.authz.person_messages.contains_key(&id)) {
-                        session.authz.person_messages.insert(id, author.to_string());
-                    } else {
-                        session.authz.person_messages.remove(&id);
-                    }
+        }
+        // The turns a person wrote themselves (see
+        // `AuthzState::person_messages`).
+        if trusted || checked {
+            let personal = env.actor_stamp.as_ref().is_some_and(|s| s.actor.kind == crate::identity::ActorKind::Human && !s.runtime_effect);
+            let touched = match payload {
+                SessionEvent::MessageAppended { message } => Some((message.id, message.role == crate::chat::MessageRole::User)),
+                SessionEvent::MessageChunkReceived { message_id, .. } | SessionEvent::MessageCompleted { message_id, .. } => Some((*message_id, false)),
+                _ => None,
+            };
+            if let Some((id, user_turn)) = touched {
+                let first_author = session.authz.message_authors.get(&id).is_none_or(|a| a == author);
+                if personal && user_turn && first_author && !session.messages.iter().any(|m| m.id == id && !session.authz.person_messages.contains_key(&id)) {
+                    session.authz.person_messages.insert(id, author.to_string());
+                } else {
+                    session.authz.person_messages.remove(&id);
                 }
             }
-            if let SessionEvent::ProposalApplyRequested { request } = payload {
-                session.authz.apply_requesters.entry(request.id).or_insert_with(|| author.to_string());
+        }
+        if let SessionEvent::ProposalApplyRequested { request } = payload {
+            session.authz.apply_requesters.entry(request.id).or_insert_with(|| author.to_string());
+        }
+        // The rules in force at this event's position: the config log's
+        // own so far, or the workspace's at a chat event's frontier.
+        let rules_at = at.map(|r| r.rules).unwrap_or(tracker.state.rules);
+        let run_rules = if rules_at >= authz::RULES_V4 { crate::agent_run::RunRules::Full } else { crate::agent_run::RunRules::Mirror };
+        // Attachments (issue #118) are folded with their signed author.
+        match payload {
+            SessionEvent::AttachmentShared { attachment } => {
+                let stamp = env.actor_stamp.as_ref();
+                let author_kind = at
+                    .and_then(|r| r.members.get(author))
+                    .map(|m| m.kind)
+                    .or_else(|| stamp.map(|s| s.actor.kind))
+                    .unwrap_or(crate::identity::ActorKind::Human);
+                session.attachments.entry(attachment.id).or_insert_with(|| crate::attachment::SharedAttachment {
+                    attachment: attachment.clone(),
+                    author: author.to_string(),
+                    author_kind,
+                    author_name: stamp.map(|s| s.actor.display_name.clone()).unwrap_or_default(),
+                    author_account: stamp.and_then(|s| s.actor.account_id),
+                    signer_device: env.signer_device_id,
+                    event_id: env.event_id,
+                    shared_at: env.timestamp,
+                    deleted: false,
+                });
             }
-            // The rules in force at this event's position: the config log's
-            // own so far, or the workspace's at a chat event's frontier.
-            let rules_at = at.map(|r| r.rules).unwrap_or(tracker.state.rules);
-            let run_rules = if rules_at >= authz::RULES_V4 { crate::agent_run::RunRules::Full } else { crate::agent_run::RunRules::Mirror };
-            // Attachments (issue #118) are folded with their signed author.
-            match payload {
-                SessionEvent::AttachmentShared { attachment } => {
-                    let stamp = env.actor_stamp.as_ref();
-                    let author_kind = at
-                        .and_then(|r| r.members.get(author))
-                        .map(|m| m.kind)
-                        .or_else(|| stamp.map(|s| s.actor.kind))
-                        .unwrap_or(crate::identity::ActorKind::Human);
-                    session.attachments.entry(attachment.id).or_insert_with(|| crate::attachment::SharedAttachment {
-                        attachment: attachment.clone(),
-                        author: author.to_string(),
-                        author_kind,
-                        author_name: stamp.map(|s| s.actor.display_name.clone()).unwrap_or_default(),
-                        author_account: stamp.and_then(|s| s.actor.account_id),
-                        signer_device: env.signer_device_id,
+            SessionEvent::AttachmentDeleted { attachment_id } => {
+                if let Some(a) = session.attachments.get_mut(attachment_id) {
+                    a.deleted = true;
+                }
+            }
+            // Render-only (identity model v2, 5 and 6): last writer wins
+            // per field in fold order.
+            SessionEvent::ProfileUpdated { profile } => {
+                session.profiles.entry(profile.account_id).or_default().apply(profile, env.event_id);
+            }
+            // A member asked to leave (workspace model v3, 10.4): who,
+            // when, and from which device. Display only under rules 3.
+            // Rules 4 (G4): a removal, judged like a self-removal (never a
+            // cut: the leaver's own watermark erases nothing). The record
+            // stays for display.
+            SessionEvent::MemberLeft { member_id, account_id, .. } => {
+                if session.members.iter().any(|m| &m.id == member_id) {
+                    if rules_at >= authz::RULES_V4 {
+                        session.apply(&SessionEvent::MemberRemoved { member_id: member_id.clone(), watermark: Vec::new() });
+                    }
+                    session.left.entry(member_id.clone()).or_insert(crate::leave::Left {
+                        account_id: *account_id,
+                        at: env.timestamp,
                         event_id: env.event_id,
-                        shared_at: env.timestamp,
-                        deleted: false,
+                        device_id: env.signer_device_id,
                     });
                 }
-                SessionEvent::AttachmentDeleted { attachment_id } => {
-                    if let Some(a) = session.attachments.get_mut(attachment_id) {
-                        a.deleted = true;
-                    }
-                }
-                // Render-only (identity model v2, 5 and 6): last writer wins
-                // per field in fold order.
-                SessionEvent::ProfileUpdated { profile } => {
-                    session.profiles.entry(profile.account_id).or_default().apply(profile, env.event_id);
-                }
-                // A member asked to leave (workspace model v3, 10.4): who,
-                // when, and from which device. Display only under rules 3.
-                // Rules 4 (G4): a removal, judged like a self-removal (never a
-                // cut: the leaver's own watermark erases nothing). The record
-                // stays for display.
-                SessionEvent::MemberLeft { member_id, account_id, .. } => {
-                    if session.members.iter().any(|m| &m.id == member_id) {
-                        if rules_at >= authz::RULES_V4 {
-                            session.apply(&SessionEvent::MemberRemoved { member_id: member_id.clone(), watermark: Vec::new() });
-                        }
-                        session.left.entry(member_id.clone()).or_insert(crate::leave::Left {
-                            account_id: *account_id,
-                            at: env.timestamp,
-                            event_id: env.event_id,
-                            device_id: env.signer_device_id,
-                        });
-                    }
-                }
-                // "Run here this time" (rules 4, G14): the first allowed
-                // delegation of a turn is the one in force.
-                SessionEvent::TurnDelegated { trigger_id, agent_id, device_id } if rules_at >= authz::RULES_V4 => {
-                    session
-                        .authz
-                        .delegations
-                        .entry(*trigger_id)
-                        .or_insert(authz::Delegation { agent_id: *agent_id, device_id: *device_id, event_id: env.event_id });
-                }
-                SessionEvent::DeviceLabelSet { label } => {
-                    session.device_label_set.insert(
-                        (label.device_id, label.account_id),
-                        crate::profile::LabelSet { at: env.timestamp, by: env.signer_device_id },
-                    );
-                    let per = session.device_labels.entry(label.device_id).or_default();
-                    if label.label.is_empty() {
-                        per.remove(&label.account_id);
-                    } else {
-                        per.insert(label.account_id, label.label.clone());
-                    }
-                    if per.is_empty() {
-                        session.device_labels.remove(&label.device_id);
-                    }
-                }
-                _ => {}
             }
-            // Where content was filed (see `AuthzState::content_frontier`).
-            if checked && !trusted {
-                if let Some(f) = env.actor_stamp.as_ref().and_then(|s| s.cfg_frontier) {
-                    match payload {
-                        SessionEvent::ProposalUpserted { proposal } => {
-                            let changed = session.proposals.iter().find(|p| p.id == proposal.id).is_none_or(|old| {
-                                authz::votes::diff_digest(old) != authz::votes::diff_digest(proposal)
-                            });
-                            if changed {
-                                session.authz.content_frontier.insert(proposal.id, f);
-                            }
-                        }
-                        SessionEvent::ProposalSetOpened { set } => {
-                            session.authz.set_frontier.entry(set.id).or_insert(f);
-                        }
-                        _ => {}
-                    }
-                }
+            // "Run here this time" (rules 4, G14): the first allowed
+            // delegation of a turn is the one in force.
+            SessionEvent::TurnDelegated { trigger_id, agent_id, device_id } if rules_at >= authz::RULES_V4 => {
+                session
+                    .authz
+                    .delegations
+                    .entry(*trigger_id)
+                    .or_insert(authz::Delegation { agent_id: *agent_id, device_id: *device_id, event_id: env.event_id });
             }
-            // Concurrent votes of one voter on one proposal (one lamport: two
-            // of their devices, neither holding the other's vote) are ordered
-            // by event id, which whoever drafts a vote picks (a box drafting
-            // its phone's). So between them a rejection wins, whatever the
-            // ids: an approval at the lamport of the voter's folded rejection
-            // doesn't supersede it. A later vote (a higher lamport, which its
-            // author drafted after holding the earlier one) still does.
-            let superseded = match payload {
-                SessionEvent::ProposalVoteCast { proposal_id, approval } => {
-                    let key = (*proposal_id, approval.actor_id.clone());
-                    let tie = last_vote.get(&key).is_some_and(|(l, approved)| *l == env.lamport && !approved && approval.approved);
-                    if !tie {
-                        last_vote.insert(key, (env.lamport, approval.approved));
-                    }
-                    tie
-                }
-                _ => false,
-            };
-            // Guard folds that need the signed author (dearth-mode joins, verified
-            // votes). Deterministic over the canonical fold like everything above.
-            // Memory and task state fold with their envelope's provenance.
-            let enveloped = match payload {
-                SessionEvent::FlowRecorded { record } => {
-                    // Asks and answers fold with who signed them
-                    // (`flow::asks`), judged at the event's position.
-                    let roster = at.unwrap_or(&tracker.state);
-                    match crate::flow::asks::AskProvenance::of(record, env, &session, roster, trusted) {
-                        Some(mut p) => {
-                            // Rules 4 (G10): eviction by canonical position.
-                            if rules_at >= authz::RULES_V4 {
-                                p.position = Some(env.canonical_key());
-                            }
-                            session.flow.apply_ask(record, &p);
-                            true
-                        }
-                        None => crate::memory::apply_enveloped(&mut session.flow, record, &crate::memory::RevCtx::of(env)),
-                    }
-                }
-                _ => false,
-            };
-            // Settled and archived times (`crate::proposal_archive`): the
-            // event's own recorded time, and who from its signed stamp.
-            let archive_before = crate::proposal_archive::touches_proposals(payload)
-                .then(|| crate::proposal_archive::settled_states(&session));
-            // Rules 4: a box admission an Admin issues for an account no
-            // member holds can let that account's member back in
-            // (`authorization::self_enroll_allowance`).
-            if rules_at >= authz::RULES_V4 && !superseded && !enveloped {
-                if let Some(id) = crate::admission::readmission(payload, &session) {
-                    session.guards.readmissions.insert(id);
-                }
-            }
-            // The workspace's rule for unsandboxed turns counts only from the
-            // Owner at the event's position, and a set without it keeps the
-            // rule in force (sticky). Fold-local: nobody's event is refused.
-            if !superseded {
-                if let SessionEvent::WorkspaceSandboxSet { unsandboxed_turns: Some(rule), .. } = payload {
-                    let roster = at.unwrap_or(&tracker.state);
-                    if roster.members.get(author).is_some_and(|m| m.role == crate::WorkspaceRole::Owner) {
-                        session.guards.unsandboxed_turns = Some(*rule);
-                    }
-                }
-            }
-            if !superseded && !enveloped && !crate::guard::fold_authored(&mut session, payload, author) {
-                let ms = crate::admission::envelope_ms(env);
-                if let SessionEvent::TurnClaimed { trigger_id, device_id, epoch, supersedes, repo_id } = payload {
-                    // The dispatcher's fold (`crate::dispatch`) with the
-                    // claim's signed time and whether the holder it would
-                    // displace is gone at its position.
-                    let holder_gone = session
-                        .turn_claims
-                        .get(trigger_id)
-                        .is_some_and(|h| at.is_some_and(|r| crate::dispatch::holder_gone(r, *h)));
-                    let claim = crate::dispatch::Claim { device: *device_id, epoch: *epoch, supersedes: *supersedes, repo_id: *repo_id };
-                    crate::dispatch::fold_claim_at(&mut session, *trigger_id, claim, crate::dispatch::ClaimAt { ms: Some(ms), holder_gone });
-                } else if let SessionEvent::MessageCompleted { message_id, body, outcome } = payload {
-                    // A streamed reply is posted when it completes: its
-                    // placeholder was appended at the turn's start
-                    // (`ChatMessage::posted_at`), and its outcome folds with
-                    // who signed it (E7). Display state only.
-                    if session.fold_completion(*message_id, body, outcome.as_ref(), Some(env.signer_device_id)) {
-                        if let Some(idx) = session.message_index(*message_id) {
-                            session.messages[idx].completed_at = Some(env.timestamp);
-                        }
-                    }
+            SessionEvent::DeviceLabelSet { label } => {
+                session.device_label_set.insert(
+                    (label.device_id, label.account_id),
+                    crate::profile::LabelSet { at: env.timestamp, by: env.signer_device_id },
+                );
+                let per = session.device_labels.entry(label.device_id).or_default();
+                if label.label.is_empty() {
+                    per.remove(&label.account_id);
                 } else {
-                    session.apply_at(payload, run_rules);
-                    // The reader view of hosts: each host's latest record
-                    // signed by its own device (workspace model v3, 5.1, H11).
-                    crate::workspace_host::fold_signers(&mut session.authz.host_signers, payload, env.signer_device_id);
+                    per.insert(label.account_id, label.label.clone());
                 }
-                // A chunk's signed time (`ChatMessage::last_event_at`): the
-                // latest, whatever order the chunks fold in.
-                if let SessionEvent::MessageChunkReceived { message_id, .. } = payload {
-                    if let Some(idx) = session.message_index(*message_id).filter(|_| env.raw.as_ref().is_none_or(|r| r.timestamp().is_some())) {
-                        let m = &mut session.messages[idx];
-                        m.last_chunk_at = Some(m.last_chunk_at.map_or(env.timestamp, |t| t.max(env.timestamp)));
-                    }
-                }
-                // The first append's signed time (`ChatMessage::appended_at`)
-                // and signer (`ChatMessage::appended_by`).
-                if let SessionEvent::MessageAppended { message } = payload {
-                    if let Some(idx) = session.message_index(message.id) {
-                        // Not for a received envelope that carried no time
-                        // (a legacy one decodes it as "now"): `created_at`.
-                        if env.raw.as_ref().is_none_or(|r| r.timestamp().is_some()) {
-                            session.messages[idx].appended_at.get_or_insert(env.timestamp);
-                        }
-                        if session.messages[idx].appended_by.is_none() {
-                            session.messages[idx].appended_by = env.signer_device_id;
-                        }
-                    }
-                }
-                // The dispatcher's commit (`crate::dispatch`): an answer whose
-                // origin device is the signer (or certified the signing agent
-                // key, as the workspace roster at its position holds it)
-                // commits its turn or is marked superseded.
-                if let SessionEvent::MessageAppended { message } = payload {
-                    let delegations = &session.authz.delegations;
-                    let agent_host = |k: Uuid| {
-                        at.and_then(|r| r.valid_agent_key(k))
-                            .or_else(|| tracker.state.valid_agent_key(k))
-                            // Rules 4: a key of the host one turn was
-                            // delegated to (the fold allowed its answer).
-                            .or_else(|| {
-                                at.filter(|r| r.rules >= authz::RULES_V4)
-                                    .and_then(|r| r.agent_keys.get(&k))
-                                    .filter(|key| delegations.values().any(|d| d.agent_id == key.agent_id && d.device_id == key.host_device_id))
-                            })
-                            .map(|key| key.host_device_id)
-                    };
-                    let origin = message
-                        .origin_device_id
-                        .filter(|o| env.signer_device_id == Some(*o) || env.signer_device_id.and_then(agent_host) == Some(*o));
-                    if let Some(o) = origin {
-                        crate::dispatch::note_answer_at(&mut session, message.id, o, Some(ms));
-                    }
+                if per.is_empty() {
+                    session.device_labels.remove(&label.device_id);
                 }
             }
-            if let Some(before) = archive_before {
-                let account = env
-                    .actor_stamp
-                    .as_ref()
-                    .filter(|s| s.actor.kind != crate::identity::ActorKind::Agent)
-                    .and_then(|s| s.actor.account_id);
-                // Archiving is a Contributor's (the content floor): below
-                // that the event still folds as on every build, but the
-                // inbox ignores it (`ActionProposal::archive_mark`).
-                let may_archive = !checked
-                    || trusted
-                    || at.and_then(|r| r.role_of(author)).is_some_and(|r| r.rank() >= crate::identity::WorkspaceRole::Contributor.rank());
-                crate::proposal_archive::note_event(&mut session, &before, payload, env.timestamp, account, may_archive);
-            }
-            session.updated_at = env.timestamp;
+            _ => {}
         }
-        if let Some(d) = decisions.as_deref_mut() {
-            let v = if allowed {
-                Verdict::Allowed
-            } else if held {
-                Verdict::Held
+        // Where content was filed (see `AuthzState::content_frontier`).
+        if checked && !trusted {
+            if let Some(f) = env.actor_stamp.as_ref().and_then(|s| s.cfg_frontier) {
+                match payload {
+                    SessionEvent::ProposalUpserted { proposal } => {
+                        let changed = session.proposals.iter().find(|p| p.id == proposal.id).is_none_or(|old| {
+                            authz::votes::diff_digest(old) != authz::votes::diff_digest(proposal)
+                        });
+                        if changed {
+                            session.authz.content_frontier.insert(proposal.id, f);
+                        }
+                    }
+                    SessionEvent::ProposalSetOpened { set } => {
+                        session.authz.set_frontier.entry(set.id).or_insert(f);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Concurrent votes of one voter on one proposal (one lamport: two
+        // of their devices, neither holding the other's vote) are ordered
+        // by event id, which whoever drafts a vote picks (a box drafting
+        // its phone's). So between them a rejection wins, whatever the
+        // ids: an approval at the lamport of the voter's folded rejection
+        // doesn't supersede it. A later vote (a higher lamport, which its
+        // author drafted after holding the earlier one) still does.
+        let superseded = match payload {
+            SessionEvent::ProposalVoteCast { proposal_id, approval } => {
+                let key = (*proposal_id, approval.actor_id.clone());
+                let tie = last_vote.get(&key).is_some_and(|(l, approved)| *l == env.lamport && !approved && approval.approved);
+                if !tie {
+                    last_vote.insert(key, (env.lamport, approval.approved));
+                }
+                tie
+            }
+            _ => false,
+        };
+        // Guard folds that need the signed author (dearth-mode joins, verified
+        // votes). Deterministic over the canonical fold like everything above.
+        // Memory and task state fold with their envelope's provenance.
+        let enveloped = match payload {
+            SessionEvent::FlowRecorded { record } => {
+                // Asks and answers fold with who signed them
+                // (`flow::asks`), judged at the event's position.
+                let roster = at.unwrap_or(&tracker.state);
+                match crate::flow::asks::AskProvenance::of(record, env, session, roster, trusted) {
+                    Some(mut p) => {
+                        // Rules 4 (G10): eviction by canonical position.
+                        if rules_at >= authz::RULES_V4 {
+                            p.position = Some(env.canonical_key());
+                        }
+                        session.flow.apply_ask(record, &p);
+                        true
+                    }
+                    None => crate::memory::apply_enveloped(&mut session.flow, record, &crate::memory::RevCtx::of(env)),
+                }
+            }
+            _ => false,
+        };
+        // Settled and archived times (`crate::proposal_archive`): the
+        // event's own recorded time, and who from its signed stamp.
+        let archive_before = crate::proposal_archive::touches_proposals(payload)
+            .then(|| crate::proposal_archive::settled_states(session));
+        // Rules 4: a box admission an Admin issues for an account no
+        // member holds can let that account's member back in
+        // (`authorization::self_enroll_allowance`).
+        if rules_at >= authz::RULES_V4 && !superseded && !enveloped {
+            if let Some(id) = crate::admission::readmission(payload, session) {
+                session.guards.readmissions.insert(id);
+            }
+        }
+        // The workspace's rule for unsandboxed turns counts only from the
+        // Owner at the event's position, and a set without it keeps the
+        // rule in force (sticky). Fold-local: nobody's event is refused.
+        if !superseded {
+            if let SessionEvent::WorkspaceSandboxSet { unsandboxed_turns: Some(rule), .. } = payload {
+                let roster = at.unwrap_or(&tracker.state);
+                if roster.members.get(author).is_some_and(|m| m.role == crate::WorkspaceRole::Owner) {
+                    session.guards.unsandboxed_turns = Some(*rule);
+                }
+            }
+        }
+        if !superseded && !enveloped && !crate::guard::fold_authored(session, payload, author) {
+            let ms = crate::admission::envelope_ms(env);
+            if let SessionEvent::TurnClaimed { trigger_id, device_id, epoch, supersedes, repo_id } = payload {
+                // The dispatcher's fold (`crate::dispatch`) with the
+                // claim's signed time and whether the holder it would
+                // displace is gone at its position.
+                let holder_gone = session
+                    .turn_claims
+                    .get(trigger_id)
+                    .is_some_and(|h| at.is_some_and(|r| crate::dispatch::holder_gone(r, *h)));
+                let claim = crate::dispatch::Claim { device: *device_id, epoch: *epoch, supersedes: *supersedes, repo_id: *repo_id };
+                crate::dispatch::fold_claim_at(session, *trigger_id, claim, crate::dispatch::ClaimAt { ms: Some(ms), holder_gone });
+            } else if let SessionEvent::MessageCompleted { message_id, body, outcome } = payload {
+                // A streamed reply is posted when it completes: its
+                // placeholder was appended at the turn's start
+                // (`ChatMessage::posted_at`), and its outcome folds with
+                // who signed it (E7). Display state only.
+                if session.fold_completion(*message_id, body, outcome.as_ref(), Some(env.signer_device_id)) {
+                    if let Some(idx) = session.message_index(*message_id) {
+                        session.messages[idx].completed_at = Some(env.timestamp);
+                    }
+                }
             } else {
-                Verdict::Denied
-            };
-            d.insert(copy, v);
+                session.apply_at(payload, run_rules);
+                // The reader view of hosts: each host's latest record
+                // signed by its own device (workspace model v3, 5.1, H11).
+                crate::workspace_host::fold_signers(&mut session.authz.host_signers, payload, env.signer_device_id);
+            }
+            // A chunk's signed time (`ChatMessage::last_event_at`): the
+            // latest, whatever order the chunks fold in.
+            if let SessionEvent::MessageChunkReceived { message_id, .. } = payload {
+                if let Some(idx) = session.message_index(*message_id).filter(|_| env.raw.as_ref().is_none_or(|r| r.timestamp().is_some())) {
+                    let m = &mut session.messages[idx];
+                    m.last_chunk_at = Some(m.last_chunk_at.map_or(env.timestamp, |t| t.max(env.timestamp)));
+                }
+            }
+            // The first append's signed time (`ChatMessage::appended_at`)
+            // and signer (`ChatMessage::appended_by`).
+            if let SessionEvent::MessageAppended { message } = payload {
+                if let Some(idx) = session.message_index(message.id) {
+                    // Not for a received envelope that carried no time
+                    // (a legacy one decodes it as "now"): `created_at`.
+                    if env.raw.as_ref().is_none_or(|r| r.timestamp().is_some()) {
+                        session.messages[idx].appended_at.get_or_insert(env.timestamp);
+                    }
+                    if session.messages[idx].appended_by.is_none() {
+                        session.messages[idx].appended_by = env.signer_device_id;
+                    }
+                }
+            }
+            // The dispatcher's commit (`crate::dispatch`): an answer whose
+            // origin device is the signer (or certified the signing agent
+            // key, as the workspace roster at its position holds it)
+            // commits its turn or is marked superseded.
+            if let SessionEvent::MessageAppended { message } = payload {
+                let delegations = &session.authz.delegations;
+                let agent_host = |k: Uuid| {
+                    at.and_then(|r| r.valid_agent_key(k))
+                        .or_else(|| tracker.state.valid_agent_key(k))
+                        // Rules 4: a key of the host one turn was
+                        // delegated to (the fold allowed its answer).
+                        .or_else(|| {
+                            at.filter(|r| r.rules >= authz::RULES_V4)
+                                .and_then(|r| r.agent_keys.get(&k))
+                                .filter(|key| delegations.values().any(|d| d.agent_id == key.agent_id && d.device_id == key.host_device_id))
+                        })
+                        .map(|key| key.host_device_id)
+                };
+                let origin = message
+                    .origin_device_id
+                    .filter(|o| env.signer_device_id == Some(*o) || env.signer_device_id.and_then(agent_host) == Some(*o));
+                if let Some(o) = origin {
+                    crate::dispatch::note_answer_at(session, message.id, o, Some(ms));
+                }
+            }
         }
-        // A registration left out of the account-key rules (see `keyed`
-        // above) doesn't count here either; every other one is judged by
-        // them wherever it sorts, whatever its verdict.
-        let changed = !dropped_registrations.contains(&copy) && tracker.observe(env, allowed, &session);
-        if let Some(t) = timeline.as_deref_mut() {
-            t.push(env.canonical_key(), &tracker.state, changed);
+        if let Some(before) = archive_before {
+            let account = env
+                .actor_stamp
+                .as_ref()
+                .filter(|s| s.actor.kind != crate::identity::ActorKind::Agent)
+                .and_then(|s| s.actor.account_id);
+            // Archiving is a Contributor's (the content floor): below
+            // that the event still folds as on every build, but the
+            // inbox ignores it (`ActionProposal::archive_mark`).
+            let may_archive = !checked
+                || trusted
+                || at.and_then(|r| r.role_of(author)).is_some_and(|r| r.rank() >= crate::identity::WorkspaceRole::Contributor.rank());
+            crate::proposal_archive::note_event(session, &before, payload, env.timestamp, account, may_archive);
         }
+        session.updated_at = env.timestamp;
     }
-    if let Some(t) = timeline.as_deref_mut() {
-        t.set_anchors(tracker.key_anchors());
+    if let Some(d) = decisions {
+        let v = if allowed {
+            Verdict::Allowed
+        } else if held {
+            Verdict::Held
+        } else {
+            Verdict::Denied
+        };
+        d.insert(copy, v);
     }
+    // A registration left out of the account-key rules (see `keyed`
+    // above) doesn't count here either; every other one is judged by
+    // them wherever it sorts, whatever its verdict.
+    let changed = !dropped_registrations.contains(&copy) && tracker.observe(env, allowed, session);
+    if let Some(t) = timeline {
+        t.push(env.canonical_key(), &tracker.state, changed);
+    }
+}
+
+/// What a fold pass reads after its last event: the rules in force, and the
+/// hosts gone (`session` is the pass's state; `rules` the running roster's).
+fn finish_pass(session: &mut ChatSession, rules: u32, workspace: WorkspaceAuthz<'_>) {
+    use crate::authz;
     session.authz.rules = match workspace {
         WorkspaceAuthz::Timeline(t) => t.current().rules,
-        _ => tracker.state.rules,
+        _ => rules,
     };
     // Rules 3: a host whose owner isn't a member any more is inert (agents
     // bound to it become unbound everywhere at once, for older readers).
@@ -2785,7 +2845,252 @@ fn fold_pass(
     for a in session.workspace_agents.iter_mut() {
         a.host_gone = a.is_host_gone();
     }
-    Some(session)
+}
+
+fn fold_pass(
+    envelopes: &[SessionEventEnvelope],
+    trusted_founder: Option<&str>,
+    trusted_workspace: Option<Uuid>,
+    workspace: WorkspaceAuthz<'_>,
+    timeline: Option<&mut crate::authz::ConfigTimeline>,
+    decisions: Option<&mut std::collections::BTreeMap<crate::copies::CopyRef, Verdict>>,
+    left_out: LeftOut<'_>,
+) -> Option<ChatSession> {
+    let mut run = fold_pass_run(envelopes, trusted_founder, trusted_workspace, workspace, timeline, decisions, left_out)?;
+    finish_pass(&mut run.session, run.tracker.state.rules, workspace);
+    Some(run.session)
+}
+
+/// A chat's [`project_authorized`] fold that takes more events without
+/// folding the log again.
+///
+/// The fold reads its log in canonical `(lamport, event_id)` order. When
+/// every new event sorts after everything folded so far, folding it on top
+/// of the kept state is what a fold of the whole log does once it reaches
+/// it, provided nothing the fold reads of the whole log in advance changes:
+/// the new events are new ids that no held event names (as its log head or
+/// chain link, or a removal watermark as a head), they carry no snapshot,
+/// account key or certificate, every one is plausible
+/// ([`crate::lamport::Bounds::extend_plausible`]), and nothing held waits on
+/// a missing head. [`ChatFold::extend`] checks all of that and refuses
+/// otherwise; the caller then folds the whole log again. The workspace
+/// authorization it is given must be the one it was folded against (the
+/// same config timeline).
+pub struct ChatFold {
+    session: Option<std::sync::Arc<ChatSession>>,
+    resume: Option<Box<Resume>>,
+}
+
+/// What [`ChatFold::extend`] continues from.
+struct Resume {
+    /// The pass's state but the session (which [`ChatFold`] holds).
+    tracker: crate::authz::RosterTracker,
+    last_vote: std::collections::HashMap<(Uuid, String), (u64, bool)>,
+    cut_cover: Vec<std::collections::BTreeSet<(Option<Uuid>, Uuid)>>,
+    /// The log (session id).
+    log: Uuid,
+    bounds: crate::lamport::Bounds,
+    copies: crate::copies::Copies,
+    trusted_workspace: Option<Uuid>,
+    /// The canonical key of the last envelope held (witnesses included).
+    last: (u64, Uuid),
+    /// Every id a held envelope names as its log head or chain link, and
+    /// every head a cut's watermark names on this log: a new event under
+    /// one of them changes how what is held is judged.
+    named: std::collections::HashSet<Uuid>,
+}
+
+impl std::fmt::Debug for ChatFold {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChatFold").field("session", &self.session.as_ref().map(|s| s.id)).field("resumable", &self.resume.is_some()).finish()
+    }
+}
+
+impl ChatFold {
+    /// [`project_authorized`] of `envelopes`, kept to [`ChatFold::extend`].
+    pub fn new(
+        envelopes: &[SessionEventEnvelope],
+        trusted_founder: Option<&str>,
+        trusted_workspace: Option<Uuid>,
+        workspace: WorkspaceAuthz<'_>,
+    ) -> Self {
+        match Self::resumable(envelopes, trusted_founder, trusted_workspace, workspace) {
+            Some(fold) => fold,
+            None => Self {
+                session: project_authorized(envelopes, trusted_founder, trusted_workspace, workspace).map(std::sync::Arc::new),
+                resume: None,
+            },
+        }
+    }
+
+    /// The folded chat (`None`: no chat, as [`project_authorized`]).
+    pub fn session(&self) -> Option<std::sync::Arc<ChatSession>> {
+        self.session.clone()
+    }
+
+    /// Whether [`ChatFold::extend`] may take more events.
+    pub fn is_resumable(&self) -> bool {
+        self.resume.is_some()
+    }
+
+    /// The fold [`fold`] makes of a chat log, kept running when an extension
+    /// can continue it (not while the log waits on a missing head, or once
+    /// the pass can't be extended); the fold alone otherwise, never folded
+    /// twice. `None`, before any work, for a log [`project_authorized`]
+    /// folds some other way: a config log, or one with device certificates
+    /// (whose readers read every event in advance).
+    fn resumable(
+        envelopes: &[SessionEventEnvelope],
+        trusted_founder: Option<&str>,
+        trusted_workspace: Option<Uuid>,
+        workspace: WorkspaceAuthz<'_>,
+    ) -> Option<Self> {
+        let first = envelopes.first()?;
+        if first.session_id == crate::channel::workspace_config_session_id(first.workspace_id)
+            || envelopes.iter().any(|e| matches!(e.payload, SessionEvent::DeviceCertificateAdded { .. }))
+        {
+            return None;
+        }
+        // As `fold_copies`.
+        let bounds = crate::lamport::Bounds::of(envelopes);
+        let real: std::borrow::Cow<'_, [SessionEventEnvelope]> = if envelopes.iter().any(crate::lamport::is_witness) {
+            std::borrow::Cow::Owned(envelopes.iter().filter(|e| !crate::lamport::is_witness(e)).cloned().collect())
+        } else {
+            std::borrow::Cow::Borrowed(envelopes)
+        };
+        let resolved = crate::copies::resolve(&real, || {
+            let mut d = crate::copies::SignerDirectory::of(&real);
+            if let WorkspaceAuthz::Timeline(t) = workspace {
+                d.extend(t.signers());
+            }
+            d
+        });
+        // As `fold_log` for a chat log.
+        if resolved.kept.first().is_some_and(|e| e.session_id == crate::channel::workspace_config_session_id(e.workspace_id)) {
+            return None;
+        }
+        let none = std::collections::BTreeSet::new();
+        let left_out = LeftOut { cut: &none, bounds: &bounds, copies: &resolved.copies };
+        let Some(mut run) = fold_pass_run(&resolved.kept, trusted_founder, trusted_workspace, workspace, None, None, left_out) else {
+            return Some(Self { session: None, resume: None });
+        };
+        let extensible = run.extensible() && !bounds.waits_on_a_head();
+        finish_pass(&mut run.session, run.tracker.state.rules, workspace);
+        if !extensible {
+            return Some(Self { session: Some(std::sync::Arc::new(run.session)), resume: None });
+        }
+        let mut named = std::collections::HashSet::new();
+        for e in envelopes {
+            if let Some(s) = e.actor_stamp.as_ref() {
+                named.extend(s.prev);
+                named.extend(s.log_head.map(|h| h.event_id));
+            }
+        }
+        if let WorkspaceAuthz::Timeline(t) = workspace {
+            for cut in t.cuts() {
+                for w in cut.watermark.iter().filter(|w| w.log == first.session_id) {
+                    named.extend(w.heads.iter().copied());
+                }
+            }
+        }
+        let last = envelopes.iter().map(|e| e.canonical_key()).max()?;
+        let PassRun { session, tracker, last_vote, cut_cover, .. } = run;
+        Some(Self {
+            session: Some(std::sync::Arc::new(session)),
+            resume: Some(Box::new(Resume {
+                tracker,
+                last_vote,
+                cut_cover,
+                log: first.session_id,
+                bounds,
+                copies: resolved.copies,
+                trusted_workspace,
+                last,
+                named,
+            })),
+        })
+    }
+
+    /// Fold `new` (envelopes of this log the fold hasn't held, in any order)
+    /// on top: `true` when the result is the fold of the whole log with
+    /// them. `false` when it can't tell without folding the log again (see
+    /// [`ChatFold`]); the fold is then unchanged and no longer resumable,
+    /// and the caller folds the whole log.
+    pub fn extend(&mut self, new: &[SessionEventEnvelope], workspace: WorkspaceAuthz<'_>) -> bool {
+        let extended = self.try_extend(new, workspace);
+        if !extended {
+            self.resume = None;
+        }
+        extended
+    }
+
+    fn try_extend(&mut self, new: &[SessionEventEnvelope], workspace: WorkspaceAuthz<'_>) -> bool {
+        let Some(resume) = self.resume.as_deref_mut() else { return false };
+        if self.session.is_none() {
+            return false;
+        }
+        let mut ordered: Vec<&SessionEventEnvelope> = new.iter().collect();
+        ordered.sort_by_key(|e| e.canonical_key());
+        let Some(first) = ordered.first() else { return true };
+        if first.canonical_key() <= resume.last {
+            return false;
+        }
+        let mut ids = std::collections::HashSet::new();
+        for e in &ordered {
+            let fresh = ids.insert(e.event_id) && resume.bounds.of_id(e.event_id).is_none() && !resume.named.contains(&e.event_id);
+            // What the fold reads of the whole log before its first event.
+            let read_in_advance = matches!(
+                e.payload,
+                SessionEvent::SessionSnapshot { .. }
+                    | SessionEvent::AccountKeyRegistered { .. }
+                    | SessionEvent::AccountKeyRotated { .. }
+                    | SessionEvent::DeviceCertificateAdded { .. }
+                    | SessionEvent::AgentKeyCertified { .. }
+                    | SessionEvent::WorkspaceRulesSet { .. }
+            );
+            if !fresh || read_in_advance || crate::lamport::is_witness(e) || e.session_id != resume.log {
+                return false;
+            }
+        }
+        if !resume.bounds.extend_plausible(&ordered) {
+            return false;
+        }
+        // The kept state, without a copy when no reader holds it.
+        let Some(state) = self.session.take() else { return false };
+        let mut run = PassRun {
+            session: std::sync::Arc::try_unwrap(state).unwrap_or_else(|shared| (*shared).clone()),
+            tracker: std::mem::take(&mut resume.tracker),
+            last_vote: std::mem::take(&mut resume.last_vote),
+            dropped_registrations: std::collections::BTreeSet::new(),
+            cut_cover: std::mem::take(&mut resume.cut_cover),
+        };
+        let none = std::collections::BTreeSet::new();
+        let cx = PassCtx {
+            trusted_workspace: resume.trusted_workspace,
+            workspace,
+            checked: !matches!(workspace, WorkspaceAuthz::Unchecked),
+            left_out: LeftOut { cut: &none, bounds: &resume.bounds, copies: &resume.copies },
+        };
+        for e in &ordered {
+            fold_event(&mut run, e, &cx, None, None);
+            if let Some(s) = e.actor_stamp.as_ref() {
+                resume.named.extend(s.prev);
+                resume.named.extend(s.log_head.map(|h| h.event_id));
+            }
+        }
+        resume.last = ordered.last().map(|e| e.canonical_key()).unwrap_or(resume.last);
+        let extensible = run.extensible();
+        finish_pass(&mut run.session, run.tracker.state.rules, workspace);
+        let PassRun { session, tracker, last_vote, cut_cover, .. } = run;
+        (resume.tracker, resume.last_vote, resume.cut_cover) = (tracker, last_vote, cut_cover);
+        self.session = Some(std::sync::Arc::new(session));
+        // The session is the whole log's fold either way; past this point
+        // the next extension couldn't continue from it.
+        if !extensible {
+            self.resume = None;
+        }
+        true
+    }
 }
 
 /// Whether `env` is a **self-consistent creation seed** — the only shape trusted
