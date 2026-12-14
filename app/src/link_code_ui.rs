@@ -111,7 +111,12 @@ pub(crate) async fn link_code_show(app: AppHandle, workspace_id: String) -> Resu
             return Ok(s.view.clone());
         }
     }
-    let (client, pin, epochs) = crate::off_main(app.clone(), move |app| crate::approvals_ui::link_code_target(app, ws)).await?;
+    let (client, pin, epochs) = crate::off_main(app.clone(), move |app| {
+        // Security off (local only): no other computer is added until it is on.
+        crate::local_mode_ui::require_security_on(&tauri::Manager::state::<crate::AppState>(app), ws)?;
+        crate::approvals_ui::link_code_target(app, ws)
+    })
+    .await?;
     let gen = {
         let mut s = SHOWN.lock().unwrap();
         s.gen += 1;

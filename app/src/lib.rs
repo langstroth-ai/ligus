@@ -45,6 +45,7 @@ pub use forges::maybe_run_git_credential;
 mod ligus_auth_ui;
 mod passkey_native;
 mod passkey_ui;
+mod local_mode_ui;
 mod rules4_ui;
 mod phone_enroll_ui;
 mod phones_ui;
@@ -5482,6 +5483,7 @@ async fn inspect_device_code(ligus_app: tauri::AppHandle, code: String) -> Resul
 
 pub(crate) fn inspect_device_code_sync(state: State<AppState>, code: String) -> Result<DeviceCodeDto, String> {
     let req = decode_device_code(&code)?;
+    crate::local_mode_ui::require_security_on(&state, req.workspace_id)?;
     let svc = state.service.lock().unwrap();
     let ws = req.workspace_id;
     let known_workspace = matches!(svc.load_in(ws, ligus_core::workspace_config_session_id(ws)), Ok(Some(_)));
@@ -5506,12 +5508,13 @@ pub(crate) fn inspect_device_code_sync(state: State<AppState>, code: String) -> 
 /// retire the box's own member so it stops counting as a separate person.
 #[tauri::command(async)]
 async fn approve_device(ligus_app: tauri::AppHandle, code: String, retire_member: bool) -> Result<ApproveDeviceDto, String> {
-    crate::off_main(ligus_app, move |ligus_app| approve_device_sync(tauri::Manager::state::<AppState>(ligus_app), code, retire_member)).await
+    crate::local_mode_ui::gated(crate::off_main(ligus_app, move |ligus_app| approve_device_sync(tauri::Manager::state::<AppState>(ligus_app), code, retire_member)).await)
 }
 
 pub(crate) fn approve_device_sync(state: State<AppState>, code: String, retire_member: bool) -> Result<ApproveDeviceDto, String> {
     let req = decode_device_code(&code)?;
     let ws = req.workspace_id;
+    crate::local_mode_ui::require_security_on(&state, ws)?;
     let mut svc = state.service.lock().unwrap();
     if !matches!(svc.load_in(ws, ligus_core::workspace_config_session_id(ws)), Ok(Some(_))) {
         return Err("This code is for a workspace this desktop doesn't have.".into());
@@ -5581,6 +5584,7 @@ pub(crate) fn inspect_computer_request_sync(state: State<AppState>, request: Str
     let req = ligus_runtime::computer_link::LinkRequest::decode(&request).map_err(|e| e.to_string())?;
     req.check_fresh(ligus_core::flow::now_ms()).map_err(|e| e.to_string())?;
     let ws = state.active_workspace_id();
+    crate::local_mode_ui::require_security_on(&state, ws)?;
     let svc = state.service.lock().unwrap();
     let p = svc.preview_computer_link(ws, &req).map_err(map_err)?;
     Ok(ComputerRequestDto {
@@ -5601,7 +5605,7 @@ pub(crate) fn inspect_computer_request_sync(state: State<AppState>, request: Str
 /// the request's. Opens the passkey sheet.
 #[tauri::command]
 async fn add_computer(ligus_app: tauri::AppHandle, request: String, fingerprint: String) -> Result<ComputerGrantDto, String> {
-    crate::off_main(ligus_app, move |ligus_app| add_computer_sync(tauri::Manager::state::<AppState>(ligus_app), request, fingerprint)).await
+    crate::local_mode_ui::gated(crate::off_main(ligus_app, move |ligus_app| add_computer_sync(tauri::Manager::state::<AppState>(ligus_app), request, fingerprint)).await)
 }
 
 pub(crate) fn add_computer_sync(state: State<AppState>, request: String, fingerprint: String) -> Result<ComputerGrantDto, String> {
@@ -5610,6 +5614,7 @@ pub(crate) fn add_computer_sync(state: State<AppState>, request: String, fingerp
         return Err("The fingerprint changed: paste the computer's request again and compare.".into());
     }
     let ws = state.active_workspace_id();
+    crate::local_mode_ui::require_security_on(&state, ws)?;
     let conn = computer_link_conn(&state, ws)?;
     let mut svc = state.service.lock().unwrap();
     let previous = svc.preview_computer_link(ws, &req).ok().and_then(|p| p.previous_member);
@@ -16109,7 +16114,8 @@ async fn admit_box(ligus_app: tauri::AppHandle, workspace_id: String, request: O
 
 pub(crate) fn admit_box_sync(state: State<AppState>, workspace_id: String, request: Option<String>, ttl_minutes: Option<i64>) -> Result<BoxAdmissionDto, String> {
     let id = Uuid::parse_str(&workspace_id).map_err(map_err)?;
-    issue_box_admission_code(&state, id, request, ttl_minutes).map(|(dto, _)| dto)
+    crate::local_mode_ui::require_security_on(&state, id)?;
+    crate::local_mode_ui::gated(issue_box_admission_code(&state, id, request, ttl_minutes).map(|(dto, _)| dto))
 }
 
 /// Issue a box admission for workspace `id` and build its code: the dto and
@@ -16709,11 +16715,18 @@ async fn workspace_list_invites(state: State<'_, AppState>) -> Result<Vec<ligus_
 /// returned `code` is shown once. `ttl_secs`/`max_uses` of 0 = never/unlimited.
 #[tauri::command]
 async fn workspace_create_invite(
+    ligus_app: tauri::AppHandle,
     state: State<'_, AppState>,
     role: String,
     ttl_secs: i64,
     max_uses: i64,
 ) -> Result<Option<ligus_runtime::IssuedInvite>, String> {
+    // Security off (local only): nobody else joins until it is on.
+    crate::off_main(ligus_app, |app| {
+        let state = tauri::Manager::state::<AppState>(app);
+        crate::local_mode_ui::require_security_on(&state, state.active_workspace_id())
+    })
+    .await?;
     let relay = configured_relay(&state)?;
     let room = state.settings.lock().unwrap().sync_room.clone();
     state
@@ -18280,6 +18293,7 @@ pub fn run() {
             rules4_ui::runtime_endpoint_move,
             rules4_ui::chat_old_agent_copies,
             passkey_ui::presence_cancel,
+            passkey_ui::presence_confirm_local,
             passkey_ui::presence_use_recovery,
             passkey_ui::presence_use_browser,
             workflows::list_workflows,

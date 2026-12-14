@@ -174,6 +174,9 @@ pub struct Signals {
     /// A recovery key the person entered, with the digest (short form) the
     /// sheet showed when they did.
     recovery: Mutex<Option<(String, RecoveryKey)>>,
+    /// The digest (short form) the person confirmed by click on a local-mode
+    /// sheet (`presence_confirm_local`).
+    confirmed: Mutex<Option<String>>,
 }
 
 impl Default for Signals {
@@ -184,12 +187,18 @@ impl Default for Signals {
 
 impl Signals {
     pub const fn new() -> Self {
-        Self { turn: Mutex::new(()), cancel: AtomicBool::new(false), browser: AtomicBool::new(false), recovery: Mutex::new(None) }
+        Self {
+            turn: Mutex::new(()),
+            cancel: AtomicBool::new(false),
+            browser: AtomicBool::new(false),
+            recovery: Mutex::new(None),
+            confirmed: Mutex::new(None),
+        }
     }
     /// Wait for any other ceremony to end; this one runs while the guard
     /// lives. Lock order: the service lock (when held) before the turn,
     /// never the reverse (a ceremony never takes the service lock).
-    fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
+    pub(crate) fn turn(&self) -> std::sync::MutexGuard<'_, ()> {
         self.turn.lock().unwrap_or_else(|e| e.into_inner())
     }
     /// A new ceremony starts: forget earlier choices.
@@ -197,6 +206,7 @@ impl Signals {
         self.cancel.store(false, Ordering::SeqCst);
         self.browser.store(false, Ordering::SeqCst);
         *self.recovery.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
@@ -215,6 +225,25 @@ impl Signals {
     /// (short form) the sheet showed.
     pub fn set_recovery(&self, k: RecoveryKey, digest_short: &str) {
         *self.recovery.lock().unwrap_or_else(|e| e.into_inner()) = Some((digest_short.to_string(), k));
+    }
+    /// The person clicked Confirm on the local-mode sheet that showed
+    /// `digest_short`.
+    pub fn confirm_local(&self, digest_short: &str) {
+        *self.confirmed.lock().unwrap_or_else(|e| e.into_inner()) = Some(digest_short.to_string());
+    }
+    /// Whether the pending local-mode confirmation is for `digest_short`.
+    /// A click for another one (a stale sheet, a call naming another draft)
+    /// is dropped: it never confirms a digest the sheet didn't show.
+    pub fn take_confirmed(&self, digest_short: &str) -> bool {
+        let Some(shown) = self.confirmed.lock().unwrap_or_else(|e| e.into_inner()).take() else {
+            return false;
+        };
+        if shown == digest_short {
+            true
+        } else {
+            tracing::info!(target: "presence", "dropped a confirmation for another change");
+            false
+        }
     }
     /// The recovery key entered for the ceremony with `digest_short`. One
     /// entered for another ceremony (words submitted as the previous one

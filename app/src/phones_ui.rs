@@ -59,6 +59,7 @@ pub(crate) async fn inspect_phone_code(ligus_app: tauri::AppHandle, code: String
 pub(crate) fn inspect_phone_code_sync(state: State<AppState>, code: String) -> Result<PhoneCodeDto, String> {
     let c = decode(&code)?;
     let ws = state.active_workspace_id();
+    crate::local_mode_ui::require_security_on(&state, ws)?;
     let svc = state.service.lock().unwrap();
     let (standing, problem) = standing_dto(svc.phone_standing(ws, &c).map_err(|e| e.to_string())?);
     Ok(PhoneCodeDto {
@@ -106,8 +107,9 @@ pub(crate) fn certify_phone_code_sync(
     let c = decode(&code)?;
     let ws = state.active_workspace_id();
     confirm_matches_preview(&c, &fingerprint, &workspace_id, ws)?;
+    crate::local_mode_ui::require_security_on(&state, ws)?;
     let mut svc = state.service.lock().unwrap();
-    let id = svc.certify_phone_code(ws, &c).map_err(|e| e.to_string())?;
+    let id = svc.certify_phone_code(ws, &c).map_err(|e| crate::local_mode_ui::keep_security_off(e.to_string()))?;
     tracing::info!(target: "identity", device = %id, label = %c.label, "certified a phone as this account's");
     drop(svc);
     crate::remember_phone_label(&state, id, &c.label);
