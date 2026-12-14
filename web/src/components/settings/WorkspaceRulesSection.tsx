@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useRules4Status } from "@/lib/queries";
 import { Button, FormDisclosure, Section } from "@/components/ui";
 import { toast, errMsg } from "@/components/Toast";
 import { confirmDialog } from "@/components/Dialog";
 import { ReviewRulesByPathSection } from "@/components/work/ReviewRulesByPath";
-import { setupRun, workspaceRules4Status, workspaceRulesUpgrade, type PinOfferDto } from "@/lib/ipc";
+import { setupRun, workspaceRulesUpgrade, type PinOfferDto } from "@/lib/ipc";
 
 /// Settings > Workspace rules (workspace model v3, 15.2). Below the newest
 /// rules this build enforces, the Owner sees what upgrading changes and the
@@ -24,7 +25,7 @@ export function WorkspaceRulesSection() {
 
 function WorkspaceRulesStatus() {
   const qc = useQueryClient();
-  const status = useQuery({ queryKey: ["rules4-status"], queryFn: workspaceRules4Status });
+  const status = useRules4Status();
   const [showChanges, setShowChanges] = useState(false);
   const refresh = () => {
     void qc.invalidateQueries({ queryKey: ["rules4-status"] });

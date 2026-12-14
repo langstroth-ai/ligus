@@ -5,9 +5,9 @@
 
 import { useState } from "react";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { qk, useForges } from "@/lib/queries";
 import {
   createScratchRepo,
-  forgesList,
   keepScratchRepo,
   listScratchRepos,
   pickWorkspaceFolder,
@@ -23,14 +23,11 @@ import { confirmDialog } from "@/components/Dialog";
 import { toast, errMsg } from "@/components/Toast";
 
 export const SCRATCH_KEY = ["scratch-repos"];
-/// Same as REPOS_KEY in settings/RepositoriesSection (kept literal here so
-/// the two modules don't import each other).
-const WORKSPACE_REPOS_KEY = ["workspace-repos"];
 
 /// After any scratch change: the repo list, the scratch list and every
 /// chat's repo chip.
 export function refreshScratch(qc: QueryClient) {
-  void qc.invalidateQueries({ queryKey: WORKSPACE_REPOS_KEY });
+  void qc.invalidateQueries({ queryKey: qk.workspaceRepos() });
   void qc.invalidateQueries({ queryKey: SCRATCH_KEY });
   void qc.invalidateQueries({ queryKey: ["chat-repo"] });
 }
@@ -86,7 +83,7 @@ export function ScratchNotice({ entry, onKeep }: { entry: ScratchRepoDto; onKeep
 
 /// The GitHub connection to publish through, and its login (the default owner).
 function useGithub() {
-  const q = useQuery({ queryKey: ["forges"], queryFn: () => forgesList(), staleTime: 60_000 });
+  const q = useForges({ staleTime: 60_000 });
   const gh = (q.data ?? []).find((f) => f.kind === "github" && f.hasWrite && f.available !== false) ?? null;
   return { forgeId: gh?.id ?? null, login: gh?.user ?? "" };
 }

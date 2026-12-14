@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useRuntimes } from "@/lib/queries";
 import {
-  listRuntimes,
   listSchedules,
   addSchedule,
   removeSchedule,
@@ -28,7 +28,7 @@ function triggerSummary(t: ScheduleTrigger): string {
 export function SchedulesSection() {
   const qc = useQueryClient();
   const schedules = useQuery({ queryKey: ["schedules"], queryFn: listSchedules });
-  const runtimes = useQuery({ queryKey: ["runtimes"], queryFn: listRuntimes });
+  const runtimes = useRuntimes();
 
   const [label, setLabel] = useState("");
   const [prompt, setPrompt] = useState("");

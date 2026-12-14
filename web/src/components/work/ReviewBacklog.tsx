@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { InfoTip } from "@/components/ui";
 import { toast, errMsg } from "@/components/Toast";
 import { askReviewers, backlogLine, queueReport, type QueueReport } from "@/lib/flow";
-import { onWorkspaceSynced } from "@/lib/ipc";
 
 /// The "?" behind the backed-up line. The bee story lives here, not in labels.
 export const BACKLOG_HELP =
@@ -13,12 +12,6 @@ export const BACKLOG_HELP =
 /// "7 wait for review · oldest 3 h · Ask reviewers". Nothing otherwise.
 export function ReviewBacklogLine() {
   const q = useQuery({ queryKey: ["flow-queue"], queryFn: queueReport, retry: false });
-  const { refetch } = q;
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [refetch]);
   if (!q.data) return null;
   return <ReviewBacklogView report={q.data} onAsk={askReviewers} />;
 }

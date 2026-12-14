@@ -1,11 +1,11 @@
 import { useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
+import { qk, useWorkspaceRepos } from "@/lib/queries";
 import {
   acceptRepoAlias,
   addWorkspaceRepo,
   bindRepoCheckout,
   cloneWorkspaceRepo,
-  listWorkspaceRepos,
   pickWorkspaceFolder,
   removeWorkspaceRepo,
   renameWorkspaceRepo,
@@ -29,7 +29,7 @@ import { useRowMenu } from "@/components/RowMenu";
 import { toast, errMsg } from "@/components/Toast";
 import { KeepScratchDialog, ScratchReposPart, ScratchTag, formatScratchDate } from "@/components/ScratchRepo";
 
-export const REPOS_KEY = ["workspace-repos"];
+export const REPOS_KEY = qk.workspaceRepos();
 
 /// A coverage state in words.
 export function coverageLabel(state: string, viaFork = false): string {
@@ -324,7 +324,7 @@ function RepoRow({ r, data, refresh }: { r: WorkspaceRepoDto; data: WorkspaceRep
 /// has checked out.
 export function RepositoriesSection() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: REPOS_KEY, queryFn: listWorkspaceRepos });
+  const q = useWorkspaceRepos();
   const refresh = () => void qc.invalidateQueries({ queryKey: REPOS_KEY });
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -530,7 +530,7 @@ export function HostAliasesSection({ data, refresh }: { data: WorkspaceReposDto;
 /// under Suggestions in the Inbox until added or dismissed.
 export function RepoSuggestionNotice() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: REPOS_KEY, queryFn: listWorkspaceRepos, retry: false });
+  const q = useWorkspaceRepos({ retry: false });
   if (!q.data?.suggestion) return null;
   return <RepoSuggestion data={q.data} onDone={() => void qc.invalidateQueries({ queryKey: REPOS_KEY })} />;
 }

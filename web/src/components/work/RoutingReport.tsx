@@ -3,8 +3,7 @@ import { useRowMenu } from "@/components/RowMenu";
 import { ErrorState, EmptyHint, InfoTip, Section, LoadingState } from "@/components/ui";
 import { REASON_LABEL, clearRouteStop, minutesLeft, pct, routingReport, type RoutingReport } from "@/lib/flow";
 import { toast, errMsg } from "@/components/Toast";
-import { onWorkspaceSynced } from "@/lib/ipc";
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 /// Small key/value tile for the experimental reports.
 export function Stat({ label, value, hint }: { label: string; value: ReactNode; hint?: string }) {
@@ -23,11 +22,6 @@ export const Muted = ({ children }: { children: ReactNode }) => <p className="te
 /// agents paused after errors. Only shown while the experiment is on.
 export function RoutingReportSection() {
   const report = useQuery({ queryKey: ["flow-routing"], queryFn: () => routingReport(14) });
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void report.refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [report]);
   if (report.isError) return <ErrorState text="Couldn't load the assignment report." onRetry={() => void report.refetch()} />;
   const r = report.data;
   if (!r) return <LoadingState rows={2} label="Loading the assignment report" />;

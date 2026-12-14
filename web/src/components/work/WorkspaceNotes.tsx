@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useRowMenu } from "@/components/RowMenu";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Sheet } from "@/components/kit/Sheet";
 import { Button, Section, SelectField } from "@/components/ui";
 import { toast, errMsg } from "@/components/Toast";
 import { MARK_LABEL, addMark, clearMark, listMarks, minutesLeft, noteLine, notesForPath, type MarkRow } from "@/lib/flow";
-import { onWorkspaceSynced } from "@/lib/ipc";
 import { editorStore } from "@/state/editorStore";
+import { qkRoot } from "@/lib/queries";
 
 /// Working notes: "Working on", "Don't touch" and "Please review" notes that
 /// people and agents leave on files. They show on the file (a dot in the
@@ -15,18 +15,12 @@ import { editorStore } from "@/state/editorStore";
 /// context and leave their own with a [[mark: …]] directive. Nothing is
 /// enforced: a "Don't touch" note is a request, not a lock.
 
-export const NOTES_KEY = ["flow-marks"] as const;
+export const NOTES_KEY = qkRoot.flowMarks;
 
 /// The workspace's active notes, refreshed when the workspace syncs. Empty
 /// while loading or when the app can't list them.
 export function useWorkspaceNotes(): MarkRow[] {
   const q = useQuery({ queryKey: NOTES_KEY, queryFn: listMarks, retry: false });
-  const { refetch } = q;
-  useEffect(() => {
-    let un: (() => void) | undefined;
-    void onWorkspaceSynced(() => void refetch()).then((u) => (un = u));
-    return () => un?.();
-  }, [refetch]);
   return Array.isArray(q.data) ? q.data : [];
 }
 

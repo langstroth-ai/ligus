@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useDearthState } from "@/lib/queries";
 import {
   approveJoin,
-  getDearthState,
   getHygieneReport,
   getThrottleState,
   runHygieneNow,
@@ -43,7 +43,7 @@ export function GuardsSection({
   onOpenPeople?: () => void;
 } = {}) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["dearth-state"], queryFn: getDearthState });
+  const q = useDearthState();
   const d = q.data;
   return (
     <div className="space-y-2">
