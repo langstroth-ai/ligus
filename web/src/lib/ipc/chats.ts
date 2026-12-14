@@ -38,8 +38,14 @@ export const createChatInChannel = (channelId: string, title: string) =>
 export const moveChat = (chatId: string, channelId: string) =>
   invoke<void>("move_chat", { chatId, channelId });
 
-export const getChat = (sessionId: string) =>
-  invoke<ChatSessionDto | null>("get_chat", { sessionId });
+/// A chat and its messages. With `page`, only a page of them: the latest
+/// `limit` (or those before the message `before`), with `olderCursor` set
+/// while older ones exist. Without it, the whole transcript.
+export const getChat = (sessionId: string, page?: { limit: number; before?: string }) =>
+  invoke<ChatSessionDto | null>(
+    "get_chat",
+    page ? { sessionId, limit: page.limit, before: page.before ?? null } : { sessionId },
+  );
 
 export const getContextTelemetry = (sessionId: string) =>
   invoke<ContextTelemetryDto | null>("get_context_telemetry", { sessionId });

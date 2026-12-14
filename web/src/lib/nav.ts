@@ -45,6 +45,45 @@ export function nextTranscriptTurnBy(afterId: string | undefined, author: string
   return null;
 }
 
+/// A long chat opens on its latest page of messages. Its transcript registers
+/// here so a jump to a message further back can load the pages above until
+/// the message is among them. A loader returns null when it has nothing to
+/// look through: it isn't the chat `sessionId` names, it already has the
+/// message, or no older messages are left (or none are loaded yet).
+type TranscriptLoader = (messageId: string, sessionId?: string) => Promise<boolean> | null;
+const loaders = new Set<TranscriptLoader>();
+
+export function registerTranscriptLoader(fn: TranscriptLoader): () => void {
+  loaders.add(fn);
+  return () => {
+    loaders.delete(fn);
+  };
+}
+
+/// Load the open transcript's older pages until `messageId` is loaded.
+/// Resolves whether it is; null when there is nothing to load.
+export function loadTranscriptUntil(messageId: string, sessionId?: string): Promise<boolean> | null {
+  for (const load of loaders) {
+    const p = load(messageId, sessionId);
+    if (p) return p.catch(() => false);
+  }
+  return null;
+}
+
+const nextFrame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
+
+/// Run a jump (`reveal`, which finds its target in the transcript); when it
+/// finds nothing because `messageId` is further back than the loaded pages,
+/// load them until it is there, and try again once it has rendered.
+export async function revealLoadingOlder(messageId: string | null | undefined, reveal: () => boolean, sessionId?: string): Promise<boolean> {
+  if (reveal()) return true;
+  if (!messageId) return false;
+  const loading = loadTranscriptUntil(messageId, sessionId);
+  if (!loading || !(await loading)) return false;
+  await nextFrame();
+  return reveal();
+}
+
 // Rows brought into the window by a jump, until the jump scrolls to them.
 const revealed = new WeakSet<Element>();
 
@@ -76,11 +115,16 @@ export function turnScrollBehavior(target: Element): ScrollBehavior {
 }
 
 /// Scroll a transcript turn into view and flash it, once it has rendered.
-/// Retries for a short while because switching chats renders asynchronously.
-export function flashMessage(messageId: string, tries = 20) {
+/// Retries for a short while because switching chats renders asynchronously;
+/// a turn older than the loaded pages has them loaded until it is there.
+export function flashMessage(messageId: string, tries = 20, sessionId?: string) {
   const el = transcriptTurn(messageId);
   if (!el) {
-    if (tries > 0) window.setTimeout(() => flashMessage(messageId, tries - 1), 60);
+    const loading = loadTranscriptUntil(messageId, sessionId);
+    if (tries <= 0) return;
+    const retry = () => window.setTimeout(() => flashMessage(messageId, tries - 1, sessionId), 60);
+    if (loading) void loading.then((found) => found && retry());
+    else retry();
     return;
   }
   el.scrollIntoView({ block: "center", behavior: turnScrollBehavior(el) });

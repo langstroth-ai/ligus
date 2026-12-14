@@ -59,4 +59,13 @@ describe("workspace notes", () => {
     expect(m.get("a")?.map((n) => n.id)).toEqual(["m1"]);
     expect(m.size).toBe(1);
   });
+
+  it("leaves a note from before the loaded messages for its page", () => {
+    const msgs = [{ id: "a", createdAt: new Date(1000).toISOString() }];
+    const early = { ...mark, atMs: 500 };
+    // The whole chat: an early note shows at its end, as before.
+    expect(notesByMessage([early], "s", msgs).get("a")?.map((n) => n.id)).toEqual(["m1"]);
+    // Only its latest pages: not on the wrong message.
+    expect(notesByMessage([early], "s", msgs, true).size).toBe(0);
+  });
 });

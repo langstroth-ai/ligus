@@ -233,6 +233,12 @@
 [data-vrow]:has(> .tt:last-child) + [data-vrow] > .tt:first-child,
 .chat-transcript:has([data-vrow]:last-child > .tt:last-child) + .tt { border-top: 1px solid var(--ligus-hairline); }
 .tt:hover { background: var(--ligus-hover); }
+/* Above a long chat's loaded messages while older ones exist: one quiet line
+   ("Older messages", "Loading older messages…"), gone once the first message
+   is loaded. */
+.chat-older { align-self: center; margin: 2px auto 8px; padding: 2px 8px; border-radius: 6px; font-size: 12px; color: var(--ligus-ink-soft); background: none; }
+.chat-older:hover:not(:disabled) { color: var(--ligus-ink); }
+.chat-older:disabled { cursor: default; }
 .tt:focus-visible { outline: 2px solid var(--tr); outline-offset: -2px; }
 .tt.human { --turn-accent: var(--ligus-accent-warm); }
 .tt.agent { --turn-accent: var(--ligus-accent-cool); }

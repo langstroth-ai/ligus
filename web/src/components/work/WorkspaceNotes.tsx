@@ -70,14 +70,22 @@ export function NoteChatLine({ mark }: { mark: MarkRow }) {
 }
 
 /// Attach each of a chat's notes to the last message posted at or before it,
-/// so the line shows where the note was left.
-export function notesByMessage(marks: MarkRow[], sessionId: string, messages: { id: string; createdAt: string }[]): Map<string, MarkRow[]> {
+/// so the line shows where the note was left. With `olderUnloaded` (the
+/// messages are the chat's latest pages), a note left before the first of them
+/// waits for its page instead of landing on the wrong message.
+export function notesByMessage(
+  marks: MarkRow[],
+  sessionId: string,
+  messages: { id: string; createdAt: string }[],
+  olderUnloaded = false,
+): Map<string, MarkRow[]> {
   const out = new Map<string, MarkRow[]>();
   const times = messages.map((m) => ({ id: m.id, at: Date.parse(m.createdAt) }));
   for (const mark of Array.isArray(marks) ? marks : []) {
     if (mark.sessionId !== sessionId) continue;
     let at: string | undefined;
     for (const t of times) if (Number.isFinite(t.at) && t.at <= mark.atMs) at = t.id;
+    if (at == null && olderUnloaded) continue;
     at ??= times[times.length - 1]?.id;
     if (!at) continue;
     out.set(at, [...(out.get(at) ?? []), mark]);
