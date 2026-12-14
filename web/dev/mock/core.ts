@@ -17,10 +17,13 @@
 //   in the open chat, and their Inbox rows)
 //   &approvals=box|computer|contested|several|mismatch (code-match approval
 //   requests in the Inbox; dev/mock/approvals.ts)
+//   &local=1 (security off: local mode, dev/mock/local.ts; &rules=5 for an
+//   older workspace)
 import * as fx from "./fixtures";
 import { setupMock } from "./setup";
 import { approvalsMock } from "./approvals";
 import { linkMock } from "./link";
+import { localChecklist, localMock } from "./local";
 
 const params = new URLSearchParams(window.location.search);
 const scenario = params.get("scenario") ?? "default";
@@ -64,8 +67,10 @@ function chatRuntime(sid: string): string {
 
 function handle(cmd: string, args: Args): unknown {
   const sid = (args?.sessionId as string) ?? "";
+  const local = localMock(cmd, args);
+  if (local.handled) return local.value;
   const setup = setupMock(cmd, args);
-  if (setup.handled) return setup.value;
+  if (setup.handled) return cmd === "setup_checklist" ? localChecklist(setup.value) : setup.value;
   const approvals = approvalsMock(cmd, args);
   if (approvals.handled) return approvals.value;
   const link = linkMock(cmd, args);
