@@ -3,10 +3,11 @@
 // when security is turned on). One person on this computer, no passkey:
 // inviting someone or adding a computer, a phone or a box is refused with
 // the runtime's sentence until security is on; Turn on security (a passkey,
-// the recovery key, then the rules) ends it for good. Preview the click
-// confirmation with
+// the recovery key, then the rules) ends it for good. Adding an agent asks
+// for the click confirmation, as the runtime does. Preview it with
 // `__mockEmit("presence://requested", { kind: "workspaceRepoAdded", summary: "Add the repository app", digestShort: "9f8e7d6c5b4a3210", op: "confirm", via: "local" })`.
 import { emit } from "./event";
+import { setupMock } from "./setup";
 
 type Args = Record<string, unknown> | undefined;
 
@@ -35,10 +36,45 @@ const GATED = new Set([
   "inspect_box_request",
 ]);
 
+/// Writes that need the Owner's passkey once security is on; while it is
+/// off the runtime asks this computer's person to confirm them by click.
+const CONFIRMED: Record<string, (args: Args) => string> = {
+  add_agent: (a) => `Add the agent ${String(a?.name ?? "")}`,
+};
+
+/// The confirmation waiting for a click, if any.
+let pending: { digestShort: string; settle: (ok: boolean) => void } | null = null;
+let confirmSeq = 0;
+
+function askToConfirm(kind: string, summary: string): Promise<null> {
+  confirmSeq += 1;
+  const digestShort = `9f8e7d6c${(0x5b4a3210 + confirmSeq).toString(16)}`;
+  return new Promise((resolve, reject) => {
+    pending = {
+      digestShort,
+      settle: (ok) => {
+        pending = null;
+        void emit("presence://done", ok);
+        if (ok) resolve(null);
+        else reject(new Error("cancelled"));
+      },
+    };
+    void emit("presence://requested", { kind, summary, digestShort, op: "confirm", via: "local" });
+  });
+}
+
 export function localMock(cmd: string, args: Args): { handled: boolean; value?: unknown } {
-  void args;
   if (!localFlag) return { handled: false };
   if (s.local && GATED.has(cmd)) throw new Error(SECURITY_OFF);
+  if (s.local && CONFIRMED[cmd]) return { handled: true, value: askToConfirm(cmd, CONFIRMED[cmd](args)) };
+  if (s.local && cmd === "setup_run" && args?.flow === "agent" && !args?.dryRun) {
+    const inputs = (args?.inputs ?? {}) as Record<string, unknown>;
+    const name = String(inputs.name ?? "").trim();
+    return {
+      handled: true,
+      value: askToConfirm("agentUpserted", name ? `Add the agent ${name}` : "Add an agent").then(() => setupMock(cmd, args).value),
+    };
+  }
   switch (cmd) {
     case "security_status":
       return {
@@ -72,10 +108,12 @@ export function localMock(cmd: string, args: Args): { handled: boolean; value?: 
       s.rules = Number(args?.version ?? 6);
       return { handled: true, value: null };
     case "presence_confirm_local":
-      void emit("presence://done", true);
+      if (pending && pending.digestShort === args?.digestShort) pending.settle(true);
+      else if (!pending) void emit("presence://done", true);
       return { handled: true, value: null };
     case "presence_cancel":
-      void emit("presence://done", false);
+      if (pending) pending.settle(false);
+      else void emit("presence://done", false);
       return { handled: true, value: null };
     case "setup_checklist":
       return { handled: false };

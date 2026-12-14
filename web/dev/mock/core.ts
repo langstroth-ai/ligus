@@ -55,7 +55,11 @@ const flags = {
   scratch: params.get("scratch") === "1",
   // An older workspace whose Owner may switch to rules 3 (identity model v2).
   rules3: params.get("rules3") === "1",
-  empty: scenario === "empty" || scenario === "onboarding",
+  // The first run starts empty; after Start the fixtures fill in, so the
+  // first run can be walked into a working app.
+  get empty() {
+    return scenario === "empty" || (scenario === "onboarding" && !onboarded);
+  },
   asks: params.get("asks") ?? "",
   // This device's person turned the sandbox off (`&unsandboxed=1`).
   unsandboxed: params.get("unsandboxed") === "1",
@@ -109,6 +113,9 @@ function chatRuntime(sid: string): string {
   return chatRuntimes[sid] ?? params.get("runtime") ?? "rt-claude";
 }
 
+// The first run (?scenario=onboarding) ends with Start.
+let onboarded = false;
+
 function handle(cmd: string, args: Args): unknown {
   const sid = (args?.sessionId as string) ?? "";
   const local = localMock(cmd, args);
@@ -125,7 +132,11 @@ function handle(cmd: string, args: Args): unknown {
     case "get_app_info":
       return { name: "Ligus", coreVersion: "0.1.0", buildProfile: "debug" };
     case "get_app_settings":
-      return fx.settings(scenario === "onboarding");
+      return fx.settings(scenario === "onboarding" && !onboarded);
+    case "mark_onboarded":
+      // The first run ends: into an empty workspace.
+      onboarded = true;
+      return null;
     case "list_workspaces":
       return fx.workspaces;
     case "list_runtimes":
@@ -632,7 +643,8 @@ export async function invoke<T>(cmd: string, args?: Args): Promise<T> {
     throw new Error(`${cmd}: relay unreachable (mock)`);
   }
   await new Promise((r) => setTimeout(r, 15));
-  let out = handle(cmd, args);
+  // A handler may wait (local mode asks for a click first).
+  let out = await handle(cmd, args);
   if (flags.asks) out = askExtras(cmd, args, out);
   return structuredClone(flags.inbox ? inboxExtras(cmd, args, out) : out) as T;
 }

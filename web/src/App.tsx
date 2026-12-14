@@ -1012,14 +1012,20 @@ export function App() {
 
   if (needsOnboarding) {
     return (
-      <Onboarding
-        onComplete={async () => {
-          // Throws into Onboarding, which shows the error on its last step.
-          await markOnboarded();
-          await qc.invalidateQueries({ queryKey: ["settings"] });
-          refreshWorkspaceShell();
-        }}
-      />
+      <>
+        {/* Adding the first agent asks for a confirmation (a click while
+            security is off, the passkey once it is on), so the sheet that
+            asks is there during the first run too. */}
+        <PresenceSheet />
+        <Onboarding
+          onComplete={async () => {
+            // Throws into Onboarding, which shows the error on its last step.
+            await markOnboarded();
+            await qc.invalidateQueries({ queryKey: ["settings"] });
+            refreshWorkspaceShell();
+          }}
+        />
+      </>
     );
   }
 
