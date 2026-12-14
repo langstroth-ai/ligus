@@ -56,9 +56,14 @@ fn the_genesis_rules_set_needs_no_presence_only_before_any_credential() {
     let mut early = SignedWorld { cfg: w.cfg[..3].to_vec(), ..w.clone() };
     let id = early.write("owner", None, SessionEvent::WorkspaceRulesSet { version: 2, presence: None }, None, Proof::None);
     assert_eq!(early.verdict(id), Verdict::Allowed);
-    // But not a different version, even then.
+    // A different relying party needs presence, even then.
+    let rp = early.write("owner", None, SessionEvent::WorkspaceRulesSet { version: 2, presence: Some(ligus_core::presence::PresencePolicy::for_rp("example.org")) }, None, Proof::None);
+    assert_eq!(early.verdict(rp), Verdict::Denied);
+    // A raise of the version alone stands then, through local mode (one
+    // person on the computer that made it: `authz::local_mode::rules_raise`).
     let raise = early.write("owner", None, SessionEvent::WorkspaceRulesSet { version: 3, presence: None }, None, Proof::None);
-    assert_eq!(early.verdict(raise), Verdict::Denied);
+    assert_eq!(early.verdict(raise), Verdict::Allowed);
+    assert!(early.roster().rules_local);
     // After the founder's recovery key: presence is needed.
     let mut later = w.clone();
     let bare = later.push_bare("owner", SessionEvent::WorkspaceRulesSet { version: 2, presence: None });

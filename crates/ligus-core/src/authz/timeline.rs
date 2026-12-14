@@ -201,6 +201,11 @@ pub struct RosterState {
     /// held: kept after the end, so the sharing gate can tell that
     /// computer's own certificate from another's.
     pub local_device: Option<Uuid>,
+    /// The rules version in force was raised while local mode held, so no
+    /// passkey confirmed it (`super::local_mode::rules_raise`). Builds that
+    /// don't know local mode deny that raise; the sharing gate counts the
+    /// version only once a rules set with presence names it again.
+    pub rules_local: bool,
 }
 
 impl RosterState {
@@ -675,6 +680,7 @@ impl RosterTracker {
                 let was = self.state.rules;
                 self.state.rules = *version;
                 self.state.rules_written = true;
+                self.state.rules_local = matches!(self.state.local, super::local_mode::LocalMode::Solo { .. }) && *version > super::RULES_GENESIS;
                 if let Some(p) = presence {
                     self.state.presence_policy = p.clone();
                 }

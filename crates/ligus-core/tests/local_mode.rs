@@ -349,7 +349,8 @@ fn what_changes_who_is_in_or_which_keys_count_still_needs_a_passkey() {
         }),
         ("joinApproved", SessionEvent::JoinApproved { subject: ligus_core::authorization::invite_subject(Uuid::new_v4()), admission: None, redeem_key: None }),
         ("deviceRevoked", SessionEvent::DeviceRevoked { device_id: other, watermark: vec![] }),
-        ("workspaceRulesSet", SessionEvent::WorkspaceRulesSet { version: 3, presence: None }),
+        // The relying party (a raise of the version alone is `rules_raise`).
+        ("workspaceRulesSet", SessionEvent::WorkspaceRulesSet { version: 2, presence: Some(ligus_core::presence::PresencePolicy::for_rp("example.org")) }),
         ("postQuantumSealsRequired", SessionEvent::PostQuantumSealsRequired { on: false }),
         ("passkeyRemoved", SessionEvent::PasskeyRemoved { account_id: owner.account_id, credential_id: "x".into() }),
     ];
@@ -524,9 +525,11 @@ fn a_backdated_chat_vote_of_the_seed_computer_is_denied_after_an_explicit_end() 
 }
 
 #[test]
-fn an_implicit_end_vouches_only_for_its_own_config_chain() {
+fn an_implicit_end_vouches_for_nothing() {
     // A legacy-shaped log: local-path events, then a recovery key with no
-    // `LocalModeEnded` (what a build before local mode wrote).
+    // `LocalModeEnded` (what a build before local mode wrote). Those builds
+    // deny the bare events, and so does this one: a peer of either build
+    // folds the log the same way.
     let mut w = local_world(&["owner"]);
     let honest = w.push_bare("owner", SessionEvent::AgentRemoved { agent_id: Uuid::new_v4() });
     let chat = w.chat("owner", "c");
@@ -536,8 +539,8 @@ fn an_implicit_end_vouches_only_for_its_own_config_chain() {
     w.register_recovery("owner");
     let end = w.timeline().local_end().cloned().unwrap();
     assert!(!end.explicit);
-    assert_eq!(end.watermark.len(), 1, "its own chain on the config log");
-    assert_eq!(w.verdict(honest), Verdict::Allowed, "on the registration's own chain");
+    assert!(end.watermark.is_empty(), "an implicit end names no heads");
+    assert_eq!(w.verdict(honest), Verdict::Denied, "as builds before local mode fold it");
     assert_eq!(w.verdict(chat_vote), Verdict::Denied, "an implicit end names no chat heads");
     // A backdated config event off that chain is denied.
     let mut late = w.draft("owner", None, SessionEvent::WorkspaceSandboxSet { grants: Default::default(), unsandboxed_turns: None }, None);
@@ -549,7 +552,7 @@ fn an_implicit_end_vouches_only_for_its_own_config_chain() {
     w.finish(&mut late, "owner", None);
     let late = w.push_env(None, late);
     assert_eq!(w.verdict(late), Verdict::Denied);
-    assert_eq!(w.verdict(honest), Verdict::Allowed);
+    assert_eq!(w.verdict(honest), Verdict::Denied);
 }
 
 #[test]
@@ -706,8 +709,9 @@ fn closing_verdicts_never_depend_on_local_path_events() {
 
 /// Logs written and folded by a build before local mode
 /// (`golden/local_mode_legacy.jsonl`): this build folds them to the same
-/// verdicts, except the founder's own bare events in a workspace that never
-/// had a passkey (which local mode now accepts, by design).
+/// verdicts, except the founder's own bare events in a workspace that still
+/// has no passkey (which local mode now accepts, by design). Once a passkey
+/// is on such a log with no `LocalModeEnded`, nothing changes at all.
 #[test]
 fn legacy_logs_fold_as_before() {
     const LEGACY: &str = include_str!("golden/local_mode_legacy.jsonl");
@@ -733,7 +737,9 @@ fn legacy_logs_fold_as_before() {
         }
         let (config, t) = project_config(&cfg, None, None);
         assert_eq!(config.unwrap().members.len() as u64, v["members"].as_u64().unwrap(), "{name}");
-        assert_eq!(t.current().rules as u64, v["rules"].as_u64().unwrap(), "{name}");
+        // A raise the founder made with no passkey stands now too.
+        let rules = v.get("rulesNow").unwrap_or(&v["rules"]).as_u64().unwrap();
+        assert_eq!(t.current().rules as u64, rules, "{name}");
         seen += 1;
     }
     assert_eq!(seen, 3);
@@ -804,3 +810,61 @@ fn an_older_build_reads_local_mode_ended_as_unknown() {
     assert_eq!(serde_json::from_str::<SessionEvent>(&json).unwrap(), SessionEvent::LocalModeEnded { watermark: vec![] });
 }
 
+
+// ---- 19: the founder moves to the newest rules without a passkey ----
+
+#[test]
+fn the_founder_raises_the_rules_in_local_mode_but_only_a_passkey_opens_sharing() {
+    let mut w = local_world(&["owner", "bea"]);
+    assert_eq!(w.roster().rules, authz::RULES_GENESIS);
+    // Never the relying party, never down, never past what this build knows.
+    let rp = w.draft("owner", None, SessionEvent::WorkspaceRulesSet { version: authz::RULES_NEW_WORKSPACE, presence: Some(ligus_core::presence::PresencePolicy::for_rp("example.org")) }, None);
+    assert_ne!(judge(&w, &rp).decision, Decision::Allow);
+    let past = w.draft("owner", None, SessionEvent::WorkspaceRulesSet { version: authz::RULES_NEW_WORKSPACE + 1, presence: None }, None);
+    assert_ne!(judge(&w, &past).decision, Decision::Allow);
+    // Someone else can't.
+    let by_bea = w.draft("bea", None, SessionEvent::WorkspaceRulesSet { version: authz::RULES_NEW_WORKSPACE, presence: None }, None);
+    assert_ne!(judge(&w, &by_bea).decision, Decision::Allow);
+
+    // The founder's own computer raises it: the newest rules hold from here.
+    let env = w.draft("owner", None, SessionEvent::WorkspaceRulesSet { version: authz::RULES_NEW_WORKSPACE, presence: None }, None);
+    let j = judge(&w, &env);
+    assert_eq!(j.decision, Decision::Allow);
+    assert!(j.via_local_mode);
+    let up = w.push_env(None, env);
+    assert_eq!(w.verdict(up), Verdict::Allowed);
+    assert_eq!(w.roster().rules, authz::RULES_NEW_WORKSPACE);
+    assert!(w.roster().rules_local);
+    assert!(matches!(w.roster().local, LocalMode::Solo { .. }), "a raise doesn't end local mode");
+    // Never back down.
+    let down = w.push_bare("owner", SessionEvent::WorkspaceRulesSet { version: authz::RULES_V5, presence: None });
+    assert_eq!(w.verdict(down), Verdict::Denied);
+
+    // Turned on: the raise is covered and stands, but nobody else joins
+    // until a rules set with presence names the version (an older build
+    // denied the raise and still reads rules 2).
+    let wm = founder_watermark(&w, "owner");
+    w.push_bare("owner", SessionEvent::LocalModeEnded { watermark: wm });
+    w.register_recovery("owner");
+    assert_eq!(w.verdict(up), Verdict::Allowed);
+    assert_eq!(w.roster().rules, authz::RULES_NEW_WORKSPACE);
+    let added = SessionEvent::MemberAdded { member: w.people["bea"].member(WorkspaceRole::Contributor), invite: None, proof: None };
+    assert_eq!(local_mode::sharing_refusal(&added, &w.roster()), Some(RAISE_RULES_FIRST));
+    let again = w.push("owner", SessionEvent::WorkspaceRulesSet { version: authz::RULES_NEW_WORKSPACE, presence: None });
+    assert_eq!(w.verdict(again), Verdict::Allowed);
+    assert!(!w.roster().rules_local);
+    assert_eq!(local_mode::sharing_refusal(&added, &w.roster()), None);
+    assert_order_free(&w, "raise");
+}
+
+#[test]
+fn a_raise_the_end_doesnt_cover_is_denied() {
+    let mut e = ended();
+    let mut late = e.w.draft("owner", None, SessionEvent::WorkspaceRulesSet { version: authz::RULES_NEW_WORKSPACE, presence: None }, None);
+    ligus_core::lamport::stamp_back(&mut late, &e.w.cfg, 3);
+    late.event_id = Uuid::from_u128(9);
+    e.w.finish(&mut late, "owner", None);
+    let late = e.w.push_env(None, late);
+    assert_eq!(e.w.verdict(late), Verdict::Denied);
+    assert_eq!(e.w.roster().rules, authz::RULES_GENESIS);
+}

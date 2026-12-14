@@ -2815,15 +2815,13 @@ fn fold_pass(
         let changed = !dropped_registrations.contains(&copy) && tracker.observe(env, allowed, &session);
         if let Some(t) = timeline.as_deref_mut() {
             // Where local mode ended, and what the end vouches for: an
-            // explicit end names it; any other closing event vouches for its
-            // own signer's chain on this log when that is the local device.
+            // explicit end names it; any other closing event (every legacy
+            // log, which builds before local mode wrote) vouches for
+            // nothing, so what stood only through local mode before it is
+            // denied there, as those builds fold it.
             if let (authz::local_mode::LocalMode::Solo { device }, authz::local_mode::LocalMode::Off) = (was_local, tracker.state.local) {
                 let (explicit, watermark) = match &env.payload {
                     SessionEvent::LocalModeEnded { watermark } => (true, watermark.clone()),
-                    _ if env.signer_device_id == Some(device) => (
-                        false,
-                        vec![crate::watermark::Watermark { signer: device, log: env.session_id, heads: vec![env.event_id], gaps: Vec::new() }],
-                    ),
                     _ => (false, Vec::new()),
                 };
                 t.set_local_end(authz::local_mode::LocalEnd { key: env.canonical_key(), copy: copy.1, device, watermark, explicit });

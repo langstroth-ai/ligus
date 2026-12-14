@@ -27,12 +27,21 @@
 //! ([`LocalEnd::covered`]), and is denied otherwise. It never denies an event
 //! that stands on its own.
 //!
-//! **Rules versions.** Local mode isn't gated on a rules version (a
-//! workspace founded by 0.8 is on rules 5, and moving it needs a passkey).
-//! While it holds there is no other peer, by construction. Once an explicit
-//! end is on the log, nobody else is let in until the workspace is on rules
-//! 6 ([`sharing_refusal`]), which builds that don't know local mode only
-//! read.
+//! An implicit end (a closing event other than `LocalModeEnded`, which is
+//! what every log written before local mode has) vouches for nothing: what
+//! stood only through local mode before it is denied, as the builds that
+//! wrote those logs fold them. This build always writes an explicit end.
+//!
+//! **Rules versions.** Local mode isn't gated on a rules version. While it
+//! holds the founder may raise the version (never the relying party) the
+//! same way ([`rules_raise`]): a workspace founded by this build moves from
+//! its presence-free genesis (rules 2) to the newest rules right away, so
+//! it folds and authors on them without a passkey. While local mode holds
+//! there is no other peer, by construction. Once an explicit end is on the
+//! log, nobody else is let in until the workspace is on rules 6 by a rules
+//! set a passkey confirmed ([`sharing_refusal`]): builds that don't know
+//! local mode deny a raise made through it, and only read a workspace on
+//! rules 6.
 
 use std::collections::BTreeSet;
 
@@ -147,6 +156,18 @@ pub fn closes(e: &SessionEvent, env: &SessionEventEnvelope, founder: &str, devic
     }
 }
 
+/// Whether `e` raises the rules version, and only that, at `at`: a
+/// `WorkspaceRulesSet` after the genesis one, to a newer version this build
+/// knows, under the relying party in force. Local mode stands in for
+/// presence on it like on the allowlist ([`substitutes_presence`]).
+pub fn rules_raise(e: &SessionEvent, at: &RosterState) -> bool {
+    matches!(e, SessionEvent::WorkspaceRulesSet { version, presence }
+        if at.rules_written
+            && *version > at.rules
+            && *version <= super::RULES_NEW_WORKSPACE
+            && presence.as_ref().is_none_or(|p| *p == at.presence_policy))
+}
+
 /// The founder's account at `at`, when the founder is a Human member with one.
 fn founder_account(at: &RosterState) -> Option<Uuid> {
     at.members.get(&at.founder).filter(|m| m.kind == ActorKind::Human && m.role == WorkspaceRole::Owner).and_then(|m| m.account_id)
@@ -177,15 +198,16 @@ pub fn substitutes_presence(env: &SessionEventEnvelope, at: &RosterState, local_
     if at.devices.get(&device).is_some_and(|d| d.delegated_for(account) || d.phone) {
         return false;
     }
-    eligible_kind(&env.payload)
+    eligible_kind(&env.payload) || rules_raise(&env.payload, at)
 }
 
 /// Whether a closing event that lets someone else in is refused because
-/// local mode ended explicitly below rules 6 (the sharing gate): a
-/// `MemberAdded` of anyone but the founder, a certificate for a device other
-/// than the local one, or a `JoinApproved`.
+/// local mode ended explicitly below rules 6, or on rules 6 that only local
+/// mode raised it to (the sharing gate): a `MemberAdded` of anyone but the
+/// founder, a certificate for a device other than the local one, or a
+/// `JoinApproved`.
 pub fn sharing_refusal(e: &SessionEvent, at: &RosterState) -> Option<&'static str> {
-    if !at.local_ended_explicitly || at.rules >= super::RULES_V6 {
+    if !at.local_ended_explicitly || (at.rules >= super::RULES_V6 && !at.rules_local) {
         return None;
     }
     let lets_in = match e {
