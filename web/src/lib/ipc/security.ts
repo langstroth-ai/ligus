@@ -62,6 +62,10 @@ export type PresencePromptDto = {
   digestShort: string;
   op: "get" | "create" | "confirm";
   via?: "browser" | "native" | "dismissed" | "local";
+  /** False when the account has no passkey this request could be confirmed
+   * with (outside local mode, where a click confirms instead): the sheet
+   * explains what a passkey is and offers to set one up. */
+  hasPasskey?: boolean;
 };
 
 /** Confirm the pending local-mode request (security off) whose short digest is

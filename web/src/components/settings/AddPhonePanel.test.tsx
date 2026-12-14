@@ -292,13 +292,16 @@ describe("Add a phone (the phone scans the desktop's code)", () => {
       render(<AddPhonePanel onDone={vi.fn()} onCancel={vi.fn()} />);
       const box = await screen.findByTestId("add-phone-unavailable");
       expect(box).toHaveTextContent(/No box in this workspace\.\s*→\s*Admit a box/);
-      expect(box).toHaveTextContent(/No passkey\.\s*→\s*Add a passkey/);
+      // A missing passkey is explained and set up in place.
+      const pk = box.querySelector('[data-code="noPasskey"]') as HTMLElement;
+      expect(pk).toHaveTextContent(/No passkey\..*This needs a passkey: a sign-in your computer or phone keeps for you\./);
+      expect(pk).toHaveTextContent("Windows Settings → Accounts → Sign-in options");
       // Nothing in the app fixes this one, so no link.
       expect(box.querySelector('[data-code="notYourDevice"] button')).toBeNull();
       await userEvent.click(screen.getByRole("button", { name: "Admit a box" }));
       expect(admit).toHaveBeenCalledTimes(1);
-      await userEvent.click(screen.getByRole("button", { name: "Add a passkey" }));
-      expect((settings.mock.calls[0][0] as CustomEvent<string>).detail).toBe("passkeys");
+      expect(screen.getByRole("button", { name: "Set up passkey" })).toBeTruthy();
+      expect(settings).not.toHaveBeenCalled();
     } finally {
       window.removeEventListener("ligus:admit-box", admit);
       window.removeEventListener("ligus:open-settings", settings);

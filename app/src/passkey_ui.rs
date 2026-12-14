@@ -61,6 +61,11 @@ pub struct PresencePrompt {
     /// the browser, the recovery key and Cancel) or `local` (the local-mode
     /// confirmation: Confirm and Cancel).
     pub via: String,
+    /// The account has a passkey this request can be confirmed with. When a
+    /// `get` has none (outside local mode), the sheet says what a passkey is
+    /// and offers to set one up (only the sheet's words change; the request
+    /// is the same). A local-mode `confirm` never has one and never offers it.
+    pub has_passkey: bool,
 }
 
 /// (The page shows the digest short id it computes from `c` itself, never
@@ -286,7 +291,7 @@ impl crate::passkey_native::Events for SheetEvents<'_> {
 /// A presence `get` over `req.challenge`: natively when this OS serves the
 /// workspace's RP, else (and on any fallback) through the browser.
 pub fn presence_get(app: &AppHandle, req: &PresenceRequest) -> Result<PresenceAssertion, String> {
-    let prompt = PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "get".into(), via: String::new() };
+    let prompt = PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "get".into(), via: String::new(), has_passkey: !req.credential_ids.is_empty() };
     let events = SheetEvents { app, prompt };
     crate::passkey_native::run_get(crate::passkey_native::platform(app), req, &SIGNALS, WAIT, &events, || browser_get(app, req))
 }
@@ -300,6 +305,7 @@ fn presence_create(app: &AppHandle, req: &PresenceRequest, user_id: &[u8], user_
         digest_short: req.digest_short.clone(),
         op: "create".into(),
         via: String::new(),
+        has_passkey: true,
     };
     let events = SheetEvents { app, prompt };
     crate::passkey_native::run_create(crate::passkey_native::platform(app), req, user_id, user_name, &SIGNALS, WAIT, &events, || browser_create(app, req, user_id, user_name))
@@ -315,7 +321,7 @@ fn browser_get(app: &AppHandle, req: &PresenceRequest) -> Result<PresenceAsserti
         urlencode(&req.kind),
         urlencode(&req.summary),
     );
-    let prompt = PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "get".into(), via: "browser".into() };
+    let prompt = PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "get".into(), via: "browser".into(), has_passkey: !req.credential_ids.is_empty() };
     let r = match hand_off(app, &req.policy.page_url(), prompt, fragment)? {
         Outcome::Browser(r) => r,
         // The recovery key signs the very challenge requested, here.
@@ -349,6 +355,7 @@ fn browser_create(app: &AppHandle, req: &PresenceRequest, user_id: &[u8], user_n
         digest_short: req.digest_short.clone(),
         op: "create".into(),
         via: "browser".into(),
+        has_passkey: true,
     };
     let Outcome::Browser(r) = hand_off(app, &req.policy.page_url(), prompt, fragment)? else {
         return Err("a recovery key doesn't create a passkey".into());
@@ -399,7 +406,7 @@ impl crate::local_mode_ui::ConfirmEvents for ConfirmSheet<'_> {
 
 /// What the sheet shows for a local-mode confirmation.
 fn confirm_prompt(req: &LocalConsentRequest) -> PresencePrompt {
-    PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "confirm".into(), via: "local".into() }
+    PresencePrompt { kind: req.kind.clone(), summary: req.summary.clone(), digest_short: req.digest_short.clone(), op: "confirm".into(), via: "local".into(), has_passkey: false }
 }
 
 impl LocalConsentProvider for DesktopLocalConsent {
@@ -797,7 +804,8 @@ mod tests {
     }
 
     /// The local-mode sheet's prompt: `op: "confirm"`, `via: "local"`, with
-    /// the change's kind, summary and short digest.
+    /// the change's kind, summary and short digest (and no passkey: the sheet
+    /// branches on `op` first, so it never offers a passkey setup).
     #[test]
     fn the_local_confirmation_prompt() {
         let req = LocalConsentRequest {
@@ -809,7 +817,7 @@ mod tests {
         let v = serde_json::to_value(confirm_prompt(&req)).unwrap();
         assert_eq!(
             v,
-            serde_json::json!({ "kind": "workspaceRepoAdded", "summary": "Add repository ligus", "digestShort": "0123456789abcdef", "op": "confirm", "via": "local" })
+            serde_json::json!({ "kind": "workspaceRepoAdded", "summary": "Add repository ligus", "digestShort": "0123456789abcdef", "op": "confirm", "via": "local", "hasPasskey": false })
         );
     }
 
