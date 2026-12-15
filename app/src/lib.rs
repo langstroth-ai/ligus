@@ -2928,6 +2928,7 @@ fn session_dto_page(s: &ChatSession, viewer: Viewer, me: &str, page: TranscriptP
     let shown = s.shown_at(&rows.iter().map(|(m, _)| *m).collect::<Vec<_>>());
     let start = page.limit.map_or(0, |n| rows.len().saturating_sub(n));
     let older_cursor = (start > 0).then(|| rows[start].0.id.to_string());
+    let older_authors = (start > 0).then(|| older_authors(&rows[..start], &shown[..start]));
     Ok(ChatSessionDto {
         id: s.id.to_string(),
         title: s.title.clone(),
@@ -2943,7 +2944,41 @@ fn session_dto_page(s: &ChatSession, viewer: Viewer, me: &str, page: TranscriptP
             })
             .collect(),
         older_cursor,
+        older_authors,
     })
+}
+
+/// Everyone who wrote in `rows` (the rows above a page, with their shown
+/// times), once per role and name, from their newest row: who is in a chat
+/// without sending every message above the page. System rows name no one.
+fn older_authors(rows: &[(&ChatMessage, Option<ChatMessage>)], times: &[ligus_core::Timestamp]) -> Vec<ligus_proto::ChatAuthorDto> {
+    let now = ligus_core::Timestamp::now();
+    let limit = whole_turn_limit();
+    let mut by: std::collections::BTreeMap<(&'static str, String), ligus_proto::ChatAuthorDto> = std::collections::BTreeMap::new();
+    for ((m, note), at) in rows.iter().zip(times) {
+        let m = note.as_ref().unwrap_or(m);
+        let author = shown(ligus_core::agent::display_author(m));
+        if m.role == MessageRole::System || author.trim().is_empty() {
+            continue;
+        }
+        let role = role_str(m.role);
+        let streaming = m.is_streaming && !stream_went_silent(m, now, limit);
+        let at = rfc3339(*at);
+        let entry = by.entry((role, author.clone())).or_insert_with(|| ligus_proto::ChatAuthorDto {
+            role: role.to_string(),
+            author,
+            created_at: at.clone(),
+            is_streaming: false,
+            runtime_label: None,
+        });
+        // Rows come oldest first: a later one is the newest so far.
+        entry.created_at = at;
+        if m.runtime_label.is_some() {
+            entry.runtime_label = m.runtime_label.clone();
+        }
+        entry.is_streaming |= streaming;
+    }
+    by.into_values().collect()
 }
 
 /// The note shown in place of `m`, this device's own reply that the
@@ -11731,6 +11766,43 @@ mod transcript_page_tests {
         assert_eq!(pages, 3);
         let key = |m: &ChatMessageDto| (m.id.clone(), m.created_at.clone());
         assert_eq!(walked.iter().map(key).collect::<Vec<_>>(), whole.messages.iter().map(key).collect::<Vec<_>>());
+    }
+
+    /// A page names everyone who wrote above it, once each with their newest
+    /// row, so who is in the chat doesn't depend on the pages loaded.
+    #[test]
+    fn a_page_names_who_wrote_above_it() {
+        let mut s = chat(120);
+        s.messages[3].author = "Maya".into();
+        s.messages[5].author = "Maya".into();
+        let mut reply = ChatMessage::new(MessageRole::Assistant, "scout", "on it");
+        reply.runtime_label = Some("claude-code".into());
+        reply.created_at = ligus_core::Timestamp::from_unix_seconds(1_800_000_010);
+        reply.posted_seq = Some(11);
+        s.messages[10] = reply;
+        s.messages[11].role = MessageRole::System;
+        s.messages[11].author = "Ligus".into();
+
+        let latest = page(&s, Some(50), None);
+        let older = latest.older_authors.clone().expect("rows above the page");
+        let named: Vec<(&str, &str)> = older.iter().map(|a| (a.role.as_str(), a.author.as_str())).collect();
+        assert_eq!(named, vec![("assistant", "scout"), ("user", "Alex"), ("user", "Maya")]);
+        let whole = page(&s, None, None);
+        let maya = older.iter().find(|a| a.author == "Maya").unwrap();
+        assert_eq!(maya.created_at, whole.messages[5].created_at, "their newest row's shown time");
+        assert_eq!(older[0].runtime_label.as_deref(), Some("claude-code"));
+        assert!(older.iter().all(|a| !a.is_streaming));
+
+        // The first page has nothing above it, and an unpaged chat says nothing.
+        let mut cursor = latest.older_cursor.clone();
+        let mut first = latest;
+        while let Some(c) = cursor {
+            first = page(&s, Some(50), Some(&c));
+            cursor = first.older_cursor.clone();
+        }
+        assert!(first.older_authors.is_none());
+        assert!(whole.older_authors.is_none());
+        assert_eq!(serde_json::to_value(&whole).unwrap().get("olderAuthors"), None);
     }
 
     /// A fenced duplicate isn't shown and doesn't count toward the page, and

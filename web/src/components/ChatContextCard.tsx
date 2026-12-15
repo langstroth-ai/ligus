@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import { useAppSettings, useAsks, useChat, useChatGitStatus, usePresence, useSyncStatus } from "@/lib/queries";
-import { deriveParticipants, participantGroups, participantStateLabel, participantsSummary, type Participant } from "@/lib/participants";
+import { chatParticipantMessages, deriveParticipants, participantGroups, participantStateLabel, participantsSummary, type Participant } from "@/lib/participants";
 import { Avatar } from "@/components/Avatar";
 import { ChatRepoChip } from "@/components/ChatRepoChip";
 import { IconBranch, IconChevronDown, IconChevronRight, IconDiffFile, IconGauge, IconX } from "@/lib/icons";
@@ -42,7 +42,7 @@ export function ChatContextCard({
     () =>
       deriveParticipants({
         sessionId,
-        messages: chat.data?.messages ?? [],
+        messages: chatParticipantMessages(chat.data),
         presence: presence.data ?? [],
         selfName,
         waitingOn: waiting.map((a) => a.agentName),
