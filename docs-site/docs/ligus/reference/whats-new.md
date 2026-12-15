@@ -4,6 +4,72 @@ Changes in each release, newest first, with links to where each is documented.
 Full release notes are on the
 [GitHub releases page](https://github.com/langstroth-ai/ligus/releases).
 
+## 0.10.0
+
+Use Ligus on your own computer without a passkey, workspace rules 6, and Stop
+that reaches a turn on another device and ends everything it started. The
+panel beside a chat goes from nine panes to four, every agent a message names
+answers, and the desktop keeps one quiet connection to the relay. Update every
+device, including `ligus serve` and workers, before you upgrade a workspace to
+rules 6.
+
+### New
+
+- **Use Ligus without a passkey.** **Skip — use Ligus locally without a
+  passkey** on the first run (or in `lt`) leaves security off while the
+  workspace is yours alone on one computer; changes ask for a click or a typed
+  code instead. Settings → Passkeys & keys → **Turn on** turns security on.
+  See [Using Ligus without a passkey](../concepts/local-mode.md).
+- **The inspector has four panes**: Session, Review, People & hosts, and
+  Agents & tools (**⌘⌥1** to **⌘⌥4**). See [The inspector](../features/right-rail.md).
+- **Workspace rules 6.** New workspaces start on it; an Owner upgrades from
+  Settings → Workspace rules. Devices before 0.10 go read-only on an upgraded
+  workspace. See [Workspace rules](../features/workspace-rules.md).
+- **Stop reaches the device running the turn**, on `ligus serve`, a worker or
+  a teammate's desktop.
+- **Every agent a message names answers**, wherever each runs.
+- **Long chats open on their latest messages** and load older ones as you
+  scroll. `GET /v1/chats/:id/messages` takes `before=`; see
+  [Paging a transcript](../../operate/reference/serve-api.md#paging-a-transcript).
+- **Longer Anthropic replies** (up to 8192 tokens), stdio MCP servers that stay
+  up for the whole turn, and an opt-in switch to run your own agents without
+  the sandbox.
+- **`lt` lives in the Ligus repository**; see [lt](lt.md).
+
+### Fixed
+
+- **Stop ends what a turn started**: the agent's whole process group, for
+  every agent kind.
+- **Fewer relay requests**: an idle desktop went from about 18 a minute to
+  about 4, with presence over the event stream on relays that offer it.
+- **Smoother streaming and long chats**, and an idle `lt` uses next to no CPU.
+- **"database is locked"** no longer interrupts a busy workspace on Windows.
+- **A reply whose completion couldn't be saved** finishes on a later sync
+  instead of streaming until a restart.
+- **Characters split across packets** no longer turn into `�` in streamed
+  replies.
+
+Full notes: [Ligus 0.10.0](https://github.com/langstroth-ai/ligus/releases/tag/v0.10.0).
+
+## 0.8.3
+
+A cancelled passkey prompt no longer leaves the first run stuck, dialogs and
+the window fit small screens, and a step that needs a passkey you don't have
+explains how to get one.
+
+### New
+
+- **Help when a step needs a passkey you don't have.** The passkey sheet,
+  **Add a phone** and **Add a computer** explain what a passkey is and how to
+  get one, and offer **Set up passkey** in place.
+
+### Fixed
+
+- **A cancelled passkey prompt no longer freezes the first run.** See
+  [First launch](../getting-started/first-launch.md).
+- **Dialogs fit small windows**, and **the window fits the screen** it opens
+  on.
+
 ## 0.8.2
 
 Chats no longer get stuck on "generating" or draw your message twice. Stop and
