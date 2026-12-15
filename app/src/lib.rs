@@ -74,6 +74,7 @@ mod revoke_everywhere_ui;
 mod stream_coalesce;
 mod change_events;
 mod turn_host;
+mod host;
 mod attention;
 mod notices;
 mod chat_models;
@@ -211,6 +212,9 @@ struct AppState {
     /// chat's turns (or one, by its reply); the engine sees a Stop pressed at
     /// any point of the turn, and `send_message` breaks its cascade.
     turn_stops: Arc<ligus_runtime::turn_engine::TurnStops>,
+    /// What the sync loop tells the desktop's host runtime (`host::run`):
+    /// syncs since its last round, and a kick to start one now.
+    host: crate::host::HostSignals,
     /// Per MCP server id: the tools it listed that run shell commands, as of
     /// the last time this device listed its tools (no entry: not yet). A
     /// server with one is offered only to turns that have the shell.
@@ -14868,6 +14872,7 @@ fn build_state_in(app: &AppHandle, data_dir: PathBuf) -> Result<AppState, String
         canceled_runs: Mutex::new(std::collections::HashSet::new()),
         ollama_pulls: Mutex::new(HashMap::new()),
         turn_stops: ligus_runtime::turn_engine::TurnStops::new(),
+        host: Default::default(),
         mcp_shell_tools: Mutex::new(HashMap::new()),
         mcp_probe_failed: Mutex::new(HashMap::new()),
         conn_health: Mutex::new(ConnHealth::default()),
@@ -15198,10 +15203,7 @@ async fn sync_pull_once(
                 if finished > 0 {
                     tracing::info!(target: "sync", "completed {finished} reply(s) whose completion failed earlier");
                 }
-                fulfil_apply_requests(app);
                 mirror_agent_run_fields(app, active);
-                attachments::share_approved_offers(app);
-                attachments::renew_attachment_blobs(app);
                 first_profile(app, active);
             }
             if pulled > 0 {
@@ -15236,17 +15238,11 @@ async fn sync_pull_once(
                         tracing::info!(target: "sync", "stopped {} turn(s) another device answers", fenced.len());
                     }
                 }
-                // Wake every live workflow driver so a stage suspended on a
-                // remote reply (or a remote gate vote) reacts within sync
-                // latency instead of on its safety-net poll.
-                let state = app.state::<AppState>();
-                for w in state.run_wakers.lock().unwrap().values() {
-                    w.notify_waiters();
-                }
                 // Detect being removed from the active workspace (an owner/admin
                 // authored MemberRemoved of us) and notify once. Only fires on a
                 // member→non-member transition within the same workspace, so
                 // initial load and workspace switches don't false-fire.
+                let state = app.state::<AppState>();
                 let active = state.active_workspace_id();
                 let config_id = ligus_core::workspace_config_session_id(active);
                 let me = state.local_actor_id();
@@ -15267,6 +15263,10 @@ async fn sync_pull_once(
                     *prev = Some((active, is_member));
                 }
             }
+            // The desktop's host runs the rest of the round: apply requests
+            // and attachment offers and renewals once caught up, and the
+            // workflow wakers after a pull (`host::DesktopProfile`).
+            app.state::<AppState>().host.synced(!eng.is_behind(), pulled > 0);
             true
         }
         Err(e) => {
@@ -18420,6 +18420,9 @@ pub fn run() {
             // relay is configured and reconnects live when Settings change.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(run_sync_loop(handle, settings.clone(), db_path));
+            // The desktop's host runtime: what each sync leaves to it (apply
+            // requests, attachment offers and renewals, workflow wakers).
+            tauri::async_runtime::spawn(crate::host::run(app.handle().clone()));
 
             // List this desktop as an online Device host in the synced room, so
             // the phone (via `ligus serve`) can tell whether @ligus can answer now.

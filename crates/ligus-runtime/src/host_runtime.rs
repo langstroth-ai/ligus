@@ -13,11 +13,14 @@
 //! gate, the MCP catalogue and the notification sink ([`TurnSink`]), and
 //! the hooks a host with its own sync task needs: whether the runtime drives
 //! the sync at all ([`HostProfile::drives_sync`]), who finishes deferred
-//! completions, what wakes a round early ([`HostProfile::wake`]) and who
-//! enforces the shutdown grace ([`HostProfile::enforces_stop_grace`]).
+//! completions, what wakes a round early ([`HostProfile::wake`]), who
+//! enforces the shutdown grace ([`HostProfile::enforces_stop_grace`]) and
+//! whether the runtime runs the dispatch pass at all
+//! ([`HostProfile::dispatches`]).
 //!
-//! `ligus worker` and `ligus serve` both run on it; the desktop keeps its
-//! own path for now.
+//! `ligus worker` and `ligus serve` run on it end to end. The desktop runs
+//! its post-sync hooks and workflow wakers on it; it still finds and runs
+//! its turns on its own path, so its profile skips the dispatch pass.
 
 use std::collections::HashSet;
 use std::future::Future;
@@ -174,6 +177,13 @@ pub trait HostProfile {
     fn enforces_stop_grace(&self) -> bool {
         true
     }
+    /// Whether the runtime runs its dispatch pass each round. `false`: the
+    /// host finds, claims and runs its turns on its own path (the desktop,
+    /// for now), and the runtime never calls [`HostProfile::placement`] or
+    /// takes a turn.
+    fn dispatches(&self) -> bool {
+        true
+    }
 
     /// The agents this host runs and the runtimes it resolves them against.
     fn placement(&self, svc: &mut ChatService) -> Result<Placement>;
@@ -295,7 +305,13 @@ impl<P: HostProfile> HostRuntime<P> {
             after_sync(p, &name);
             // A transient store error inside a pass must not kill the host:
             // it is logged and the next round retries.
-            let tick = dispatch_pass(p, drain);
+            let tick = async {
+                if p.dispatches() {
+                    dispatch_pass(p, drain).await
+                } else {
+                    Ok(())
+                }
+            };
             tokio::pin!(tick);
             let stop_now = shutdown();
             tokio::pin!(stop_now);
