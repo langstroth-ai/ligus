@@ -1,6 +1,8 @@
 /// Who is in a chat, derived from what the chat already holds. A chat has no
 /// member list of its own: everyone who wrote in it, and every agent that
-/// answered, is in it. States are derived too, never stored:
+/// answered, is in it. A long chat holds only its latest pages: the page names
+/// who wrote above it (`olderAuthors`), so they count without loading those
+/// pages (`chatParticipantMessages`). States are derived too, never stored:
 ///   agents: working (a reply is streaming), waiting on you (an open question
 ///           of theirs in this chat), else when they last answered.
 ///   people: typing / online (live presence), else offline.
@@ -18,6 +20,15 @@ export interface ParticipantPresence {
   name: string;
   typing: boolean;
   sessionId: string;
+}
+
+/// What a cached chat says about who wrote in it: the loaded messages, and
+/// the authors of those above them that aren't loaded.
+export function chatParticipantMessages(
+  chat: { messages: readonly ParticipantMessage[]; olderAuthors?: readonly ParticipantMessage[] } | null | undefined,
+): ParticipantMessage[] {
+  if (!chat) return [];
+  return chat.olderAuthors?.length ? [...chat.olderAuthors, ...chat.messages] : [...chat.messages];
 }
 
 export type ParticipantState = "working" | "waiting" | "done" | "typing" | "online" | "offline" | "you";

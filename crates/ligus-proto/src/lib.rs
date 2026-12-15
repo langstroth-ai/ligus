@@ -890,6 +890,30 @@ pub struct ChatSessionDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub older_cursor: Option<String>,
+    /// Set with `older_cursor`: everyone who wrote in the messages above
+    /// this page, once each (a person, or an agent that answered), so who is
+    /// in the chat doesn't depend on how far back it was loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub older_authors: Option<Vec<ChatAuthorDto>>,
+}
+
+/// Someone who wrote in a chat, from their newest message there.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename_all = "camelCase")]
+pub struct ChatAuthorDto {
+    /// As a message's `role`: "user", "assistant" or "agent".
+    pub role: String,
+    pub author: String,
+    /// When their newest message was posted (RFC 3339), as that message shows.
+    pub created_at: String,
+    /// One of their replies is still streaming.
+    pub is_streaming: bool,
+    /// The runtime their newest answer ran on ("claude-code"), when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub runtime_label: Option<String>,
 }
 
 /// A streaming update pushed as a Tauri event while an assistant reply is

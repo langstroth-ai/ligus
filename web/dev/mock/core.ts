@@ -87,8 +87,11 @@ function longChat<S extends { messages: { id: string }[] }>(session: S): S {
   return { ...session, messages };
 }
 
-// `get_chat` with `limit` (and `before`): one page, as the backend pages.
-function page<S extends { messages: { id: string }[] }>(session: S, args: Args): S & { olderCursor?: string } {
+type PageMsg = { id: string; role: string; author: string; createdAt: string; isStreaming: boolean; runtimeLabel?: string | null };
+
+// `get_chat` with `limit` (and `before`): one page, as the backend pages,
+// naming who wrote above it.
+function page<S extends { messages: { id: string }[] }>(session: S, args: Args): S & { olderCursor?: string; olderAuthors?: Omit<PageMsg, "id">[] } {
   const limit = typeof args?.limit === "number" ? args.limit : null;
   if (limit == null) return session;
   const before = typeof args?.before === "string" ? args.before : null;
@@ -96,7 +99,13 @@ function page<S extends { messages: { id: string }[] }>(session: S, args: Args):
   if (end < 0) throw new Error("message not found");
   const start = Math.max(0, end - limit);
   const messages = session.messages.slice(start, end);
-  return { ...session, messages, olderCursor: start > 0 ? messages[0]?.id : undefined };
+  if (start === 0) return { ...session, messages };
+  const authors = new Map<string, PageMsg>();
+  for (const m of session.messages.slice(0, start) as unknown as PageMsg[]) {
+    if (m.role !== "system" && m.author.trim()) authors.set(`${m.role}:${m.author}`, m);
+  }
+  const olderAuthors = [...authors.values()].map(({ role, author, createdAt, isStreaming, runtimeLabel }) => ({ role, author, createdAt, isStreaming, runtimeLabel }));
+  return { ...session, messages, olderCursor: messages[0]?.id, olderAuthors };
 }
 
 // `&stream=1`: one reply streams into the open chat, a token every 20 ms.
