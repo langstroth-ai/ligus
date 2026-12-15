@@ -165,7 +165,20 @@ relay finishes deferred completions at the start of each round instead
 (`wake`); an applied request tells the phones; and `ServeHandle::stop`
 enforces the shutdown grace (`enforces_stop_grace` is false). A serve round
 is therefore: apply requests, a dispatch pass, then a wait for a kick or
-3 s. The desktop still has its own turn path.
+3 s.
+
+The desktop runs on the same runtime with `DesktopProfile`
+(`app/src/host.rs`), for now without the dispatch pass (`dispatches` is
+false): it still finds, claims and runs its turns on its own path
+(`send_message`, `maybe_respond`, the dispatch of what a sync brought in,
+hand-offs). Its sync loop syncs (`drives_sync` is false) and keeps what must
+stay in step with its pulls: closing settled box admissions once caught up,
+finishing deferred completions, honouring stop requests and superseding
+claims, and dispatching what a pull brought in. After each successful sync
+it wakes the host (`wake`), whose round runs apply requests and attachment
+offers and renewals (after a caught-up sync) and the workflow wakers (after
+a sync that pulled something). With no relay each round finishes deferred
+completions, as on serve.
 
 ---
 

@@ -16,6 +16,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 ligus-core.workspace = true
 ligus-proto.workspace = true
+anyhow.workspace = true
 # Inherits default-features = false from the workspace root, so this app's own
 # `p2p` feature is what enables ligus-runtime's iroh-backed P2P.
 ligus-runtime.workspace = true

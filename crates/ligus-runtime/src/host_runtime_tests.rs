@@ -1,6 +1,7 @@
 //! The order of a host runtime round, as each host shape sees it: a host the
 //! runtime syncs (`ligus worker`) and one that syncs from its own task and
-//! is woken by its own kicks (`ligus serve`).
+//! is woken by its own kicks (`ligus serve`), and one that also runs its
+//! turns on its own path (the desktop).
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -27,6 +28,9 @@ enum Shape {
     /// `ligus serve`: its own task syncs and beats, a kick wakes a round,
     /// its handle enforces the shutdown grace.
     Serve,
+    /// The desktop: as serve, and it dispatches on its own path (no
+    /// dispatch pass).
+    Desktop,
 }
 
 struct Fake {
@@ -122,11 +126,14 @@ impl HostProfile for Fake {
     async fn wake(&self) {
         match self.shape {
             Shape::Worker => std::future::pending::<()>().await,
-            Shape::Serve => self.kick.notified().await,
+            Shape::Serve | Shape::Desktop => self.kick.notified().await,
         }
     }
     fn enforces_stop_grace(&self) -> bool {
         matches!(self.shape, Shape::Worker)
+    }
+    fn dispatches(&self) -> bool {
+        !matches!(self.shape, Shape::Desktop)
     }
     fn placement(&self, _svc: &mut ChatService) -> Result<Placement> {
         self.note("dispatch");
@@ -340,6 +347,51 @@ async fn a_worker_shutdown_mid_round_ends_a_turnless_pass_inside_its_grace() {
             assert!(
                 !stops.is_closed(),
                 "a pass with no turn ends inside the grace"
+            );
+        })
+        .await;
+}
+
+/// The desktop's round: serve's without the dispatch pass.
+const DESKTOP_ROUND: [&str; 6] = [
+    "beat",
+    "deferred",
+    "admissions",
+    "blobs",
+    "apply",
+    "workflows",
+];
+const DESKTOP_WOKEN_ROUND: [&str; 5] = ["deferred", "admissions", "blobs", "apply", "workflows"];
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_desktop_round_runs_its_hooks_without_a_dispatch_pass() {
+    let fake = Fake::new(Shape::Desktop);
+    let (log, kick) = (fake.log.clone(), fake.kick.clone());
+    let (stop, shutdown) = switch();
+    let local = tokio::task::LocalSet::new();
+    local
+        .run_until(async move {
+            let run = tokio::task::spawn_local(async move {
+                HostRuntime::new(fake)
+                    .with_timing(slow())
+                    .run(shutdown)
+                    .await
+            });
+            assert_eq!(until_len(&log, DESKTOP_ROUND.len()).await, DESKTOP_ROUND);
+            kick.notify_one();
+            let both: Vec<&str> = DESKTOP_ROUND
+                .iter()
+                .chain(DESKTOP_WOKEN_ROUND.iter())
+                .copied()
+                .collect();
+            assert_eq!(until_len(&log, both.len()).await, both);
+            stop.send(true).unwrap();
+            run.await.unwrap().unwrap();
+            let l = log.lock().unwrap().clone();
+            assert!(!l.contains(&"dispatch"), "no placement, no pass: {l:?}");
+            assert!(
+                !l.contains(&"sync"),
+                "the desktop's runtime never syncs: {l:?}"
             );
         })
         .await;
