@@ -1,6 +1,6 @@
 {
-  "tag": "v0.8.2",
-  "name": "Ligus 0.8.2",
+  "tag": "v0.10.0",
+  "name": "Ligus 0.10.0",
   "url": "https://github.com/langstroth-ai/ligus/releases/latest",
-  "notes": "Ligus (short for ligustica) 0.8.2 fixes chats that showed a reply as \"generating\" forever or drew your message twice, makes Stop and turn-taking behave in chats with several people and agents, and finds MCP servers you've already set up for other tools. See https://docs.langstroth.ai/ligus/reference/whats-new/."
+  "notes": "Ligus (short for ligustica) 0.10.0 lets you use Ligus on your own computer without a passkey, brings workspace rules 6, and lets Stop reach a turn running on another device and end everything it started. The panel beside a chat goes from nine panes to four, every agent a message names now answers, Anthropic replies can be much longer, and the desktop keeps one quiet connection to the relay. See https://docs.langstroth.ai/ligus/reference/whats-new/."
 }
