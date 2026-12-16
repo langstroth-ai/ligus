@@ -1747,7 +1747,8 @@ export function ChatView({
               .flatMap(([, list]) => list.filter((a) => a.live))
               .map((a) => <DecisionCard key={a.askId} sessionId={sessionId} ask={a} />);
           })()}
-          {sending && ownLive === 0 && !turn.streaming && !stalled && !waitingOnPerson && <TypingDots label={`${streamAuthor} is thinking`} />}
+          {/* The status line above the composer says who is working; this row stands in for it only where that line isn't drawn. */}
+          {embedded && sending && ownLive === 0 && !turn.streaming && !stalled && !waitingOnPerson && <TypingDots label={`${streamAuthor} is thinking`} />}
           {busy && stalled && !waitingOnPerson && (
             <div className="tt-note" role="status">
               <span aria-hidden className="shrink-0" style={{ flex: "0 0 auto" }}>
@@ -1933,7 +1934,6 @@ export function ChatView({
                 interrupted: streamError ? "the reply stopped" : messages.at(-1)?.interrupted ? "nothing more came" : null,
               })}
               startedAt={turnStartedAt(messages, turn.echoId)}
-              onStop={() => void handleStop()}
               onAnswer={() => revealAsk(scrollRef.current) || onOpenReview?.()}
               onRetry={() => {
                 setStreamError(null);
@@ -2308,9 +2308,11 @@ export function ChatView({
                   )}
                 </div>
 
-                {/* Stop is now a SEPARATE control, not a replacement for Send, so
-                    the composer stays usable mid-turn (#101). */}
-                {busy && (
+                {/* The one Stop: a separate control, not a replacement for Send,
+                    so the composer stays usable mid-turn (#101). It also stops a
+                    turn of this chat running elsewhere, which the status line
+                    shows. */}
+                {(busy || Boolean(liveTurn?.live)) && (
                   <button
                     type="button"
                     onClick={() => void handleStop()}

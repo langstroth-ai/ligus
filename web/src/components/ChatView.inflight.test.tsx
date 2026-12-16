@@ -65,14 +65,18 @@ beforeEach(() => {
 });
 
 describe("a turn in flight to @lab", () => {
-  it("names @lab, not the default agent, while it thinks", async () => {
+  it("names @lab, not the default agent, once, with one Stop", async () => {
     mount();
     await screen.findByRole("textbox", { name: "Message the room" });
     await waitFor(() => expect(screen.queryByText("Not available")).toBeNull());
     await userEvent.type(composer(), "@lab which model is being used?{Enter}");
     await waitFor(() => expect(state.sends).toHaveLength(1));
-    expect(await screen.findByText("lab is thinking")).toBeTruthy();
-    expect(screen.queryByText("Ligus is thinking")).toBeNull();
+    // One indicator: the status line names @lab; no second "is thinking" row.
+    await waitFor(() => expect(screen.getByTestId("turn-status")).toHaveTextContent("@lab is working"));
+    expect(screen.queryByText(/is thinking/)).toBeNull();
+    // One Stop: the composer's button; the status line has none.
+    expect(screen.getByRole("button", { name: "Stop generating" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
   it("says no stall and no thinking while @lab waits on the person, and shows no 'auto' model", async () => {
