@@ -1132,11 +1132,15 @@ export function ChatView({
   // aborts generation (killing any CLI subprocess); locally we drop the live
   // streams, the "thinking"/sending state, and the optimistic echo so the user
   // can send a new message right away rather than waiting for a stuck turn.
-  async function handleStop() {
+  /// `sendQueued`: the queued follow-up goes out as soon as the turn has
+  /// stopped (Send now), instead of back into the composer.
+  async function handleStop({ sendQueued = false }: { sendQueued?: boolean } = {}) {
     liveTurns.stopped(sessionId);
+    let stopped = true;
     try {
       await stopTurn(sessionId);
     } catch (e) {
+      stopped = false;
       toast.error(`Couldn't stop: ${errMsg(e)}`);
     } finally {
       // Retire what was live, so the stopped turn's late delta or terminal
@@ -1147,8 +1151,9 @@ export function ChatView({
       setActivity(new Map());
       setSending(false);
       setOptimisticUser(null);
-      // A queued follow-up goes back in the composer rather than out.
-      takeBackQueued();
+      // A queued follow-up goes back in the composer rather than out, unless
+      // this was Send now: then the flush below sends it once the turn ends.
+      if (!sendQueued || !stopped) takeBackQueued();
       qc.invalidateQueries({ queryKey: ["chat", sessionId] });
     }
   }
@@ -1726,6 +1731,14 @@ export function ChatView({
                 <span style={{ fontWeight: 600 }}>Queued — sends after this turn: </span>
                 {queued}
               </div>
+              <button
+                type="button"
+                onClick={() => void handleStop({ sendQueued: true })}
+                data-tip="Stop this turn and send this now"
+                className="shrink-0 rounded-md px-1 font-semibold leading-none text-ink hover:underline"
+              >
+                Send now
+              </button>
               <button
                 onClick={() => setQueued(null)}
                 aria-label="Cancel queued message"

@@ -7,7 +7,7 @@ import type { AskDto } from "@/lib/ipc";
 // A turn in flight to an agent other than the default one: what the chat
 // says while it runs, and while it waits on the person.
 type Msg = { id: string; role: string; author: string; body: string; isStreaming?: boolean; responderName?: string | null; runtimeId?: string | null };
-const state: { sends: (() => void)[]; messages: Msg[]; asks: AskDto[] } = { sends: [], messages: [], asks: [] };
+const state: { sends: (() => void)[]; messages: Msg[]; asks: AskDto[]; stops: number } = { sends: [], messages: [], asks: [], stops: 0 };
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
@@ -33,6 +33,9 @@ vi.mock("@tauri-apps/api/core", () => ({
         return [{ name: "lab", available: true, hostId: "", ownerActorId: "", avatarColorHex: null }];
       case "list_asks":
         return state.asks;
+      case "stop_turn":
+        state.stops += 1;
+        return null;
       default:
         return cmd.startsWith("list_") ? [] : null;
     }
@@ -62,6 +65,7 @@ beforeEach(() => {
   state.sends = [];
   state.messages = [];
   state.asks = [];
+  state.stops = 0;
 });
 
 describe("a turn in flight to @lab", () => {
@@ -106,5 +110,24 @@ describe("a turn in flight to @lab", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("a message queued behind a running turn", () => {
+  it("Send now stops the turn and sends it, instead of waiting", async () => {
+    mount();
+    await screen.findByRole("textbox", { name: "Message the room" });
+    await userEvent.type(composer(), "first{Enter}");
+    await waitFor(() => expect(state.sends).toHaveLength(1));
+    await userEvent.type(composer(), "use the other cable{Enter}");
+    expect(await screen.findByText("use the other cable")).toBeTruthy();
+    expect(state.sends).toHaveLength(1);
+    await userEvent.click(screen.getByRole("button", { name: "Send now" }));
+    await waitFor(() => expect(state.sends).toHaveLength(2));
+    expect(state.stops).toBe(1);
+    expect(state.messages.at(-1)?.body).toContain("use the other cable");
+    expect(screen.queryByText(/Queued — sends after this turn/)).toBeNull();
+    // It went out, so it isn't put back in the composer.
+    expect(composer()).toHaveValue("");
   });
 });
