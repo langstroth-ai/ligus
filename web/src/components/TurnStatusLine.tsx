@@ -1,6 +1,7 @@
 // The one turn status line: above the composer, one line per chat that says
 // who is working, where and for how long, or that the agent waits for an
-// answer, or that the turn was interrupted, with the single next action.
+// answer, or that the turn was interrupted, with the next action (Answer or
+// Retry; Stop is the composer's button).
 // Nothing when idle. It isn't a banner: it never takes the top of the window.
 import { useEffect, useRef, useState } from "react";
 import { LinkButton } from "@/components/ui";
@@ -74,7 +75,6 @@ export function revealAsk(container: HTMLElement | null): boolean {
 export function TurnStatusLine({
   status,
   startedAt = null,
-  onStop,
   onAnswer,
   onRetry,
 }: {
@@ -82,7 +82,6 @@ export function TurnStatusLine({
   /// When the turn really started (see `turnStartedAt`), so the timer
   /// survives leaving the chat and coming back.
   startedAt?: number | null;
-  onStop: () => void;
   onAnswer: () => void;
   onRetry: () => void;
 }) {
@@ -132,7 +131,6 @@ export function TurnStatusLine({
         </span>
       )}
       <span className="ml-auto shrink-0">
-        {status.kind === "working" && <LinkButton onClick={onStop}>Stop</LinkButton>}
         {status.kind === "waiting" && <LinkButton onClick={onAnswer}>Answer</LinkButton>}
         {status.kind === "interrupted" && <LinkButton onClick={onRetry}>Retry</LinkButton>}
       </span>

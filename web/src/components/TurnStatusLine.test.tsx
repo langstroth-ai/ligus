@@ -67,14 +67,14 @@ describe("turnStartedAt", () => {
 
 describe("TurnStatusLine", () => {
   afterEach(() => vi.useRealTimers());
-  const handlers = () => ({ onStop: vi.fn(), onAnswer: vi.fn(), onRetry: vi.fn() });
+  const handlers = () => ({ onAnswer: vi.fn(), onRetry: vi.fn() });
 
   it("renders nothing when idle", () => {
     const { container } = render(<TurnStatusLine status={null} {...handlers()} />);
     expect(container).toBeEmptyDOMElement();
   });
 
-  it("shows who is working, where, for how long, with Stop", async () => {
+  it("shows who is working, where and for how long, with no Stop of its own", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const h = handlers();
     render(<TurnStatusLine status={{ kind: "working", handle: "ligus", host: "home-server" }} {...h} />);
@@ -86,8 +86,8 @@ describe("TurnStatusLine", () => {
     expect(screen.getByTestId("turn-status")).toHaveTextContent("· 0:42");
     // The ticking timer isn't in the live region.
     expect(screen.getByRole("status")).not.toHaveTextContent("0:42");
-    await userEvent.setup({ advanceTimers: vi.advanceTimersByTime }).click(screen.getByRole("button", { name: "Stop" }));
-    expect(h.onStop).toHaveBeenCalled();
+    // Stop is the composer's button, not a second one here.
+    expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
   it("counts from the turn's real start, not from when the line appeared", () => {
