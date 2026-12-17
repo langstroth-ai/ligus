@@ -1,4 +1,6 @@
 import { argPreview, summarizeWork } from "@/lib/workSummary";
+import { isPlanCall, latestPlan } from "@/lib/taskPlan";
+import { TaskChecklist } from "@/components/TaskChecklist";
 import { TaskStatePanel } from "@/components/TaskStatePanel";
 import { DecisionCard } from "@/components/DecisionCard";
 import { placeTurnAsks } from "@/lib/askPlacement";
@@ -2862,6 +2864,9 @@ const Bubble = memo(function Bubble({
     };
   }, [reactOpen]);
 
+  // The agent's own task list shows as a checklist; its updates aren't work.
+  const plan = useMemo(() => latestPlan(toolCalls), [toolCalls]);
+  const workCalls = useMemo(() => (toolCalls ?? []).filter((c) => !isPlanCall(c.name)), [toolCalls]);
   const content = streaming ? (
     // Render Markdown progressively while streaming (not raw pre-wrap source), so
     // code fences / lists / headings appear formatted as they arrive instead of
@@ -2958,9 +2963,8 @@ const Bubble = memo(function Bubble({
           {timeLabel && <span className="tt-time" data-tip={timeTitle}>· {timeLabel}</span>}
         </div>
 
-        {toolCalls && toolCalls.length > 0 && (
-          <ToolCallCards calls={toolCalls} results={toolResults ?? []} live={!!streaming} />
-        )}
+        {workCalls.length > 0 && <ToolCallCards calls={workCalls} results={toolResults ?? []} live={!!streaming} />}
+        {plan && <TaskChecklist items={plan} live={!!streaming} />}
         <div className="tt-text">
           {content}
           {thinking && (!toolCalls || toolCalls.length === 0) && !body && (
