@@ -411,6 +411,7 @@ members' devices ([Sharing files](../../ligus/features/attachments.md)).
 | A preview runs code | Previews exist only for PNG, JPEG, GIF, WebP, BMP and plain text, rendered in an empty-sandbox frame whose policy blocks every load. SVG, HTML and PDF are never previewed. |
 | A shared file carries a prompt injection | Agents get shared files only as delimited untrusted data (text content up to 64 KB, otherwise only a description), never as instructions and never as a path they could run. An agent can't offer a file outside its worktree, through a symlink or through a hard link. |
 | A member uses the relay as free storage or a distribution point | The relay authenticates uploads, mints random non-enumerable ids, refuses past per-file, per-workspace, per-member, per-tenant and relay-wide quotas and an upload rate, and expires files (30 days by default). See [File attachments on the relay](../networking/self-host.md#file-attachments). |
+| A box shares a file as the person whose phone sent it, or swaps the file | From rules 7 a phone shares a file through its box: the phone sends the bytes, the box checks and seals them (the phone has no workspace key), but the share is signed by the phone's own key as its person. Before signing, the phone checks the draft names exactly the SHA-256 and size it computed over what it sent, under the id bound to the phone, in the chat it chose, and shows the name and type it read from the draft. A box can refuse or withhold a share; it can't make one, or change the file, without the phone noticing. Every device judges the share by the same policy as a desktop's. An upload the phone never shares is deleted from the relay after 10 minutes. |
 | A path in someone else's message opens something on your device | A device-local `[Attached: <path>]` marker becomes a clickable chip only in your own messages; in anyone else's it is text. |
 
 Residual risks:
@@ -631,6 +632,18 @@ position, so events before the switch fold as they did.
 | A member's device files open questions without end in one chat, growing every device's fold | A chat holds at most 256 open questions: a new one is refused unless it has a free slot or an answered one to replace. |
 | A dearth mode with thousands of protected paths, or paths built to make matching slow | A dearth mode carries at most 256 paths, each within a review rule's size and `**` limits. |
 | A file name or memory title that hides text, or reads in another order, with a character outside the older lists | File names and memory titles refuse every character on the one invisible and bidi list display names use. |
+
+### Workspace rules 7 {#rules-7}
+
+Ligus 0.11 founds every new workspace on rules 7; an existing one moves to it
+when an Owner switches it (from rules 3 to 6, straight to 7). A build that
+doesn't know rules 7 (0.10 and earlier) opens such a workspace read-only.
+Rules 7 keeps every rules-6 check and adds one permission: a paired phone may
+sign a file share as its person (never one that carries out an agent's
+offer). The share is judged exactly as one from the person's desktop: the
+attachment policy (off by default), the person's role, the file's type and
+size, the blocklist, and an attachment id bound to the signing phone. Before
+rules 7 every device refuses a phone's share, as older builds do.
 
 ### Someone with your phone {#lost-phone}
 

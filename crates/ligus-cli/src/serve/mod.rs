@@ -58,6 +58,7 @@ pub mod ntfy;
 pub mod pair;
 pub mod people;
 pub mod phone_actions_api;
+pub mod phone_attachments_api;
 pub mod phone_enroll_api;
 pub mod phone_label_api;
 pub mod presence_api;
@@ -400,6 +401,8 @@ pub struct Shared {
     pub admission_drafts: admissions_api::Drafts,
     /// Phone actions waiting for the phone's signature (Phase B).
     pub phone_action_drafts: phone_actions_api::Drafts,
+    /// Files a phone sent, sealed and on the relay, waiting for their share.
+    pub phone_uploads: phone_attachments_api::Uploads,
     /// A phone's own name waiting for its signature (workspace model v3, 17.6).
     pub phone_label_drafts: phone_label_api::Drafts,
     /// The box's direct messages (`dms.rs`).
@@ -1463,6 +1466,7 @@ pub async fn start(cfg: Config, mut opts: ServeOptions) -> Result<ServeHandle> {
         presence_drafts: presence_api::Pending::default(),
         admission_drafts: admissions_api::Drafts::default(),
         phone_action_drafts: phone_actions_api::Drafts::default(),
+        phone_uploads: phone_attachments_api::Uploads::default(),
         phone_label_drafts: phone_label_api::Drafts::default(),
         dms: dms::DmStore::load(&cfg.data_dir),
         dm_kick: Notify::new(),

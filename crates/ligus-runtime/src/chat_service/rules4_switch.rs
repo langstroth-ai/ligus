@@ -1,5 +1,5 @@
 //! Switching an existing workspace to the newest rules (rules 4: workspace
-//! model v3, 15.2; rules 5: 0.6; rules 6: 0.10), and the notices that come with rules 4
+//! model v3, 15.2; rules 5: 0.6; rules 6: 0.10; rules 7: 0.11), and the notices that come with rules 4
 //! (5.5, 11, M13).
 //!
 //! - [`ChatService::rules4_report`]: the readiness list an Owner reads
@@ -50,10 +50,17 @@ pub const RULES6_CHANGES: &[&str] = &[
     "File names and memory titles refuse every invisible and direction-changing character.",
 ];
 
+/// What switching to rules 7 changes.
+pub const RULES7_CHANGES: &[&str] = &[
+    "A paired phone can share a file in a chat, under the same file rules as a desktop.",
+];
+
 /// The oldest Ligus build that enforces `rules` (`(major, minor)`): older
 /// ones go read-only on a workspace that sets it.
 pub fn min_build_for(rules: u32) -> (u64, u64) {
-    if rules >= ligus_core::authz::RULES_V6 {
+    if rules >= ligus_core::authz::RULES_V7 {
+        (0, 11)
+    } else if rules >= ligus_core::authz::RULES_V6 {
         (0, 10)
     } else if rules >= ligus_core::authz::RULES_V5 {
         (0, 6)
@@ -91,7 +98,10 @@ pub fn rules_changes(from: u32) -> Vec<String> {
     if from < ligus_core::authz::RULES_V5 {
         out.extend(RULES5_CHANGES.iter().map(|s| s.to_string()));
     }
-    out.extend(RULES6_CHANGES.iter().map(|s| s.to_string()));
+    if from < ligus_core::authz::RULES_V6 {
+        out.extend(RULES6_CHANGES.iter().map(|s| s.to_string()));
+    }
+    out.extend(RULES7_CHANGES.iter().map(|s| s.to_string()));
     out.push(format!("Devices on Ligus before {major}.{minor} can still read this workspace, but can't change anything in it."));
     out.push("There is no going back to the older rules.".into());
     out
@@ -533,22 +543,25 @@ mod tests {
         presence.record_status(&lt_id, now_seq(), ligus_core::HostStatus { build: "0.5.0".into(), ..Default::default() });
         w.desk.set_host_presence(presence);
         let r = w.desk.rules4_report(ws).unwrap();
-        assert_eq!((r.rules, r.latest), (4, 6));
+        assert_eq!((r.rules, r.latest), (4, ligus_core::authz::RULES_SUPPORTED));
         assert_eq!(r.lines(), vec!["lt on zaz-mbp (Mara) is on 0.5.0: it goes read-only here until it's updated".to_string()]);
         let changes = super::rules_changes(r.rules);
         assert!(changes.iter().any(|c| c.contains("person who started the chat")), "{changes:?}");
         assert!(!changes.iter().any(|c| c.contains("model choice")), "rules 4's changes are in already: {changes:?}");
         assert!(changes.iter().any(|c| c.contains("ranked below them")), "{changes:?}");
-        assert!(changes.iter().any(|c| c.contains("before 0.10")), "{changes:?}");
+        assert!(changes.iter().any(|c| c.contains("phone can share a file")), "{changes:?}");
+        assert!(changes.iter().any(|c| c.contains("before 0.11")), "{changes:?}");
         let from5 = super::rules_changes(ligus_core::authz::RULES_V5);
         assert!(!from5.iter().any(|c| c.contains("person who started the chat")) && from5.iter().any(|c| c.contains("ranked below them")), "{from5:?}");
+        let from6 = super::rules_changes(ligus_core::authz::RULES_V6);
+        assert!(!from6.iter().any(|c| c.contains("ranked below them")) && from6.iter().any(|c| c.contains("phone can share a file")), "{from6:?}");
         let asked = Arc::new(AtomicUsize::new(0));
         w.desk.set_presence_provider(Some(Arc::new(Counting(w.account, asked.clone()))));
         assert!(w.desk.upgrade_workspace_rules(ws).unwrap().is_some());
         assert_eq!(asked.load(Ordering::SeqCst), 1, "one passkey");
-        assert_eq!(w.desk.workspace_config(ws).unwrap().unwrap().session().authz.rules, ligus_core::authz::RULES_V6);
+        assert_eq!(w.desk.workspace_config(ws).unwrap().unwrap().session().authz.rules, ligus_core::authz::RULES_SUPPORTED);
         assert!(w.desk.upgrade_workspace_rules(ws).unwrap().is_none());
-        assert!(super::rules_changes(6).is_empty());
+        assert!(super::rules_changes(ligus_core::authz::RULES_SUPPORTED).is_empty());
         assert!(w.desk.set_workspace_rules(ws, ligus_core::authz::RULES_V4).is_err(), "never back");
     }
 
@@ -559,6 +572,7 @@ mod tests {
         assert!(build_enforces("0.6.0", 5) && build_enforces("v1.0", 5) && build_enforces("dev", 5));
         assert!(!build_enforces("0.5.3", 5) && !build_enforces("0.4.1", 5));
         assert!(build_enforces("0.10.0", 6) && !build_enforces("0.8.2", 6));
+        assert!(build_enforces("0.11.0", 7) && !build_enforces("0.10.0", 7));
     }
 
     /// Only the Owner switches.

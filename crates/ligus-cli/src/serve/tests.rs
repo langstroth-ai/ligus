@@ -5544,6 +5544,7 @@ mod box_host;
 mod box_removal;
 mod devices_link;
 mod foreign_certificate;
+mod phone_attachments;
 mod handoff;
 mod principals;
 mod setup;

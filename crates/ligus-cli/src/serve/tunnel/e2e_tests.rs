@@ -1572,6 +1572,59 @@ async fn admission_prepare_is_bound_to_the_pairings_phone() {
     h.handle.shutdown();
 }
 
+/// A file upload through the tunnel is bound to the pairing's phone, like a
+/// phone action: one naming another certified phone is refused before a
+/// byte of it is read, and an upload id another credential staged is
+/// unknown to this pairing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn phone_attachment_upload_is_bound_to_the_pairings_phone() {
+    use tower::ServiceExt;
+    let relay = FakeRelay::start().await;
+    let h = serve_with_relay(&relay.url).await;
+    relay.wait_connected(Duration::from_secs(10)).await.unwrap();
+    let (_t, _, _, pid, _, paired) = pair_bound(&h, &relay).await;
+    let ws = h.handle.shared.ws;
+    let other = ligus_core::testkit::Phone::new();
+    {
+        let mut desk = crate::open_service(&h.desktop).unwrap();
+        desk.certify_phone(ws, other.device_id, &other.public_key()).unwrap();
+    }
+    crate::sync_once(&h.desktop).await.unwrap();
+    wait_until("the box sees the other phone", Duration::from_secs(15), || {
+        h.handle.shared.sync_kick.notify_one();
+        h.handle.shared.lock().phone_person(ws, other.device_id).is_ok()
+    })
+    .await;
+    let chat = Uuid::new_v4();
+    let call = |method: &str, uri: String, body: axum::body::Body| {
+        let mut req = axum::http::Request::builder().method(method).uri(uri).body(body).unwrap();
+        req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone(), quantum_safe: true });
+        let shared = h.handle.shared.clone();
+        async move {
+            let r = crate::serve::api::router(shared).oneshot(req).await.unwrap();
+            let status = r.status().as_u16();
+            let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            (status, String::from_utf8_lossy(&bytes).into_owned())
+        }
+    };
+    let uri = format!("/v1/phone-attachments?deviceId={}&chatId={chat}&name=a.png", other.device_id);
+    let (status, body) = call("POST", uri, axum::body::Body::from(vec![1u8; 32])).await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("this pairing isn't that phone's"), "{body}");
+    // An upload id this pairing never staged (another credential's, or none).
+    let action = json!({ "deviceId": paired.device_id, "action": { "kind": "shareAttachment", "chatId": chat, "uploadId": "AAAAAAAAAAAAAAAAAAAAAA", "sha256": "ab".repeat(32), "size": 32 } });
+    let mut req = axum::http::Request::builder()
+        .method("POST")
+        .uri("/v1/phone-actions/prepare")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(action.to_string()))
+        .unwrap();
+    req.extensions_mut().insert(tun::TunnelPeer { pid: pid.clone(), quantum_safe: true });
+    let r = crate::serve::api::router(h.handle.shared.clone()).oneshot(req).await.unwrap();
+    assert_eq!(r.status().as_u16(), 404);
+    h.handle.shutdown();
+}
+
 /// "My role / my vote / can vote" on a proposal are the phone's own person's
 /// (the member its pairing's device is certified for), not this box's: the
 /// box is its own service member and hasn't voted, the phone's person (the

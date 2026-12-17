@@ -91,6 +91,10 @@ fn actor(i: &Ids) -> ActorIdentity {
 
 const DIGEST: &str = "1f6c3a3c62b9f0a4f2a7f8f7a1a5c6d3e2b1a0f9e8d7c6b5a4f3e2d1c0b9a8f7";
 const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
+/// The relay blob of the `shareAttachment` vectors.
+const SHARE_BLOB: &str = "kQ3v9yT0b1Xc_Lr-2mN8pZ4sW6eA5uJhGdFiOqRtYlB";
+/// The SHA-256 the phone computed over the bytes it uploaded.
+const SHARE_SHA: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
 
 fn action(i: &Ids, kind: &str) -> PhoneAction {
     match kind {
@@ -157,6 +161,18 @@ fn payload(i: &Ids, a: &PhoneAction) -> SessionEvent {
         },
         PhoneAction::WithdrawApply { proposal_id, request_id, .. } => SessionEvent::ProposalApplyWithdrawn { request_id: *request_id, proposal_id: *proposal_id },
         PhoneAction::Archive { proposal_id, archived, .. } => SessionEvent::ProposalDismissed { proposal_id: *proposal_id, dismissed: *archived },
+        PhoneAction::ShareAttachment { sha256, size, .. } => SessionEvent::AttachmentShared {
+            attachment: ligus_core::attachment::AttachmentRef {
+                id: ligus_core::attachment::share_id(i.phone, SHARE_BLOB),
+                blob_id: SHARE_BLOB.into(),
+                sha256: sha256.clone(),
+                size: *size,
+                content_type: "image/jpeg".into(),
+                name: "IMG_0042.jpg".into(),
+                message_id: None,
+                proposal_id: None,
+            },
+        },
         PhoneAction::ProposeMemory { chat_id, op, rationale } => SessionEvent::FlowRecorded {
             record: FlowRecord::MemoryProposed(ligus_core::memory::MemoryProposal {
                 proposal_id: u(0x12),
@@ -655,6 +671,125 @@ fn archive_vectors_are_present() {
         .map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["label"].as_str().unwrap().to_string())
         .collect();
     for want in ["archive", "archive/restore", "refuse/archive-flipped", "refuse/archive-other-proposal"] {
+        assert!(labels.iter().any(|l| l == want), "missing {want}");
+    }
+}
+
+/// The `shareAttachment` lines (a file from the phone, workspace rules 7).
+/// The phone uploaded bytes whose SHA-256 and size it computed itself; the
+/// box may pick the blob, clean the name and detect the type, but the signed
+/// reference must name exactly those bytes, under the id bound to this phone
+/// and the blob, on the chat the phone named, as its person, and nothing
+/// else. Run with `LIGUS_GOLDEN_OUT=<path> --ignored phone_share_goldens`,
+/// then append the lines (the earlier lines stay frozen).
+#[test]
+#[ignore]
+fn phone_share_goldens() {
+    let Ok(path) = std::env::var("LIGUS_GOLDEN_OUT") else { return };
+    let i = ids();
+    let key = p256::ecdsa::SigningKey::from_slice(&[0x11; 32]).unwrap();
+    let pk = hex(&ligus_core::crypto::p256_public_key(&key));
+    let asked = PhoneAction::ShareAttachment { chat_id: i.chat, upload_id: "Vb7rQ2mXc9LpT0sWzK4nHg".into(), sha256: SHARE_SHA.into(), size: 48_213 };
+    let mut out = String::new();
+    // (label, tweak): 0 as drafted; 1 other bytes; 2 another size; 3 an id
+    // bound to another device; 4 on another chat's log; 5 naming a message;
+    // 6 a name with a direction-changing character; 7 carrying out an
+    // agent's offer; 8 stamped as another person; 9 a malformed type.
+    for (n, (label, tweak)) in [
+        ("shareAttachment", 0u8),
+        ("refuse/shareAttachment-other-bytes", 1),
+        ("refuse/shareAttachment-other-size", 2),
+        ("refuse/shareAttachment-other-device-id", 3),
+        ("refuse/shareAttachment-other-chat", 4),
+        ("refuse/shareAttachment-names-message", 5),
+        ("refuse/shareAttachment-hidden-name", 6),
+        ("refuse/shareAttachment-as-offer", 7),
+        ("refuse/shareAttachment-other-person", 8),
+        ("refuse/shareAttachment-bad-type", 9),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut ev = payload(&i, &asked);
+        if let SessionEvent::AttachmentShared { attachment: a } = &mut ev {
+            match tweak {
+                1 => a.sha256 = "0".repeat(64),
+                2 => a.size += 1,
+                3 => a.id = ligus_core::attachment::share_id(u(0x77), &a.blob_id),
+                5 => a.message_id = Some(u(0x78)),
+                6 => a.name = "IMG_0042\u{202E}gpj.exe".into(),
+                7 => a.proposal_id = Some(u(0x79)),
+                9 => a.content_type = "image jpeg".into(),
+                _ => {}
+            }
+        }
+        let mut env = draft(&i, &asked, 110 + n as u128, ev);
+        if tweak == 4 {
+            env.session_id = u(0x7a);
+        }
+        if tweak == 8 {
+            let other = Uuid::from_u128(0x5555_0000_0000_4000_8000_0000_0000_7b7b);
+            let s = env.actor_stamp.as_mut().unwrap();
+            s.actor.id = other.to_string();
+            s.actor.account_id = Some(other);
+            env.clear_raw();
+        }
+        let preimage = envelope_preimage(&env);
+        let expect = match check_phone_action_preimage(&preimage, None, i.ws, i.phone, i.account, &asked) {
+            Ok(_) => "ok".to_string(),
+            Err(why) => why.to_string(),
+        };
+        assert_eq!(expect == "ok", tweak == 0, "{label}: {expect}");
+        let mut line = serde_json::json!({
+            "label": label,
+            "workspaceId": i.ws,
+            "phoneDeviceId": i.phone,
+            "accountId": i.account,
+            "action": asked,
+            "preimage": b64url(&preimage),
+            "publicKey": pk,
+            "expect": expect,
+        });
+        if expect == "ok" {
+            line["signature"] = serde_json::json!(b64url(&sign_p256(&key, &preimage)));
+        }
+        out.push_str(&serde_json::to_string(&line).unwrap());
+        out.push('\n');
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+/// The `shareAttachment` lines are in the frozen file, and the accepted one
+/// names, for the phone to show, the file it uploaded.
+#[test]
+fn share_vectors_are_present() {
+    let mut labels = Vec::new();
+    for line in GOLDEN.lines().filter(|l| !l.trim().is_empty()) {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        let label = v["label"].as_str().unwrap().to_string();
+        if label == "shareAttachment" {
+            let action: PhoneAction = serde_json::from_value(v["action"].clone()).unwrap();
+            let preimage = unb64url(v["preimage"].as_str().unwrap()).unwrap();
+            let uuid = |k: &str| Uuid::parse_str(v[k].as_str().unwrap()).unwrap();
+            let c = check_phone_action_preimage(&preimage, None, uuid("workspaceId"), uuid("phoneDeviceId"), uuid("accountId"), &action).unwrap();
+            let a = c.attachment.expect("a share names its file");
+            assert_eq!((a.sha256.as_str(), a.size, a.name.as_str(), a.content_type.as_str()), (SHARE_SHA, 48_213, "IMG_0042.jpg", "image/jpeg"));
+            assert_eq!(a.id, ligus_core::attachment::share_id(uuid("phoneDeviceId"), &a.blob_id));
+        }
+        labels.push(label);
+    }
+    for want in [
+        "shareAttachment",
+        "refuse/shareAttachment-other-bytes",
+        "refuse/shareAttachment-other-size",
+        "refuse/shareAttachment-other-device-id",
+        "refuse/shareAttachment-other-chat",
+        "refuse/shareAttachment-names-message",
+        "refuse/shareAttachment-hidden-name",
+        "refuse/shareAttachment-as-offer",
+        "refuse/shareAttachment-other-person",
+        "refuse/shareAttachment-bad-type",
+    ] {
         assert!(labels.iter().any(|l| l == want), "missing {want}");
     }
 }
