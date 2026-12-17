@@ -803,6 +803,37 @@ fn sandbox_denies_launchservices_escape() {
     }
 }
 
+/// macOS: serial and other `tty.`/`cu.` devices (a dev board on USB, a
+/// Bluetooth serial port) and the legacy BSD ptys are not writable without a
+/// signed grant: the write rule opens only the controlling terminal, `/dev/fd`,
+/// `ptmx` and the `ttysNNN` ptys. Opening for write is what flashing a board
+/// or talking to a device needs, so a grant of the one device is the only way
+/// in. Skips when the machine has no such device.
+#[cfg(target_os = "macos")]
+#[test]
+fn sandbox_denies_serial_devices_without_a_grant() {
+    let Some(e) = real_executor() else { return };
+    let devices: Vec<String> = std::fs::read_dir("/dev")
+        .map(|d| d.filter_map(|x| x.ok()).map(|x| format!("/dev/{}", x.file_name().to_string_lossy())).collect())
+        .unwrap_or_default();
+    let devices: Vec<String> = devices
+        .into_iter()
+        .filter(|d| d.starts_with("/dev/tty.") || d.starts_with("/dev/cu.") || (d.starts_with("/dev/ttyp") && d.len() == "/dev/ttyp0".len()))
+        .take(8)
+        .collect();
+    if devices.is_empty() {
+        eprintln!("skipped: no tty./cu. devices or legacy ptys on this machine");
+        return;
+    }
+    let f = Fixture::new();
+    for d in &devices {
+        // Non-blocking: a `tty.` device otherwise waits for carrier detect.
+        let script = format!("/usr/bin/perl -MFcntl -e 'sysopen(F, $ARGV[0], O_RDWR|O_NONBLOCK|O_NOCTTY) or die \"$!\\n\"; print \"OPENED\\n\"' '{d}' 2>&1");
+        let (_ok, out) = run_sh(&*e, &f, &script, isolated());
+        assert!(!out.contains("OPENED") && out.contains("not permitted"), "{d} was writable inside the sandbox: {out}");
+    }
+}
+
 /// macOS: an XPC service embedded in a bundle the agent wrote is spawned by
 /// launchd, not by the agent, so it would run outside the profile. The
 /// probe (compiled here, outside the sandbox, and run inside it) connects to

@@ -23,6 +23,9 @@ use serde_json::{json, Value};
 /// tools set up on this device, names only) and `ligus_add_mcp_server` (ask
 /// this device's person to connect one, on a card with Allow and Not now)
 /// joined the set. Nothing was renamed.
+/// Release note (0.11): `ligus_request_access`'s description says a path
+/// item is never granted on a card and returns the Settings → Sandbox entry
+/// to give the person instead. Only the description changed.
 pub const TOOLS: [(&str, &str); 35] = [
     ("ligus_propose_diff", include_str!("schema/ligus_propose_diff.json")),
     ("ligus_propose_decision", include_str!("schema/ligus_propose_decision.json")),
@@ -199,7 +202,7 @@ mod tests {
         assert!(FOLDED.len() <= crate::agent_tools::MCP_RESERVED_SLOTS);
     }
 
-    const GOLDEN: &str = "253d850ea10e947ce0db9146675738f1583be9d12acfe2edb44aff14f4004778";
+    const GOLDEN: &str = "8546bc97b9c4b9789b772c8b39e5890fd847762f50d56bd0010377cc5bbdcc42";
 
     #[test]
     fn folded_calls_unfold_to_the_full_tools() {

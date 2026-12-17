@@ -212,11 +212,25 @@ fn judge(item: &AccessItem, a: &TurnAccess, own: bool) -> Verdict {
                 Verdict::NotGrantable("only the workspace Owner can give an agent the shell (Settings → Sandbox)".into())
             }
         }
-        Ok(ItemKind::Path { .. }) => Verdict::NotGrantable(
-            "paths outside the repository aren't granted on a card: an Admin grants them in Settings → Sandbox, with a passkey".into(),
-        ),
+        Ok(ItemKind::Path { path, write }) => Verdict::NotGrantable(path_instructions(path, write)),
         Err(why) => Verdict::NotGrantable(why.into()),
     }
+}
+
+/// What an agent tells the person when it needs `path` (a card never grants
+/// one): the exact entry, the narrowest list, where it goes. Least privilege
+/// is spelled out so the agent asks for one device or file, not its folder.
+fn path_instructions(path: &str, write: bool) -> String {
+    let list = if write { "read and write" } else { "read-only" };
+    format!(
+        "a card can't grant {path}. Tell the person exactly what to add, then carry on without it this turn: \
+         an Admin adds {path} in Settings → Sandbox, under your own @<your name>: {list} list (not Every agent), \
+         and confirms with a passkey; your next turn can use it. Ask for the narrowest path that works: the one \
+         file or device (a serial port is one device, such as /dev/cu.usbserial-0001), never its whole folder, \
+         /dev or the home folder{ro}. Ligus's data, key files and credential folders such as ~/.ssh stay \
+         closed whatever is granted.",
+        ro = if write { "" } else { ", and read-only unless you must write" },
+    )
 }
 
 /// Tests run without DNS: every name but `localhost` and `.invalid` ones
@@ -628,6 +642,18 @@ mod tests {
         assert!(matches!(judge(&item(json!({"host": "docs.rs"})), &a, true), Verdict::Already(_)));
         assert!(matches!(judge(&item(json!({"shell": true})), &a, true), Verdict::NotGrantable(m) if m.contains("Owner")));
         assert!(matches!(judge(&item(json!({"path": "~/x", "mode": "write"})), &a, true), Verdict::NotGrantable(_)));
+        // A path is refused with the exact entry the person adds, and where.
+        match judge(&item(json!({"path": "/dev/cu.usbserial-0001", "mode": "write"})), &a, true) {
+            Verdict::NotGrantable(m) => assert!(
+                m.contains("/dev/cu.usbserial-0001") && m.contains("Settings → Sandbox") && m.contains("read and write") && m.contains("passkey") && m.contains("narrowest"),
+                "{m}"
+            ),
+            _ => panic!("a path is never granted on a card"),
+        }
+        match judge(&item(json!({"path": "~/datasets/x", "mode": "read"})), &a, true) {
+            Verdict::NotGrantable(m) => assert!(m.contains("read-only") && !m.contains("read and write"), "{m}"),
+            _ => panic!("a path is never granted on a card"),
+        }
         assert!(matches!(judge(&item(json!({"github": "login-read"})), &a, false), Verdict::NotGrantable(m) if m.contains("own person")));
         assert!(matches!(judge(&item(json!({"github": "read"})), &a, true), Verdict::Live(_, h) if h.contains(&HostPort::new("api.github.com", 443))));
         assert!(matches!(judge(&item(json!({"mcp": "linear"})), &a, true), Verdict::Already(_)));
