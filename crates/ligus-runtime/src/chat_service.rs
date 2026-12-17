@@ -59,7 +59,7 @@ mod relay_removal;
 mod rules4_switch;
 mod turn_stop;
 mod superseded;
-pub use rules4_switch::{build_enforces, min_build_for, rules_changes, DeviceBuild, EndpointRuntime, Rules4Report, RULES4_CHANGES, RULES5_CHANGES, RULES6_CHANGES};
+pub use rules4_switch::{build_enforces, min_build_for, rules_changes, DeviceBuild, EndpointRuntime, Rules4Report, RULES4_CHANGES, RULES5_CHANGES, RULES6_CHANGES, RULES7_CHANGES};
 pub use relay_removal::{RelayRemoval, RelayRemovalError, RelaySubject, BOX_SUBJECT_PREFIX};
 mod repos;
 pub use repos::canonical_from_input;

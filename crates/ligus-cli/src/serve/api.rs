@@ -1022,6 +1022,8 @@ pub fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/phone-actions/prepare", post(super::phone_actions_api::prepare))
         .route("/v1/phone-actions/presence", post(super::phone_actions_api::presence))
         .route("/v1/phone-actions/commit", post(super::phone_actions_api::commit))
+        .route("/v1/phone-attachments", post(super::phone_attachments_api::stage))
+        .route("/v1/phone-attachments/{id}", delete(super::phone_attachments_api::drop_upload))
         .route("/v1/phone-label/prepare", post(super::phone_label_api::prepare))
         .route("/v1/phone-label/commit", post(super::phone_label_api::commit))
         .route("/v1/chats", get(list_chats).post(create_chat))

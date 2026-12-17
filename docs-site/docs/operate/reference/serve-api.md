@@ -70,7 +70,7 @@ Through the relay tunnel, or with the operator token on a loopback listener
 
 | Method + path | Request | Notes |
 |---|---|---|
-| `GET /v1/me` | through the tunnel: nothing (the phone is the workspace device its pairing proved; a `deviceId` in the query is ignored). On loopback, with the operator token: `?deviceId=<uuid>` | `{workspaceId, room, workspaceName, configLogId, device: {id, fingerprint, tier: "phone", label}, account: {id, memberId, displayName, role, consented}, capabilities, rpId, origins}`. `device.label` is the phone's synced name; `capabilities.phoneConsent: 1` means the box takes the phone's enrollment statement (`POST /v1/phone-consent`), and `capabilities.phoneLabel: 1` (only on workspaces whose rules let a phone name itself, rules 4) that the phone can rename itself (`POST /v1/phone-label/*`, below). `configLogId` is the workspace config log's session id; `role` is the person's (`owner`, `admin`, `contributor`, `viewer`), which caps the phone; `rpId` and `origins` are the passkey relying party every presence ceremony uses. `403 {"error":"device_not_certified","message"}` when the box doesn't know the device as a certified phone of a member yet (certify it on the desktop, let the box sync); `400 {"error":"device_id_required"}` on loopback without `deviceId` |
+| `GET /v1/me` | through the tunnel: nothing (the phone is the workspace device its pairing proved; a `deviceId` in the query is ignored). On loopback, with the operator token: `?deviceId=<uuid>` | `{workspaceId, room, workspaceName, configLogId, device: {id, fingerprint, tier: "phone", label}, account: {id, memberId, displayName, role, consented}, capabilities, rpId, origins}`. `device.label` is the phone's synced name; `capabilities.phoneConsent: 1` means the box takes the phone's enrollment statement (`POST /v1/phone-consent`), and `capabilities.phoneLabel: 1` (only on workspaces whose rules let a phone name itself, rules 4) that the phone can rename itself (`POST /v1/phone-label/*`, below). `capabilities.phoneAttachments: 1` and `capabilities.attachmentMaxBytes` (only while the workspace is on rules 7 and its attachment policy lets the person share) mean the phone can share a file up to that size ([Files from the phone](#phone-attachments)). `configLogId` is the workspace config log's session id; `role` is the person's (`owner`, `admin`, `contributor`, `viewer`), which caps the phone; `rpId` and `origins` are the passkey relying party every presence ceremony uses. `403 {"error":"device_not_certified","message"}` when the box doesn't know the device as a certified phone of a member yet (certify it on the desktop, let the box sync); `400 {"error":"device_id_required"}` on loopback without `deviceId` |
 
 ```console
 $ curl -s "http://127.0.0.1:8787/v1/me?deviceId=6f1c…" -H "Authorization: Bearer $(cat ~/.ligus/serve.operator.token)"
@@ -303,7 +303,7 @@ every fold will, stores and syncs it.
 |---|---|---|
 | `POST /v1/phone-actions/prepare` | `{deviceId, action}` | `deviceId`: the phone's workspace device id (its P-256 certificate's, derived from its Secure Enclave key: see the iOS spec). Through the tunnel it must be the device the pairing proved it holds (403 otherwise). Drafts the event, writes nothing, and judges the unsigned draft as the fold will: a refusal is a 403 here, before the phone signs anything. Answers `{prepareId, kind, eventKind, presenceRequired, preview}` plus **either** `challenge` (base64url; `presenceRequired: true`, the passkey signs it) **or** `preimage` (base64url; no passkey needed). With presence, `preview` adds `digestShort`, `rpId`, `origins`, `allowCredentials`. 409 for `clearLockdown` on a chat that isn't locked down; for `clearLockdown`, `preview.lockdowns` lists the lockdowns it names (`{raiseEventId, signal, detail, raisedAt}`), and a raise that isn't in force on the box (a stale view: refresh and prepare again) is a 403; 403 when the box can't write, the device isn't an enrolled, unrevoked phone of a human member, or the fold would refuse the action |
 | `POST /v1/phone-actions/presence` | `{prepareId, assertion: {credentialId, authenticatorData, clientDataJSON, signature}}` | only when `presenceRequired`: puts the assertion into the stamp and answers `{preimage}`. 409 when the action needs no passkey or was already confirmed; 404 unknown or expired `prepareId` |
-| `POST /v1/phone-actions/commit` | `{prepareId, signature}` | `signature`: the phone's ECDSA P-256 / SHA-256 signature over the preimage, 64 bytes (r‖s, low-S), base64url. Answers `{committed, eventId, kind}`, plus `messageId` (post), `requestId` (requestApply) or `proposalId` (proposeMemory). 403 when the signature doesn't verify against the phone's certificate or the fold refuses the event; 409 before `presence` when it is required; 409 when the phone signed something else on that log since the draft (its chain link went stale: prepare again); 404 unknown, expired or used `prepareId` |
+| `POST /v1/phone-actions/commit` | `{prepareId, signature}` | `signature`: the phone's ECDSA P-256 / SHA-256 signature over the preimage, 64 bytes (r‖s, low-S), base64url. Answers `{committed, eventId, kind}`, plus `messageId` (post), `requestId` (requestApply), `proposalId` (proposeMemory) or `attachmentId` and `marker` (shareAttachment, below). 403 when the signature doesn't verify against the phone's certificate or the fold refuses the event; 409 before `presence` when it is required; 409 when the phone signed something else on that log since the draft (its chain link went stale: prepare again); 404 unknown, expired or used `prepareId` |
 | `POST /v1/phone-label/prepare` | `{deviceId, label}` | The phone renames itself. Through the tunnel `deviceId` must be the pairing's device. `label` must already be a clean name (1 to 48 characters, no hidden characters, single spaces): the box drafts exactly `deviceLabelSet` for that phone under its person, on the config log, judges it as the fold will, and answers `{prepareId, preimage}` (no passkey). `409 {"error":"rename_on_desktop","message"}` when the workspace's rules don't let a phone name itself (before rules 4: rename it on the desktop); 403 for a malformed name or a device that isn't an enrolled phone of a member |
 | `POST /v1/phone-label/commit` | `{prepareId, signature}` | The phone's P-256 signature over the preimage (base64url, 64 bytes); the box checks it against the phone's certificate, judges and stores the event, and answers `{committed, eventId, label}`. 404 for an unknown or expired `prepareId` (drafts last 5 minutes, single use) |
 
@@ -322,12 +322,49 @@ the box doesn't know is refused before anything is drafted (400 or 422).
 | `requestApply` | `chatId`, `proposalId`, `diffDigest`, `hostDeviceId`, `expectedBaseCommit?` (40/64 hex), `repoId?` | `proposalApplyRequested` ("Apply on ‹host›") | the chat | when the proposal is human-gated |
 | `withdrawApply` | `chatId`, `proposalId`, `requestId` | `proposalApplyWithdrawn` | the chat | never |
 | `archive` | `chatId`, `proposalId`, `archived` (`false` restores) | `proposalDismissed` (`dismissed` = `archived`; the box refuses a proposal that still waits on a decision) | the chat | never |
+| `shareAttachment` | `chatId`, `uploadId` (from `POST /v1/phone-attachments`), `sha256` (64 lowercase hex) and `size` (bytes), both computed by the phone over the bytes it sent | `attachmentShared`, naming exactly that file, under the id bound to this phone and the relay blob | the chat | never |
 | `proposeMemory` | `chatId` (the chat the phone is in; recorded as the source), `op` (`{op: "create", entryId, title, body, tags?}` (the new note is named by the proposal: send any `entryId`, a nil UUID is fine), `{op: "edit", entryId, base, title, body, tags?}` or `{op: "remove", entryId, base}`), `rationale?` (at most 500 characters) | `flowRecorded` / `memoryProposed`, as the person (no agent proposer) | the workspace config log | never |
 
 The box decides `presenceRequired` by judging the draft; the fold decides in
 the end. Rebinding an agent, issuing a person's invite and DMs are not phone
 actions (desktop only); admitting a box has its own flow
 ([Admissions](#admissions)).
+
+### Files from the phone {#phone-attachments}
+
+The phone shares a file in two steps, in the same order as a desktop: it
+shares the file (`shareAttachment`), then posts a message that carries the
+file's marker (`post`). Before that, it sends the file's bytes to the box,
+because only the box holds the workspace key that seals it. The box runs the
+same checks a desktop runs before it shares a file, seals the file and
+uploads it to the relay; nothing is signed or shown to anyone until the phone
+signs the share.
+
+Sharing from the phone needs workspace rules 7 (new workspaces start on it;
+an Owner upgrades an existing one) and the workspace's
+[attachment policy](../../ligus/features/attachments.md#turning-it-on-admins)
+to let the phone's person share. The box checks both before it reads the
+body.
+
+| Method + path | Request | Notes |
+|---|---|---|
+| `POST /v1/phone-attachments` | query `deviceId` (the phone's device id), `chatId`, `name` (the file's name as the phone has it); body: the file's bytes (`Content-Type: application/octet-stream`) | Through the tunnel `deviceId` must be the pairing's device (403). Checks, in order: the box can write, the chat exists, `deviceId` is an enrolled phone of a member, the workspace is on rules 7, the policy lets the person share (403 for each, `{"error": "<why>"}`), the length against the policy's largest file (413, before the body is read; a body with no length is cut off at the cap, also 413), then the bytes: not empty (400), not on the blocklist, the type detected from the content and the name's extension allowed, not an archive bomb (403 with the reason). Then the box cleans the name, seals the file with the workspace key and uploads it (502 when the relay refuses; 503 when the box has no relay). Answers `{uploadId, attachmentId, sha256, size, name, contentType, expiresInSecs}`: `name` is the cleaned name and `contentType` the type detected from the content; `attachmentId` is what the share will name. 429 when the box holds as many unshared uploads as it keeps, or is reading two others |
+| `DELETE /v1/phone-attachments/:uploadId` | | Drops an unshared upload and deletes it from the relay: `{deleted: true}`. 404 for an unknown, expired or spent `uploadId` |
+
+Then `POST /v1/phone-actions/prepare` with `{"kind": "shareAttachment",
+chatId, uploadId, sha256, size}` drafts the share (no passkey). 404 for an
+unknown or expired `uploadId`, 409 when the upload was sent for another chat
+or phone, 403 when `sha256` or `size` isn't the upload's or the fold would
+refuse the share. `preview` adds `fileName`, `contentType` and `size`. The
+phone checks the preimage with `check_phone_action_preimage` and shows the
+name and type it parsed from it; `commit` spends the upload (404 if it
+expired first) and answers `attachmentId` and `marker` (`[Attachment:
+<id>]`). Finally the phone posts a message whose text carries `marker`.
+
+An upload is the caller's own, lasts 10 minutes, and is used once. One that
+is never shared is deleted from the relay when it expires or is dropped.
+A share whose message is never posted shows nowhere, as on a desktop: a file
+appears only in its sharer's own message.
 
 **What a client MUST verify before signing** (the reference implementation is
 `ligus_core::phone_action::check_phone_action_preimage`, sharing its parser
@@ -578,6 +615,7 @@ Service and NetworkPolicies).
 | Connections | 30 s to send a request's headers (also the longest an idle keep-alive connection waits); closed after 300 s with no byte either way |
 | Event streams | 8 open per credential (each tunnel pairing, the phones' token, the operator token), 64 per box; one more answers `429 {"error":"too_many_streams"}` with `Retry-After: 5` |
 | Drafts | `presence`, `admissions` and `phone-actions` drafts are kept per credential (8, 4 and 8 each; 32, 16 and 32 per box) for 5 minutes. A caller sees and spends only its own; a full box answers 503 |
+| Files from the phone | unshared uploads: 4 per credential (one more drops its oldest), 16 per box, 10 minutes each; 2 read at once; a body is read up to the workspace's largest file and no further ([Files from the phone](#phone-attachments)) |
 | Add a phone | codes last 300 s; status long polls up to 25 s; the box republishes a pending request every 10 s; 16 pending, 30 accepted per minute; provisional connections 5 minutes, 8 requests, 4 at once ([Add a phone](#phone-enroll)) |
 | Typing | republish at most every 3 s, expire after 6 s quiet, 30 requests per 10 s, others read every 2 s while a stream is open |
 | Presence (hosts, leases, typing) | on a relay that sends presence events (`GET /v1/capabilities` lists `presence`), read from what the push stream delivers, with one full read when it connects and then at most every 30 s; on an older relay, each read asks the relay as before |

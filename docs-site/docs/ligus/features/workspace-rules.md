@@ -1,12 +1,24 @@
 # Workspace rules
 
 A workspace's **rules** decide what every device accepts on it. New
-workspaces start on **rules 6**. A workspace made with an older Ligus stays on
+workspaces start on **rules 7**. A workspace made with an older Ligus stays on
 the rules it has until its Owner upgrades it, from **Settings → Workspace
 rules** on the desktop or with `ligus workspace rules upgrade`. An upgrade
-goes straight to rules 6, from rules 3, 4 or 5.
+goes straight to rules 7, from rules 3, 4, 5 or 6.
+
+## What rules 7 changes {#rules-7}
+
+- **A paired phone can share a file in a chat**, as its person
+  ([Sharing from the phone](attachments.md#sharing-from-the-phone)). Every
+  device judges it by the same file rules as a share from a desktop: the
+  workspace's attachment policy, the person's role, the file's type and size,
+  and the blocklist. Before rules 7 every device refuses a share signed by a
+  phone.
+- **Devices on Ligus before 0.11 go read-only** on the workspace, as below.
 
 ## What rules 6 changes {#rules-6}
+
+Upgrading from rules 3, 4 or 5 also brings what rules 6 adds:
 
 - **An Admin removes passkeys only of members ranked below them**, as with
   removing a member or changing a role. Nobody removes the founder's
@@ -34,7 +46,7 @@ Upgrading from rules 3 or 4 also brings what rules 5 adds:
   refuses that reply, so your question stays open and your device answers
   it. Named agents and **Run here this time** are unchanged.
 - **Devices on a Ligus that doesn't know the newest rules go read-only** on
-  the workspace (before 0.10 for rules 6): they still read it, but can't
+  the workspace (before 0.11 for rules 7): they still read it, but can't
   change anything in it until they're updated. That includes `lt` and
   `ligus serve` builds.
 - **There is no going back** to the older rules.
@@ -85,7 +97,7 @@ shows **Upgrade workspace rules** with:
   you want them to keep working here.
 - **What changes**, behind a disclosure.
 - One button, **Upgrade workspace rules**. It asks for your passkey once, then
-  every device applies rules 6 from that point on. Events before it are never
+  every device applies the newest rules from that point on. Events before it are never
   judged again.
 
 Your account needs a passkey and a recovery key first (Settings → Passkeys &

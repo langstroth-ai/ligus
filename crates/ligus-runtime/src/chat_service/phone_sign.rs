@@ -13,7 +13,8 @@
 //! from the box. It carries box admissions (the phone tier allows nothing
 //! else about membership) and the typed phone actions
 //! ([`ligus_core::phone_action::PhoneAction`]: post, vote, answer, clear a
-//! lockdown, ask a host to apply and withdraw that request).
+//! lockdown, ask a host to apply and withdraw that request, share a file it
+//! uploaded to the box: [`ChatService::draft_phone_share`]).
 
 use ligus_core::crypto::{DeviceCertificate, SigAlg};
 use ligus_core::presence::PresenceAssertion;
@@ -422,8 +423,73 @@ impl ChatService {
                     }),
                 }
             }
+            PhoneAction::ShareAttachment { .. } => {
+                return Err(ChatError::Unauthorized("a file is shared from the upload the phone staged on its box".into()));
+            }
         };
-        let session_id = action.session_id(workspace_id);
+        self.judge_phone_draft(workspace_id, phone, action.session_id(workspace_id), payload, needs_presence)
+    }
+
+    /// Draft the share of a file phone `phone` uploaded (`action`, a
+    /// `shareAttachment`) as its person: `attachment` is the reference the
+    /// box built from the staged upload ([`crate::attachment_blob::upload`]
+    /// under the phone's device id). It must name exactly the bytes the
+    /// phone said it sent (`sha256`, `size`), under the id bound to the
+    /// phone and the blob, and nothing else (no message, no agent's offer);
+    /// then the draft is judged as every fold will (the phone tier, the
+    /// attachment policy and blocklist, the person's role), exactly like a
+    /// share from the person's desktop. Nothing is written.
+    pub fn draft_phone_share(
+        &mut self,
+        workspace_id: Uuid,
+        phone: Uuid,
+        action: &PhoneAction,
+        attachment: ligus_core::attachment::AttachmentRef,
+    ) -> Result<(PhoneDraft, bool)> {
+        let PhoneAction::ShareAttachment { chat_id, sha256, size, .. } = action else {
+            return Err(ChatError::Unauthorized("not a file share".into()));
+        };
+        if let Some(why) = action.malformed() {
+            return Err(ChatError::Unauthorized(why.into()));
+        }
+        if self.local_workspace_id == Some(workspace_id) {
+            return Err(ChatError::Unauthorized("files in your own workspace stay on this device".into()));
+        }
+        self.load_in(workspace_id, *chat_id)?
+            .filter(|c| c.workspace_id == workspace_id)
+            .ok_or_else(|| ChatError::Unauthorized("no such chat in this workspace".into()))?;
+        if attachment.sha256 != *sha256 || attachment.size != *size {
+            return Err(ChatError::Unauthorized("the upload isn't the file the phone named".into()));
+        }
+        if attachment.id != ligus_core::attachment::share_id(phone, &attachment.blob_id) || attachment.message_id.is_some() || attachment.proposal_id.is_some() {
+            return Err(ChatError::Unauthorized("the upload isn't bound to this phone".into()));
+        }
+        self.judge_phone_draft(workspace_id, phone, *chat_id, SessionEvent::AttachmentShared { attachment }, false)
+    }
+
+    /// Whether a phone may share a file in `workspace_id`: from workspace
+    /// rules 7 ([`ligus_core::authz::RULES_V7`]). Before it every fold
+    /// refuses a phone's share, so the box refuses the upload up front.
+    pub fn phone_can_share_files(&self, workspace_id: Uuid) -> Result<bool> {
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+        Ok(timeline.current().rules >= ligus_core::authz::RULES_V7)
+    }
+
+    /// The kind and role of phone `phone`'s person on the workspace roster
+    /// at the head (what the attachment policy asks of a sharer).
+    pub fn phone_person_standing(&self, workspace_id: Uuid, phone: Uuid) -> Result<(ligus_core::ActorKind, ligus_core::WorkspaceRole)> {
+        let actor = self.phone_person(workspace_id, phone)?;
+        let (_, timeline) = self.store.load_config(workspace_id, self.trusted_founder.as_deref(), self.local_workspace_id)?;
+        let m = timeline.current().members.get(&actor.id).cloned();
+        Ok(m.map(|m| (m.kind, m.role)).unwrap_or((actor.kind, ligus_core::WorkspaceRole::Viewer)))
+    }
+
+    /// Draft `payload` on `session_id` for phone `phone` and judge the
+    /// unsigned draft as the phone's (the phone tier, the presence table,
+    /// the event's own rules): anything the fold would refuse is refused
+    /// here, before the phone signs. Returns the draft and whether the
+    /// person's passkey presence is needed (`needs_presence`, or the rules).
+    fn judge_phone_draft(&mut self, workspace_id: Uuid, phone: Uuid, session_id: Uuid, payload: SessionEvent, needs_presence: bool) -> Result<(PhoneDraft, bool)> {
         let draft = self.draft_for_phone_on(session_id, workspace_id, phone, payload)?;
         // Judge the unsigned draft as the phone's (the phone tier, the
         // presence table, the action's own rules).

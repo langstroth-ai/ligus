@@ -201,6 +201,29 @@ device.
 
 ## On the phone
 
+### Sharing from the phone {#sharing-from-the-phone}
+
+You can share a photo or another file from the phone app in a chat. The
+workspace must allow you to share files (the same policy as on a desktop),
+and it must be on [workspace rules](workspace-rules.md) 7 or later. New
+workspaces start there; an Owner upgrades an older one.
+
+The phone doesn't hold the workspace key, so it sends the file to your
+`ligus serve` box over its paired connection. The box runs the same checks a
+desktop runs (size, type from the content, blocked types and files, a clean
+name), encrypts the file with the workspace key and uploads it to the relay.
+Then the phone shows you the file's name and type, checks that what it is
+about to sign names exactly the file it sent (its SHA-256 and size), and
+signs the share with its own key, as you. The message that shows the file
+follows.
+
+Everyone sees the file as yours, shared from your phone, and every device
+judges it by the same rules as a file from your desktop. A file the phone
+sent but never shared is deleted from the relay after 10 minutes, and nobody
+sees it.
+
+### Receiving on the phone
+
 The iOS app doesn't show shared files yet. When it does, the same rules will
 hold: nothing opens automatically, risky types get a warning, and files open
 only in the system's document viewer.

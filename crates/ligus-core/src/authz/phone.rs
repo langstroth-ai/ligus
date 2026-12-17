@@ -12,7 +12,25 @@ use uuid::Uuid;
 use crate::events::SessionEvent;
 use crate::flow::FlowRecord;
 
-/// Whether a phone (`device`) may sign `event`.
+/// Whether a phone (`device`) may sign `event` on a log under workspace
+/// rules `rules`: [`phone_tier_allows`], plus, from rules 7
+/// ([`super::RULES_V7`]), sharing a file as its person (`AttachmentShared`
+/// that carries out no agent's offer: an offer is shared by the host that
+/// produced it). Whether the share is allowed at all (the policy, the
+/// person's role, the file, the id bound to the phone) is the attachment
+/// rules' call, as for any device. Below rules 7 a phone's share is denied,
+/// exactly as builds before 0.11 fold it.
+pub fn phone_tier_allows_at(event: &SessionEvent, device: Uuid, rules: u32) -> Result<(), String> {
+    if let SessionEvent::AttachmentShared { attachment } = event {
+        if rules >= super::RULES_V7 && attachment.proposal_id.is_none() {
+            return Ok(());
+        }
+    }
+    phone_tier_allows(event, device)
+}
+
+/// Whether a phone (`device`) may sign `event` (under every rules version;
+/// see [`phone_tier_allows_at`] for what later rules add).
 pub fn phone_tier_allows(event: &SessionEvent, device: Uuid) -> Result<(), String> {
     let ok = match event {
         SessionEvent::MessageAppended { message } => message.role == crate::chat::MessageRole::User,

@@ -98,6 +98,22 @@ fn payload(f: &Fixture, action: &PhoneAction) -> SessionEvent {
             SessionEvent::ProposalApplyWithdrawn { request_id: *request_id, proposal_id: *proposal_id }
         }
         PhoneAction::Archive { proposal_id, archived, .. } => SessionEvent::ProposalDismissed { proposal_id: *proposal_id, dismissed: *archived },
+        PhoneAction::ShareAttachment { sha256, size, .. } => {
+            // The box's upload: its blob, the cleaned name and detected type.
+            let blob_id = "phone-blob-0123456789abcdefABCDEF_-xyz".to_string();
+            SessionEvent::AttachmentShared {
+                attachment: ligus_core::attachment::AttachmentRef {
+                    id: ligus_core::attachment::share_id(f.phone.device_id, &blob_id),
+                    blob_id,
+                    sha256: sha256.clone(),
+                    size: *size,
+                    content_type: "image/jpeg".into(),
+                    name: "photo.jpg".into(),
+                    message_id: None,
+                    proposal_id: None,
+                },
+            }
+        }
         PhoneAction::ProposeMemory { chat_id, op, rationale } => {
             // A new entry is named by its proposal (the box's id).
             let id = Uuid::new_v4();
@@ -170,6 +186,7 @@ fn actions(f: &Fixture) -> Vec<PhoneAction> {
             op: ligus_core::memory::MemoryOp::Create { entry_id: Uuid::from_u128(0x31), title: "Deploy day".into(), body: "Thursdays".into(), tags: vec![] },
             rationale: "from standup".into(),
         },
+        PhoneAction::ShareAttachment { chat_id: f.chat, upload_id: "u".repeat(22), sha256: "ab".repeat(32), size: 1234 },
     ]
 }
 
@@ -430,9 +447,10 @@ fn the_phone_tier_is_exactly_the_allow_list() {
         };
         assert_eq!(allowed, expected, "{k}");
     }
-    // Every generic-path kind is in the tier.
+    // Every generic-path kind is in the tier (a file share from rules 7,
+    // `phone_tier_allows_at`: tests/rules7.rs).
     for k in ligus_core::phone_action::PHONE_ACTION_EVENT_KINDS {
-        assert!(PHONE_TIER.contains(k) || *k == "flowRecorded", "{k}");
+        assert!(PHONE_TIER.contains(k) || *k == "flowRecorded" || *k == "attachmentShared", "{k}");
     }
     // Governance is never in it: roles, cuts, admissions beyond the box
     // admission, rules, closures, keys, agents, runtimes, hosts, repos.

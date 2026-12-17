@@ -21,7 +21,12 @@
 //! 4. `commit {prepareId, signature}`: the box checks the signature against
 //!    the phone's certificate, judges the event as every fold will, stores it
 //!    and syncs it, and answers `{committed, eventId, kind}` (plus `messageId`
-//!    for a post, `requestId` for an apply request).
+//!    for a post, `requestId` for an apply request, `attachmentId` and
+//!    `marker` for a file share).
+//!
+//! A `shareAttachment` names a file the phone staged first
+//! (`POST /v1/phone-attachments`, [`super::phone_attachments_api`]): prepare
+//! drafts the share of exactly that upload, and commit spends it.
 //!
 //! Drafts are single use, in memory, for five minutes. Through the tunnel,
 //! `deviceId` must be the device the pairing proved it holds.
@@ -146,6 +151,14 @@ fn preview(s: &Shared, action: &PhoneAction) -> Value {
             v["summary"] = json!(if *archived { "Archive a proposal for everyone" } else { "Restore a proposal to the inbox" });
             v["proposalTitle"] = json!(p.map(|p| shown(&p.title)).unwrap_or_default());
         }
+        PhoneAction::ShareAttachment { upload_id, .. } => {
+            v["summary"] = json!("Share a file");
+            if let Some(st) = s.phone_uploads.get(&caller(), upload_id) {
+                v["fileName"] = json!(shown(&st.attachment.name));
+                v["contentType"] = json!(st.attachment.content_type);
+                v["size"] = json!(st.attachment.size);
+            }
+        }
         PhoneAction::ProposeMemory { op, .. } => {
             use ligus_core::memory::MemoryOp;
             let m = s.lock().memory(s.ws).unwrap_or_default();
@@ -174,7 +187,19 @@ pub async fn prepare(State(s): State<std::sync::Arc<Shared>>, peer: Option<Exten
             return Err(ApiError::new(StatusCode::CONFLICT, "this chat isn't locked down"));
         }
     }
-    let (draft, presence_required) = s.lock().draft_phone_action(s.ws, req.device_id, &req.action).map_err(refused)?;
+    let (draft, presence_required) = match &req.action {
+        PhoneAction::ShareAttachment { chat_id, upload_id, .. } => {
+            let staged = s
+                .phone_uploads
+                .get(&caller(), upload_id)
+                .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, super::phone_attachments_api::UNKNOWN_UPLOAD))?;
+            if staged.device_id != req.device_id || staged.chat_id != *chat_id {
+                return Err(ApiError::new(StatusCode::CONFLICT, "that upload was sent for another chat or phone"));
+            }
+            s.lock().draft_phone_share(s.ws, req.device_id, &req.action, staged.attachment).map_err(refused)?
+        }
+        action => s.lock().draft_phone_action(s.ws, req.device_id, action).map_err(refused)?,
+    };
     let mut preview = preview(&s, &req.action);
     let mut out = json!({
         "kind": req.action.kind(),
@@ -255,7 +280,7 @@ pub struct CommitReq {
 }
 
 /// `POST /v1/phone-actions/commit` → `{committed, eventId, kind, messageId?,
-/// requestId?, proposalId?}`.
+/// requestId?, proposalId?, attachmentId?, marker?}`.
 pub async fn commit(State(s): State<std::sync::Arc<Shared>>, Json(req): Json<CommitReq>) -> ApiResult<Json<Value>> {
     let p = s.phone_action_drafts.0.take(&caller(), &req.prepare_id).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown or expired prepareId"))?;
     if p.presence_required && !p.presence {
@@ -263,7 +288,24 @@ pub async fn commit(State(s): State<std::sync::Arc<Shared>>, Json(req): Json<Com
     }
     let signature = unb64(&req.signature, "signature")?;
     let action = p.action.clone();
-    let env = s.lock().append_phone_signed(p.draft, signature).map_err(refused)?;
+    // A share spends its staged upload: one that expired (its blob deleted)
+    // or was dropped is never shared.
+    let upload = match &action {
+        PhoneAction::ShareAttachment { upload_id, .. } => {
+            let staged = s.phone_uploads.take(&caller(), upload_id).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, super::phone_attachments_api::UNKNOWN_UPLOAD))?;
+            Some((upload_id.clone(), staged))
+        }
+        _ => None,
+    };
+    let env = match s.lock().append_phone_signed(p.draft, signature).map_err(refused) {
+        Ok(env) => env,
+        Err(e) => {
+            if let Some((id, staged)) = upload {
+                s.phone_uploads.put_back(id, staged);
+            }
+            return Err(e);
+        }
+    };
     let mut out = json!({ "committed": true, "eventId": env.event_id, "kind": action.kind() });
     match (&action, &env.payload) {
         (PhoneAction::Post { chat_id, .. }, ligus_core::SessionEvent::MessageAppended { message }) => {
@@ -279,6 +321,10 @@ pub async fn commit(State(s): State<std::sync::Arc<Shared>>, Json(req): Json<Com
                 // This box applies it on its next worker tick.
                 s.worker_kick.notify_one();
             }
+        }
+        (PhoneAction::ShareAttachment { .. }, ligus_core::SessionEvent::AttachmentShared { attachment }) => {
+            out["attachmentId"] = json!(attachment.id);
+            out["marker"] = json!(attachment.marker());
         }
         (PhoneAction::ProposeMemory { .. }, ligus_core::SessionEvent::FlowRecorded { record: ligus_core::flow::FlowRecord::MemoryProposed(p) }) => {
             out["proposalId"] = json!(p.proposal_id);

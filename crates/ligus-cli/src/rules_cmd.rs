@@ -1,6 +1,6 @@
 //! `ligus workspace rules [upgrade]`: the workspace's rules version, and the
 //! Owner's switch to the newest rules this build enforces (rules 4:
-//! workspace model v3, 15.2; rules 5: 0.6; rules 6: 0.10).
+//! workspace model v3, 15.2; rules 5: 0.6; rules 6: 0.10; rules 7: 0.11).
 //!
 //! * `ligus workspace rules [--json]` prints the version and, below the
 //!   newest rules, what the switch changes and the readiness list: devices

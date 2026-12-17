@@ -70,7 +70,7 @@ use crate::session::ChatSession;
 pub struct RulesVersion(pub u32);
 
 /// The highest rules version this build enforces.
-pub const RULES_SUPPORTED: u32 = 6;
+pub const RULES_SUPPORTED: u32 = 7;
 /// Rules version 3 (identity model v2, "Rules 3 in 0.4"): a certificate
 /// counts only with its device's own acceptance, a retired member is
 /// removed, inline credentials and member records whose ids disagree are
@@ -96,10 +96,16 @@ pub const RULES_V5: u32 = 5;
 /// ([`local_mode::sharing_refusal`]), so every peer that joins it knows local
 /// mode.
 pub const RULES_V6: u32 = 6;
+/// Rules version 7 (0.11): a person's paired phone may share a file in a
+/// chat (`AttachmentShared` signed by the phone's own key,
+/// [`phone::phone_tier_allows_at`]), judged by the same attachment rules as
+/// a share from any other device of theirs. Builds before 0.11 are
+/// read-only on a workspace that sets it.
+pub const RULES_V7: u32 = 7;
 /// The rules a workspace founded by this build starts at (decision D11:
 /// new workspaces start on the newest rules; existing ones stay until an
 /// Owner switches).
-pub const RULES_NEW_WORKSPACE: u32 = RULES_V6;
+pub const RULES_NEW_WORKSPACE: u32 = RULES_V7;
 /// The rules every workspace starts at (the seed's roster), and the lowest
 /// version a `WorkspaceRulesSet` may name.
 pub const RULES_GENESIS: u32 = 2;
@@ -532,7 +538,7 @@ fn authorize_inner(env: &SessionEventEnvelope, ctx: &Ctx<'_>, via_local: &mut bo
         }
         // A phone's own key: the phone tier (Phase A, item 6).
         if let Some(device) = env.signer_device_id.filter(|d| roster.devices.get(d).is_some_and(|x| x.phone)) {
-            if let Err(why) = phone::phone_tier_allows(&env.payload, device) {
+            if let Err(why) = phone::phone_tier_allows_at(&env.payload, device, rules_here) {
                 return Decision::deny(why);
             }
             // A phone posts new messages only: its box picks the message id,

@@ -4,7 +4,7 @@
 //! A box (`ligus serve`) is its own service member: it never acts as the
 //! phone's person. For what a person does from the phone (post, vote or
 //! approve, answer an agent's question, clear a lockdown, ask a host to
-//! apply or withdraw that request), the box **drafts the exact event** as the
+//! apply or withdraw that request, share a file), the box **drafts the exact event** as the
 //! person, stamped for the phone; the phone confirms with the person's
 //! passkey when the rules need presence; the phone **reads the preimage**
 //! with [`check_phone_action_preimage`] and signs it only if it is exactly
@@ -105,6 +105,14 @@ pub enum PhoneAction {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         rationale: String,
     },
+    /// Share a file the phone uploaded to its box (`POST
+    /// /v1/phone-attachments`, which answers `uploadId`) in `chat_id`, as the
+    /// person (`attachmentShared`; workspace rules 7). `sha256` (lowercase
+    /// hex) and `size` are what the phone computed over the bytes it sent:
+    /// the signed reference must name exactly those bytes. The message that
+    /// shows the file is a separate `post` carrying its marker. Additive
+    /// (0.11): an older box refuses the kind.
+    ShareAttachment { chat_id: Uuid, upload_id: String, sha256: String, size: u64 },
 }
 
 impl PhoneAction {
@@ -119,6 +127,7 @@ impl PhoneAction {
             PhoneAction::WithdrawApply { .. } => "withdrawApply",
             PhoneAction::ProposeMemory { .. } => "proposeMemory",
             PhoneAction::Archive { .. } => "archive",
+            PhoneAction::ShareAttachment { .. } => "shareAttachment",
         }
     }
 
@@ -132,7 +141,8 @@ impl PhoneAction {
             | PhoneAction::RequestApply { chat_id, .. }
             | PhoneAction::WithdrawApply { chat_id, .. }
             | PhoneAction::ProposeMemory { chat_id, .. }
-            | PhoneAction::Archive { chat_id, .. } => *chat_id,
+            | PhoneAction::Archive { chat_id, .. }
+            | PhoneAction::ShareAttachment { chat_id, .. } => *chat_id,
         }
     }
 
@@ -158,6 +168,7 @@ impl PhoneAction {
             PhoneAction::WithdrawApply { .. } => "proposalApplyWithdrawn",
             PhoneAction::ProposeMemory { .. } => "flowRecorded",
             PhoneAction::Archive { .. } => "proposalDismissed",
+            PhoneAction::ShareAttachment { .. } => "attachmentShared",
         }
     }
 
@@ -178,6 +189,9 @@ impl PhoneAction {
                 Some("a base commit is 40 or 64 hex digits")
             }
             PhoneAction::ClearLockdown { raises, .. } => crate::authz::bounds::clear_names_raises(raises).err(),
+            PhoneAction::ShareAttachment { sha256, .. } if !is_digest(sha256) => Some("a file's sha256 is 64 lowercase hex digits"),
+            PhoneAction::ShareAttachment { size, .. } if *size == 0 || *size > crate::attachment::HARD_MAX_BYTES => Some("a shared file is 1 byte to 100 MB"),
+            PhoneAction::ShareAttachment { upload_id, .. } if !upload_id_ok(upload_id) => Some("an uploadId is the id the box answered"),
             PhoneAction::ProposeMemory { op, rationale, .. } => {
                 use crate::memory::MemoryOp;
                 if rationale.chars().count() > crate::memory::MAX_NOTE_CHARS {
@@ -193,6 +207,11 @@ impl PhoneAction {
             _ => None,
         }
     }
+}
+
+/// An upload id as a box mints it (base64url, bounded).
+fn upload_id_ok(s: &str) -> bool {
+    (16..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 fn is_digest(s: &str) -> bool {
@@ -352,6 +371,10 @@ pub struct CheckedPhoneAction {
     pub request_id: Option<Uuid>,
     /// The new memory proposal's id (`proposeMemory`).
     pub memory_proposal_id: Option<Uuid>,
+    /// The signed file reference (`shareAttachment`): its id (the message
+    /// marker `[Attachment: <id>]` names it), the cleaned name and the type
+    /// detected from the content, for the phone to show.
+    pub attachment: Option<crate::attachment::AttachmentRef>,
 }
 
 /// What a phone checks before signing the preimage its box drafted for
@@ -377,7 +400,14 @@ pub struct CheckedPhoneAction {
 /// * `proposeMemory`: a memory proposal of exactly `op` and `rationale`, as
 ///   the person (no agent proposer), sourced from `chatId` (the proposal id
 ///   is the box's; a create's new entry is named by it, whatever entry id
-///   the phone sent; the box may record the chat's egress).
+///   the phone sent; the box may record the chat's egress);
+/// * `shareAttachment`: a file reference on `chatId`'s log naming exactly
+///   the `sha256` and `size` the phone computed over the bytes it uploaded,
+///   under the attachment id bound to this phone and the blob
+///   ([`crate::attachment::share_id`]), with a well-formed blob id, a clean
+///   name and a well-formed type ([`crate::attachment::check_ref`] under the
+///   newest rules), naming no message and no agent's offer (the blob, name
+///   and type are the box's: the phone shows the name and type it parsed).
 ///
 /// Anything else (another kind, workspace, chat, person or device, a field
 /// the phone didn't ask for) is refused.
@@ -404,6 +434,7 @@ pub fn check_phone_action_preimage(
         message_id: None,
         request_id: None,
         memory_proposal_id: None,
+        attachment: None,
     };
     let mismatch = "not the action this phone asked for";
     match (action, &p.event) {
@@ -500,6 +531,20 @@ pub fn check_phone_action_preimage(
             }
             out.memory_proposal_id = Some(p.proposal_id);
         }
+        (PhoneAction::ShareAttachment { sha256, size, .. }, SessionEvent::AttachmentShared { attachment: a }) => {
+            if a.sha256 != *sha256
+                || a.size != *size
+                || a.message_id.is_some()
+                || a.proposal_id.is_some()
+                || a.id != crate::attachment::share_id(phone, &a.blob_id)
+            {
+                return Err(mismatch);
+            }
+            if crate::attachment::check_ref(a, true, crate::authz::RULES_SUPPORTED).is_err() {
+                return Err("a file reference this phone can't show safely");
+            }
+            out.attachment = Some(a.clone());
+        }
         _ => return Err(mismatch),
     }
     Ok(out)
@@ -519,6 +564,7 @@ pub const PHONE_ACTION_EVENT_KINDS: &[&str] = &[
     "proposalApplyRequested",
     "proposalApplyWithdrawn",
     "proposalDismissed",
+    "attachmentShared",
 ];
 
 /// What a phone checks before signing its own name, drafted by its box

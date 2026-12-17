@@ -33,9 +33,31 @@ pub struct CheckedAction {
     pub request_id: Option<String>,
     /// `proposeMemory`: the new memory proposal's id.
     pub memory_proposal_id: Option<String>,
+    /// `shareAttachment`: the signed file reference, for the phone to show
+    /// (its name and type are the box's, checked clean and well formed; its
+    /// SHA-256 and size are the ones the phone asked for).
+    pub attachment: Option<SharedFile>,
     /// The event's lamport on its log: the phone's signed-lamport ledger
     /// refuses to sign below one it already signed there.
     pub lamport: u64,
+}
+
+/// A file reference a `shareAttachment` signs.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SharedFile {
+    /// The attachment's id (bound to this phone and the blob).
+    pub attachment_id: String,
+    /// What the message that shows the file carries: `[Attachment: <id>]`.
+    pub marker: String,
+    /// The relay blob holding the sealed bytes.
+    pub blob_id: String,
+    /// Lowercase hex SHA-256 of the bytes the phone sent.
+    pub sha256: String,
+    pub size: u64,
+    /// The type the box detected from the content.
+    pub content_type: String,
+    /// The cleaned file name.
+    pub name: String,
 }
 
 /// The lamport of a preimage the core has checked (its layout is then
@@ -95,6 +117,15 @@ pub fn check_phone_action(
         message_id: c.message_id.map(|u| u.to_string()),
         request_id: c.request_id.map(|u| u.to_string()),
         memory_proposal_id: c.memory_proposal_id.map(|u| u.to_string()),
+        attachment: c.attachment.map(|a| SharedFile {
+            attachment_id: a.id.to_string(),
+            marker: a.marker(),
+            blob_id: a.blob_id,
+            sha256: a.sha256,
+            size: a.size,
+            content_type: a.content_type,
+            name: a.name,
+        }),
         lamport: checked_lamport(&preimage),
     })
 }

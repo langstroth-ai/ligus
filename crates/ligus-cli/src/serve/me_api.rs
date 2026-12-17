@@ -89,10 +89,27 @@ pub async fn me(State(s): State<std::sync::Arc<Shared>>, peer: Option<Extension<
     // Workspace model v3, 17.6: whether this phone can rename itself here
     // (`POST /v1/phone-label/prepare`), from rules 4.
     let names_itself = svc.phone_can_name_itself(s.ws).unwrap_or(false);
+    // Whether this phone can share a file here now (rules 7, and the
+    // attachment policy lets its person share): the largest file it may send.
+    let share_cap = if svc.phone_can_share_files(s.ws).unwrap_or(false) {
+        let rules = svc.attachment_rules(s.ws).unwrap_or_default();
+        svc.phone_person_standing(s.ws, device)
+            .ok()
+            .filter(|(kind, role)| rules.policy.sharer_refusal(*kind, *role).is_none())
+            .map(|_| rules.policy.max_bytes)
+    } else {
+        None
+    };
     let policy = match svc.workspace_presence_policy(s.ws) {
         Ok(p) => p,
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     };
+    let mut capabilities = if names_itself { json!({ "phoneConsent": 1, "phoneLabel": 1 }) } else { json!({ "phoneConsent": 1 }) };
+    if let Some(max) = share_cap {
+        // `POST /v1/phone-attachments` and the `shareAttachment` action.
+        capabilities["phoneAttachments"] = json!(1);
+        capabilities["attachmentMaxBytes"] = json!(max);
+    }
     Json(json!({
         "workspaceId": s.ws,
         "room": s.cfg.room,
@@ -110,7 +127,9 @@ pub async fn me(State(s): State<std::sync::Arc<Shared>>, peer: Option<Extension<
         // statement (`POST /v1/phone-consent`).
         // Workspace model v3, 17.6: `phoneLabel` (present only when this
         // phone can rename itself here: `POST /v1/phone-label/*`).
-        "capabilities": if names_itself { json!({ "phoneConsent": 1, "phoneLabel": 1 }) } else { json!({ "phoneConsent": 1 }) },
+        // `phoneAttachments` and `attachmentMaxBytes`: present only when this
+        // phone may share a file here now.
+        "capabilities": capabilities,
         "rpId": policy.rp_id,
         "origins": policy.origins,
     }))

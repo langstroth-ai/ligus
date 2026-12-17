@@ -27,9 +27,9 @@ fn world(rules: u32) -> SignedWorld {
 const BOTH: [(u32, Verdict); 2] = [(ligus_core::authz::RULES_V5, Verdict::Allowed), (ligus_core::authz::RULES_V6, Verdict::Denied)];
 
 #[test]
-fn new_workspaces_start_on_rules_6() {
-    assert_eq!(ligus_core::authz::RULES_NEW_WORKSPACE, ligus_core::authz::RULES_V6);
-    assert_eq!(ligus_core::authz::RULES_SUPPORTED, ligus_core::authz::RULES_V6);
+fn new_workspaces_start_on_rules_6_or_later() {
+    assert!(ligus_core::authz::RULES_NEW_WORKSPACE >= ligus_core::authz::RULES_V6);
+    assert!(ligus_core::authz::RULES_SUPPORTED >= ligus_core::authz::RULES_V6);
     assert!(!world(6).config().authz.read_only());
 }
 
