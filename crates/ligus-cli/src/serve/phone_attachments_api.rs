@@ -103,7 +103,11 @@ impl Uploads {
             }
             keep
         });
-        if m.values().filter(|e| e.owner == owner).count() >= PER_CALLER {
+        // At its own cap, or with the box full and one of its own to give up
+        // (what `has_room` promised before the body was read), the caller's
+        // oldest goes; a box full of other callers' refuses.
+        let mine = m.values().filter(|e| e.owner == owner).count();
+        if mine >= PER_CALLER || (m.len() >= MAX_STAGED && mine > 0) {
             if let Some(oldest) = m.iter().filter(|(_, e)| e.owner == owner).min_by_key(|(_, e)| e.at).map(|(k, _)| k.clone()) {
                 gone.extend(m.remove(&oldest).map(|e| e.attachment));
             }
@@ -300,4 +304,52 @@ pub const PHONE_SHARING_NEEDS_RULES7: &str =
 
 fn caller() -> String {
     super::api::caller().key()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn att(n: u8) -> AttachmentRef {
+        AttachmentRef {
+            id: Uuid::from_u128(n as u128),
+            blob_id: format!("blob-{n:02}-0123456789abcdef"),
+            sha256: "ab".repeat(32),
+            size: 1,
+            content_type: "image/png".into(),
+            name: "a.png".into(),
+            message_id: None,
+            proposal_id: None,
+        }
+    }
+
+    /// A caller `has_room` lets in (the box full, one of its own staged)
+    /// gives up its own oldest instead of being refused after its file was
+    /// read and uploaded to the relay.
+    #[test]
+    fn a_full_box_takes_the_callers_oldest_as_has_room_promised() {
+        let u = Uploads::default();
+        let (d, c) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut n = 0u8;
+        for owner in ["a", "b", "c"] {
+            for _ in 0..PER_CALLER {
+                n += 1;
+                u.put(owner, d, c, att(n)).unwrap();
+            }
+        }
+        n += 1;
+        let (mine, _) = u.put("me", d, c, att(n)).unwrap();
+        for _ in 0..(MAX_STAGED - 3 * PER_CALLER - 1) {
+            n += 1;
+            u.put("x", d, c, att(n)).unwrap();
+        }
+        assert_eq!(u.lock().len(), MAX_STAGED);
+        assert!(u.has_room("me") && !u.has_room("stranger"));
+        n += 1;
+        let (_, gone) = u.put("me", d, c, att(n)).expect("has_room said yes");
+        assert_eq!(gone.iter().map(|a| a.id).collect::<Vec<_>>(), vec![att(13).id], "its own oldest, its blob to delete");
+        assert!(u.get("me", &mine).is_none());
+        assert_eq!(u.lock().len(), MAX_STAGED);
+        assert!(u.put("stranger", d, c, att(99)).is_none(), "a box full of others' still refuses");
+    }
 }
