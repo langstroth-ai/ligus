@@ -51,7 +51,7 @@ rfd = "0.17.2"
 portable-pty = "0.9"
 # Debounced workspace file watcher → `workspace://fs-changed` events, so the
 # editor/file-tree refresh when files change on disk (git ops, agent edits).
-notify = "8.2.1"
+notify = "9.0.0"
 notify-debouncer-full = "0.7"
 toml = "1.2"
 base64 = "0.23"
