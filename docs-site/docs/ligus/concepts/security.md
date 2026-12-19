@@ -454,6 +454,16 @@ every device judges them the same way:
   Admin's change, confirmed with a passkey. Each path is `~/…` (under the
   home of whichever host runs the agent) or absolute, normalized, at most
   256 bytes, never `~` or `/` itself; at most 32 paths per list and 64 agents.
+- **Devices** are paths too. On a Mac, a board on USB appears as
+  `/dev/cu.usbserial-…` or `/dev/cu.usbmodem…`; add that one path,
+  read-write, for the agent that flashes or talks to it. Without a grant, no
+  agent can open a serial or Bluetooth device (only its own terminal and
+  `/dev/null`-style devices). Never grant all of `/dev`. A device that comes
+  back under another name (another port or board) needs that name added.
+- **Agents ask, you decide.** An access card never grants a path. An agent
+  that needs one tells you the exact path, whether it needs read-only or read
+  and write, and the list to put it in (its own, not every agent's), and asks
+  for the narrowest path that works.
 - **An agent's shell grant** ([below](#owner-only-shell)): the Owner's,
   confirmed with a passkey. An Admin's set that turns any agent's shell on
   or off is refused.

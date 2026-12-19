@@ -276,7 +276,7 @@ pub fn profile(plan: &EnforcementPlan, proxy_port: Option<u16>) -> String {
     for w in &plan.write_extra {
         p.push_str(&format!(" (subpath {})", q(w)));
     }
-    p.push_str(" (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/dtracehelper\") (regex #\"^/dev/tty\") (regex #\"^/dev/fd/\") (regex #\"^/dev/ptmx\") (regex #\"^/dev/ttys\"))\n");
+    p.push_str(" (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/dtracehelper\") (literal \"/dev/tty\") (regex #\"^/dev/fd/\") (literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\"))\n");
     // Phase C: the home dir, default-deny (before the protected paths and the
     // hard denies, which win over what it lets back in).
     p.push_str(&home_rules(plan));
