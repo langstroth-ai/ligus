@@ -283,6 +283,19 @@
 .av.human { border-radius: 50%; }
 .av.agent { border-radius: 30%; }
 
+/* The task list an agent laid out for itself (TodoWrite, an ACP plan):
+   done items ticked and dimmed, the current one bright, the rest dashed. */
+.plan { list-style: none; margin: 10px 0 2px; padding: 10px 14px; border: 1px solid var(--ligus-line); border-radius: 12px; display: flex; flex-direction: column; gap: 6px; max-width: 640px; }
+.plan-i { display: flex; align-items: flex-start; gap: 10px; font-size: 13.5px; line-height: 20px; color: var(--ligus-ink-soft); }
+.plan-m { flex: none; margin-top: 2px; color: var(--ligus-ink-faint); }
+.plan-i.completed .plan-m { color: var(--ligus-ink-soft); }
+.plan-i.in_progress { color: var(--ligus-ink); }
+.plan-i.in_progress .plan-m { color: var(--ligus-ink); }
+.plan-t { min-width: 0; overflow-wrap: anywhere; }
+.plan-m.spin { animation: plan-spin 1s linear infinite; transform-origin: 50% 50%; }
+@keyframes plan-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .plan-m.spin { animation: none; } }
+
 /* A turn's tool calls: one quiet line at rest ("Read 3 files, ran 2
    commands"), opening to a row per call; a row opens to its output. */
 .work { margin-top: 8px; }
