@@ -12,7 +12,7 @@
 #
 # Behaviour modelled (read from the pinned sources):
 #
-# tauri-apps/tauri-action v1.0.0 (src/create-release.ts, src/index.ts)
+# tauri-apps/tauri-action v1.0.1 (src/create-release.ts, src/index.ts)
 #   - releaseId set: upload to that release only. No lookup, no create, and
 #     the release's name and body are never touched.
 #   - tagName set, releaseDraft true: reuse a DRAFT release for the tag; a
@@ -107,7 +107,7 @@ class TauriActionUse < Minitest::Test
   end
 
   def test_pinned_to_v1
-    assert_match(/@1deb371b0cd8bd54025b384f1cd735e725c4060f\z/, tauri_step["uses"])
+    assert_match(/@2bdb93444bec41549fade7826d20ae1631b599eb\z/, tauri_step["uses"])
   end
 
   # The release job creates the draft before any build starts, so "a draft
