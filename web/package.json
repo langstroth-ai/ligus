@@ -45,10 +45,11 @@
     "playwright-core": "1.64.0",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
-    "vite": "^8.3.6",
+    "vite": "^8.4.6",
     "vitest": "^5.1.0"
   },
   "overrides": {
-    "dompurify": "3.5.1"
+    "dompurify": "3.5.1",
+    "parse5": "^8.1.1"
   }
 }
