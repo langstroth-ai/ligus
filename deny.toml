@@ -60,6 +60,7 @@ allow = [
     "Unlicense",
     "CC0-1.0",
     "OpenSSL",
+    "BSL-1.0", # xxhash-rust, via notify 9 (OSI-approved, permissive)
     # The Mozilla CA-certificate bundles (webpki-roots / webpki-root-certs, via
     # reqwest/rustls) ship the root store under this permissive data license.
     "CDLA-Permissive-2.0",
