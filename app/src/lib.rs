@@ -270,12 +270,15 @@ type FsWatcher = notify_debouncer_full::Debouncer<notify::RecommendedWatcher, no
 /// A recursive, debounced watch of `root` that returns at once, whatever the
 /// size of the tree (see [`FsWatcher`]).
 fn start_fs_watch(root: &Path, handler: impl notify_debouncer_full::DebounceEventHandler) -> notify::Result<FsWatcher> {
+    // notify's own default keeps the events notify 8 reported; the
+    // debouncer's default would drop open/close access events.
+    let config = notify_debouncer_full::Config::default()
+        .with_timeout(std::time::Duration::from_millis(300))
+        .with_notify_config(notify::Config::default());
     let mut d = notify_debouncer_full::new_debouncer_opt::<_, notify::RecommendedWatcher, notify_debouncer_full::NoCache>(
-        std::time::Duration::from_millis(300),
-        None,
+        config,
         handler,
         notify_debouncer_full::NoCache,
-        notify::Config::default(),
     )?;
     d.watch(root, notify::RecursiveMode::Recursive)?;
     Ok(d)
